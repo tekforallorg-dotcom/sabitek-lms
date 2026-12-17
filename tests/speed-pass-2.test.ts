@@ -298,14 +298,14 @@ describe('a page loads its data once per person', () => {
   it('the catalogue reloads when the person changes, not when anything about sign-in changes', () => {
     const page = read('app/courses/page.tsx')
     expect(page).toMatch(
-      /useEffect\(\(\) => \{\s*catalogueFor\.current = userId \?\? null\s*if \(userId\) fetchCourses\(userId\)[\s\S]{0,200}\}, \[userId\]\)/
+      /useEffect\(\(\) => \{\s*const ticket = \{ live: true \}\s*if \(userId\) fetchCourses\(userId, ticket\)[\s\S]{0,200}\}, \[userId\]\)/
     )
   })
 
   it('a catalogue request that fails gets one more try before the page gives up', () => {
     const page = read('app/courses/page.tsx')
     expect(page).toMatch(
-      /if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(forUser, 1\), 2000\)\s*return\s*\}\s*setCoursesLoading\(false\)/
+      /if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(forUser, ticket, 1\), 2000\)\s*return\s*\}\s*setCoursesLoading\(false\)/
     )
   })
 
@@ -320,8 +320,19 @@ describe('a page loads its data once per person', () => {
     expect(loader).toMatch(/await res\.json\(\)\s*if \(stale\(\)\) return\s*const list/)
     // Only this person's session is used to ask.
     expect(loader).toContain('if (session && session.user.id === forUser) {')
+    // Staleness is per load, not per person: coming back as the same person
+    // does not make an old answer valid again.
+    expect(loader).toContain('const stale = () => !ticket.live')
     // Leaving, or the person changing, marks everything in flight as stale.
-    expect(loader).toMatch(/return \(\) => \{[\s\S]{0,120}catalogueFor\.current = null\s*\}/)
+    expect(loader).toMatch(/return \(\) => \{[\s\S]{0,120}ticket\.live = false\s*\}/)
+  })
+
+  it('the previous person\'s catalogue is cleared before the next one loads', () => {
+    const page = read('app/courses/page.tsx')
+    const loader = page.slice(page.indexOf('const fetchCourses = async'), page.indexOf('let loaded = false'))
+    expect(loader).toMatch(/if \(attempt === 0\) \{[\s\S]*setCourses\(\(shown\) => \(shown\.length \? \[\] : shown\)\)[\s\S]*setCoursesLoading\(true\)\s*\}/)
+    // Before anything is awaited.
+    expect(loader).not.toContain('await')
   })
 })
 

@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { Input } from '@/components/ui/input'
@@ -43,15 +43,21 @@ export default function CoursesPage() {
     if (!loading && !userId) router.push('/auth/login')
   }, [userId, loading, router])
 
-  // Who the catalogue being loaded is for. An answer or a retry that belongs
-  // to an earlier person (they signed out, someone else signed in) is thrown
-  // away instead of being drawn over the catalogue of whoever is here now:
-  // a catalogue can include courses private to one organisation.
-  const catalogueFor = useRef<string | null>(null)
-
-  const fetchCourses = async (forUser: string, attempt = 0) => {
-    const stale = () => catalogueFor.current !== forUser
+  // Each load of the catalogue carries its own ticket, cancelled when the
+  // person changes or the page is left. An answer or a retry from a cancelled
+  // load (they signed out, someone else signed in, or the same person came
+  // back) is thrown away instead of being drawn over the newer one: a
+  // catalogue can include courses private to one organisation.
+  const fetchCourses = async (forUser: string, ticket: { live: boolean }, attempt = 0) => {
+    const stale = () => !ticket.live
     if (stale()) return
+    if (attempt === 0) {
+      // Nothing of the previous person's catalogue stays on screen while
+      // this one loads.
+      setCourses((shown) => (shown.length ? [] : shown))
+      setFilteredCourses((shown) => (shown.length ? [] : shown))
+      setCoursesLoading(true)
+    }
     let loaded = false
     try {
       // Cached catalog route: the public-course portion is shared-cached for
@@ -80,18 +86,18 @@ export default function CoursesPage() {
     // A request that fails on a poor connection gets one more try before the
     // page says there are no courses.
     if (!loaded && attempt === 0) {
-      setTimeout(() => fetchCourses(forUser, 1), 2000)
+      setTimeout(() => fetchCourses(forUser, ticket, 1), 2000)
       return
     }
     setCoursesLoading(false)
   }
 
   useEffect(() => {
-    catalogueFor.current = userId ?? null
-    if (userId) fetchCourses(userId)
+    const ticket = { live: true }
+    if (userId) fetchCourses(userId, ticket)
     return () => {
-      // Whatever is still on its way was for the person who was here.
-      catalogueFor.current = null
+      // Whatever is still on its way belongs to the load that just ended.
+      ticket.live = false
     }
   }, [userId])
 
