@@ -7,6 +7,11 @@ const nextConfig: NextConfig = {
   // next/image: allow Supabase Storage (course covers, logos, avatars) plus
   // the common OAuth avatar hosts so provider avatars keep loading.
   images: {
+    // Images are loaded as stored, through lib/image-loader.ts, not through
+    // Vercel's image resizer (its monthly allowance ran out and covers broke).
+    // The loader keeps the allowed-hosts check below; keep the two in step.
+    loader: 'custom',
+    loaderFile: './lib/image-loader.ts',
     remotePatterns: [
       { protocol: 'https', hostname: 'jlylhwytecmhpaekffws.supabase.co', pathname: '/storage/v1/object/**' },
       { protocol: 'https', hostname: 'lh3.googleusercontent.com' },

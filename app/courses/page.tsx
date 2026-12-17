@@ -35,35 +35,71 @@ export default function CoursesPage() {
   const [selectedLevel, setSelectedLevel] = useState('all')
   const [coursesLoading, setCoursesLoading] = useState(true)
 
+  // The catalogue is loaded once per signed-in person. It used to be loaded
+  // again whenever anything about the sign-in state changed, which on a
+  // normal page load meant twice.
+  const userId = user?.id
   useEffect(() => {
-    if (!loading && !user) {
-      router.push('/auth/login')
-    } else if (user) {
-      fetchCourses()
-    }
-  }, [user, loading, router])
+    if (!loading && !userId) router.push('/auth/login')
+  }, [userId, loading, router])
 
-  const fetchCourses = async () => {
+  // Each load of the catalogue carries its own ticket, cancelled when the
+  // person changes or the page is left. An answer or a retry from a cancelled
+  // load (they signed out, someone else signed in, or the same person came
+  // back) is thrown away instead of being drawn over the newer one: a
+  // catalogue can include courses private to one organisation.
+  const fetchCourses = async (forUser: string, ticket: { live: boolean }, attempt = 0) => {
+    const stale = () => !ticket.live
+    if (stale()) return
+    if (attempt === 0) {
+      // Nothing of the previous person's catalogue stays on screen while
+      // this one loads.
+      setCourses((shown) => (shown.length ? [] : shown))
+      setFilteredCourses((shown) => (shown.length ? [] : shown))
+      setCoursesLoading(true)
+    }
+    let loaded = false
     try {
       // Cached catalog route: the public-course portion is shared-cached for
       // 60s server-side, proprietary courses are merged in fresh per user.
       const { data: { session } } = await supabase.auth.getSession()
-      const res = await fetch(
-        '/api/catalog',
-        session ? { headers: { Authorization: `Bearer ${session.access_token}` } } : undefined
-      )
-      if (res.ok) {
-        const json = await res.json()
-        const list = json.data?.courses || json.courses || []
-        setCourses(list)
-        setFilteredCourses(list)
+      if (stale()) return
+      // The session on hand must be this person's: never ask with another's.
+      if (session && session.user.id === forUser) {
+        const res = await fetch('/api/catalog', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        })
+        if (stale()) return
+        if (res.ok) {
+          const json = await res.json()
+          if (stale()) return
+          const list = json.data?.courses || json.courses || []
+          setCourses(list)
+          setFilteredCourses(list)
+          loaded = true
+        }
       }
     } catch (error) {
       console.error('Error fetching courses:', error)
-    } finally {
-      setCoursesLoading(false)
     }
+    if (stale()) return
+    // A request that fails on a poor connection gets one more try before the
+    // page says there are no courses.
+    if (!loaded && attempt === 0) {
+      setTimeout(() => fetchCourses(forUser, ticket, 1), 2000)
+      return
+    }
+    setCoursesLoading(false)
   }
+
+  useEffect(() => {
+    const ticket = { live: true }
+    if (userId) fetchCourses(userId, ticket)
+    return () => {
+      // Whatever is still on its way belongs to the load that just ended.
+      ticket.live = false
+    }
+  }, [userId])
 
   useEffect(() => {
     let filtered = courses

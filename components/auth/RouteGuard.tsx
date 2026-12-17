@@ -4,6 +4,7 @@ import { useRouter, usePathname } from 'next/navigation'
 import { useAuth, revalidateHomeRoute, verifyHomeRoute } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import { fetchMyMembership } from '@/lib/my-membership'
 
 type Requirement = 'auth' | 'learner' | 'instructor' | 'institution'
 
@@ -44,6 +45,26 @@ export default function RouteGuard({
   useEffect(() => {
     revalidateHomeRoute()
   }, [])
+
+  // Organisation pages need the membership answer before they can draw. Start
+  // that lookup as soon as the guard mounts, alongside the sign-in check,
+  // instead of after it: the check below and the page behind this guard then
+  // share this one answer (see lib/my-membership.ts). Nothing is decided here;
+  // someone who is not signed in simply has no session and nothing is asked.
+  // Once per visit to the organisation area: later pages ask for themselves.
+  const headStart = useRef(false)
+  useEffect(() => {
+    if (headStart.current || require !== 'institution' || pathname === '/institution/apply') return
+    headStart.current = true
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        if (session) return fetchMyMembership(session.access_token)
+      })
+      .catch(() => {
+        // Only a head start. The check below asks again and handles failure.
+      })
+  }, [require, pathname])
 
   // Before sending someone to another area, ask the server once more. The
   // confirmed route can be minutes old, and redirecting on an out-of-date one
@@ -132,9 +153,7 @@ export default function RouteGuard({
                 router.replace('/auth/login')
                 return
               }
-              const res = await fetch('/api/institutions/my-membership', {
-                headers: { Authorization: `Bearer ${session.access_token}` },
-              })
+              const res = await fetchMyMembership(session.access_token)
               if (res.ok) {
                 setMembershipState('member')
               } else if (res.status === 404 || res.status === 403) {

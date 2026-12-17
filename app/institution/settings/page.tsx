@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { fetchMyMembership, forgetMyMembership } from '@/lib/my-membership'
 import Image from 'next/image'
 import {
   getDefaultTerminology,
@@ -127,6 +128,7 @@ export default function InstitutionSettingsPage() {
         headers: { Authorization: `Bearer ${session.access_token}` },
         body: fd,
       })
+      forgetMyMembership()
       const json = await res.json().catch(() => ({}))
       if (res.ok && json.logo_url) {
         setInstitution((prev) => (prev ? { ...prev, logo_url: json.logo_url } : prev))
@@ -172,9 +174,9 @@ export default function InstitutionSettingsPage() {
         return
       }
 
-      const res = await fetch('/api/institutions/my-membership', {
-        headers: { 'Authorization': `Bearer ${session.access_token}` },
-      })
+      // This answer fills the form that is saved back, so it is always asked
+      // for afresh: never an answer another page already had on hand.
+      const res = await fetchMyMembership(session.access_token, { fresh: true })
 
       if (!res.ok) {
         setError('You are not a member of any institution')
@@ -264,6 +266,7 @@ export default function InstitutionSettingsPage() {
       }
 
       const updated = await res.json()
+      forgetMyMembership()
       setInstitution(updated.data ?? updated)
       setSuccess('Settings updated successfully')
       setTimeout(() => setSuccess(null), 4000)

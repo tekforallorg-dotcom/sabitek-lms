@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { fetchMyMembership } from '@/lib/my-membership'
 import { toast } from '@/components/ui/toast'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
@@ -58,7 +59,7 @@ export default function InstitutionCoursesPage() {
       if (!session) return
 
       const h = { Authorization: `Bearer ${session.access_token}` }
-      const m = await fetch('/api/institutions/my-membership', { headers: h })
+      const m = await fetchMyMembership(session.access_token)
       if (!m.ok) return
 
       const mJson = await m.json()

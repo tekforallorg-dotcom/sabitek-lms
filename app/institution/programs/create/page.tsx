@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { fetchMyMembership } from '@/lib/my-membership'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -65,9 +66,7 @@ export default function CreateProgramPage() {
         return
       }
 
-      const res = await fetch('/api/institutions/my-membership', {
-        headers: { 'Authorization': `Bearer ${session.access_token}` },
-      })
+      const res = await fetchMyMembership(session.access_token)
 
       if (!res.ok) {
         setError('You are not a member of any institution')
