@@ -6,11 +6,11 @@ import {
   ArrowUpRight, 
   Gift, 
   RotateCcw,
-  Loader2,
   Filter,
   ChevronDown
 } from 'lucide-react'
 import { useWallet, WalletService, WalletTransaction } from '@/hooks/useWallet'
+import SabiLoader from '@/components/ui/SabiLoader'
 
 interface WalletTransactionListProps {
   /** Initial service filter */
@@ -183,9 +183,7 @@ export function WalletTransactionList({
       {/* Transaction list */}
       <div className="divide-y divide-gray-100">
         {isLoadingTransactions ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="w-6 h-6 animate-spin text-gray-400" />
-          </div>
+          <SabiLoader text="" size="md" />
         ) : transactions.length === 0 ? (
           <div className="py-12 text-center">
             <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">

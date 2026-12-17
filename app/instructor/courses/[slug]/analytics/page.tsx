@@ -17,7 +17,7 @@ import {
 import { useAuth } from '@/hooks/useAuth'
 import { toast } from '@/components/ui/toast'
 import { supabase } from '@/lib/supabase'
-import SabiLoader from '@/components/ui/SabiLoader'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Summary {
   enrolled: number
@@ -203,9 +203,7 @@ export default function CourseAnalyticsPage() {
 
   if (loading || pageLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading analytics..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading analytics..." />
     )
   }
 

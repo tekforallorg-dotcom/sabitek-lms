@@ -64,6 +64,26 @@
   }
 }
 
+/* The platform loader (components/ui/SabiLoader.tsx): three robot heads that
+   light up red in turn. */
+.sabi-loader-head {
+  display: inline-flex;
+  color: theme('colors.gray.300');
+  animation: sabi-loader-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes sabi-loader-pulse {
+  0%,
+  100% {
+    color: theme('colors.gray.300');
+    transform: scale(1) translateY(0);
+  }
+  50% {
+    color: theme('colors.red.600');
+    transform: scale(1.2) translateY(-2px);
+  }
+}
+
 /* People who ask their device for less motion get none. */
 @media (prefers-reduced-motion: reduce) {
   *,

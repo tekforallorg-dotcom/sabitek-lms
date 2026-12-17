@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import OnboardingChecklist from '@/components/onboarding/OnboardingChecklist'
 import {
   BookOpen,
@@ -75,9 +75,7 @@ export default function InstructorDashboard() {
 
   if (loading || coursesLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading dashboard..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading dashboard..." />
     )
   }
 

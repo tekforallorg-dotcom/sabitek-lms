@@ -36,6 +36,7 @@ import {
   REQUEST_CONSTRAINTS
 } from '@/types/community'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 function RequestsContent() {
   const router = useRouter()
@@ -353,12 +354,7 @@ function RequestsContent() {
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="text-center">
-          <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="mt-4 text-xs text-gray-700 font-medium">Loading requests...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading requests..." />
     )
   }
 
@@ -920,20 +916,9 @@ function RequestsContent() {
   )
 }
 
-function LoadingFallback() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-white">
-      <div className="text-center">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-        <p className="mt-4 text-xs text-gray-700 font-medium">Loading requests...</p>
-      </div>
-    </div>
-  )
-}
-
 export default function RequestsPage() {
   return (
-    <Suspense fallback={<LoadingFallback />}>
+    <Suspense fallback={<SabiPageLoader text="Loading requests..." />}>
       <RequestsContent />
     </Suspense>
   )

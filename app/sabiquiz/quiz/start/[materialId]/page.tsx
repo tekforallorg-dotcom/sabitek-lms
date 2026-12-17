@@ -24,7 +24,7 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getQuizQuestions, getQuestionCounts } from '@/lib/sabiquiz/quiz-utils'
 import type { Material, QuestionCounts, DifficultyLevel } from '@/lib/sabiquiz/types'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 // Question count options
 const QUESTION_COUNT_OPTIONS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
@@ -266,11 +266,7 @@ export default function QuizStartPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <SabiLoader text="Loading quiz..." size="lg" />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading quiz..." />
     )
   }
 

@@ -16,6 +16,7 @@ import {
   User
 } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Offer {
   id: string
@@ -166,9 +167,7 @@ export default function OffersPage() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

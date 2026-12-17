@@ -14,6 +14,7 @@ import {
   Loader2,
   ArrowLeft
 } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Certificate {
   id: string
@@ -122,15 +123,7 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
   // Loading state
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="relative w-16 h-16 mx-auto mb-4">
-            <div className="absolute inset-0 rounded-full border-4 border-gray-200"></div>
-            <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-red-500 animate-spin"></div>
-          </div>
-          <p className="text-gray-600">Verifying certificate...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Verifying certificate..." />
     )
   }
 

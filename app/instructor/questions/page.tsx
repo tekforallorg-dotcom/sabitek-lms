@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { MessageCircleQuestion, Send } from 'lucide-react'
 
 interface InstructorQuestion {
@@ -116,9 +116,7 @@ export default function InstructorQuestionsPage() {
 
   if (loading || dataLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading questions..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading questions..." />
     )
   }
 

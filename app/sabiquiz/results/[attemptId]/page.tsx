@@ -30,7 +30,7 @@ import { getWrongQuestionIds, getWeakTopics, createQuizAttempt } from '@/lib/sab
 import type { Question } from '@/lib/sabiquiz/types'
 import Link from 'next/link'
 import { toast } from '@/components/ui/toast'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface QuizAttempt {
   id: string
@@ -336,11 +336,7 @@ export default function ResultsPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <SabiLoader text="Loading your results..." size="lg" />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading your results..." />
     )
   }
 

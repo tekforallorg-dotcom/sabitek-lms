@@ -17,6 +17,7 @@ import {
   UserPlus,
   Calendar
 } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 export default function CommunityPage() {
   const router = useRouter()
@@ -98,9 +99,7 @@ export default function CommunityPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="w-10 h-10 border-4 border-red-200 border-t-red-600 rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

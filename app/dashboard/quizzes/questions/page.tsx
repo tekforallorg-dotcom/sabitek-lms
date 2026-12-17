@@ -17,13 +17,13 @@ import {
   AlertTriangle,
   CheckCircle,
   TrendingDown,
-  Loader2
 } from 'lucide-react'
 import {
   getQuestionAnalytics,
   getInstructorCourses,
   type QuestionAnalytics,
 } from '@/lib/dashboard/quiz-analytics'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 export default function QuestionAnalyticsPage() {
   const router = useRouter()
@@ -66,9 +66,7 @@ export default function QuestionAnalyticsPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Loader2 className="w-8 h-8 animate-spin text-red-600" />
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

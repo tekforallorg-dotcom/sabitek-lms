@@ -8,7 +8,7 @@ import { fetchPublicProfiles } from '@/lib/public-profiles'
 import { authFetch } from '@/lib/auth-fetch'
 import { QRCodeCanvas } from 'qrcode.react'
 import type { jsPDF } from 'jspdf'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   Award,
   ArrowLeft,
@@ -482,9 +482,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 
   if (loading || authLoading) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <SabiLoader text="Loading certificate..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading certificate..." />
   )
 }
 
@@ -782,9 +780,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 export default function CertificateViewPage({ params }: { params: Promise<{ id: string }> }) {
   return (
     <Suspense fallback={
-  <div className="min-h-screen flex items-center justify-center bg-gray-50">
-    <SabiLoader text="Loading certificate..." size="lg" />
-  </div>
+  <SabiPageLoader text="Loading certificate..." />
 }>
       <CertificateViewContent params={params} />
     </Suspense>

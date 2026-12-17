@@ -3,6 +3,7 @@ import { authFetch } from '@/lib/auth-fetch'
 import { useState, useEffect } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import SabiLoader from '@/components/ui/SabiLoader'
 
 interface LessonSummaryProps {
   lessonId: string
@@ -81,10 +82,7 @@ export default function LessonSummary({ lessonId, lessonContent, contentType }: 
         )}
 
         {loading && (
-          <div className="flex items-center justify-center py-4">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-red-500"></div>
-            <span className="ml-3 text-gray-600">Generating summary...</span>
-          </div>
+          <SabiLoader text="Generating summary..." size="sm" />
         )}
         
         {summary && (

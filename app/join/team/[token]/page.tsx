@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Building2, CheckCircle, XCircle, ArrowRight, Loader2 } from 'lucide-react'
 
 interface Preview {
@@ -79,9 +79,7 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
 
   if (loading || authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Checking your invite..." size="lg" />
-      </div>
+      <SabiPageLoader text="Checking your invite..." />
     )
   }
 

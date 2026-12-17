@@ -1,5 +1,5 @@
 'use client'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
@@ -173,11 +173,7 @@ export default function QuizHistoryPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <SabiLoader text="Loading history..." size="lg" />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading history..." />
     )
   }
 

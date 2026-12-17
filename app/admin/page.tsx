@@ -18,6 +18,7 @@ import StatCard from '@/components/admin/StatCard'
 import ActivityFeed from '@/components/admin/ActivityFeed'
 import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
+import SabiLoader from '@/components/ui/SabiLoader'
 
 interface Stats {
   totalUsers: { value: number; change: number; trend: 'up' | 'down' }
@@ -126,10 +127,7 @@ export default function AdminDashboard() {
   if (authLoading) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-red-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading admin dashboard...</p>
-        </div>
+        <SabiLoader text="Loading admin dashboard..." size="lg" />
       </div>
     )
   }

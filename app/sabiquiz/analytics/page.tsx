@@ -15,6 +15,7 @@ import {
   BarChart, Bar, Cell
 } from 'recharts'
 import { getUserXP, getUserBadges, getWeakTopics } from '@/lib/sabiquiz/quiz-utils'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface QuizAttempt {
   id: string
@@ -299,15 +300,7 @@ export default function AnalyticsPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="relative">
-            <div className="w-16 h-16 border-4 border-gray-500/30 rounded-full animate-spin border-t-gray-500" />
-            <div className="absolute inset-0 w-16 h-16 border-4 border-transparent rounded-full animate-spin border-b-gray-500" style={{ animationDirection: 'reverse', animationDuration: '1.5s' }} />
-          </div>
-          <p className="mt-6 text-gray-400 font-medium">Loading analytics...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading analytics..." />
     )
   }
 

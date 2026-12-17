@@ -26,6 +26,7 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
+import SabiLoader from '@/components/ui/SabiLoader'
 
 interface Institution {
   id: string
@@ -201,10 +202,7 @@ export default function AdminInstitutionsPage() {
   if (authLoading) {
     return (
       <div className="flex items-center justify-center h-full bg-gray-50">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-red-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading...</p>
-        </div>
+        <SabiLoader text="Loading..." size="lg" />
       </div>
     )
   }

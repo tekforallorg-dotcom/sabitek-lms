@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { authFetch } from '@/lib/auth-fetch'
-import SabiLoader from '@/components/ui/SabiLoader'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   Bot,
   Send,
@@ -314,9 +314,7 @@ function SabiBotChatContent() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <SabiLoader text="Loading chat..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading chat..." />
     )
   }
 
@@ -808,9 +806,7 @@ function SabiBotChatContent() {
 
 function ChatLoading() {
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-      <SabiLoader text="Loading chat..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading chat..." />
   )
 }
 

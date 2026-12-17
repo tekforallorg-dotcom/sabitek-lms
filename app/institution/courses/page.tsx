@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   BookOpen,
   Search,
@@ -149,9 +149,7 @@ export default function InstitutionCoursesPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <SabiLoader size="lg" text="Loading course library..." />
-      </div>
+      <SabiPageLoader text="Loading course library..." />
     )
   }
 

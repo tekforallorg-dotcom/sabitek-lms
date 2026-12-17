@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import {
@@ -66,32 +67,6 @@ interface AcceptResult {
   membership: {
     status: string
   }
-}
-
-/* ── Skeleton Loader (mobile-first, no heavy animation) ── */
-
-function InviteLoader() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
-      <div className="w-full max-w-md">
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 bg-gray-200 rounded-xl animate-pulse" />
-            <div className="flex-1 space-y-2">
-              <div className="h-4 bg-gray-200 rounded animate-pulse w-3/4" />
-              <div className="h-3 bg-gray-100 rounded animate-pulse w-1/2" />
-            </div>
-          </div>
-          <div className="h-px bg-gray-100" />
-          <div className="space-y-2">
-            <div className="h-4 bg-gray-200 rounded animate-pulse w-full" />
-            <div className="h-4 bg-gray-100 rounded animate-pulse w-5/6" />
-          </div>
-          <div className="h-11 bg-gray-200 rounded-xl animate-pulse" />
-        </div>
-      </div>
-    </div>
-  )
 }
 
 /* ── Page ── */
@@ -188,7 +163,7 @@ export default function JoinByTokenPage() {
   }
 
   /* ── Loading ── */
-  if (loading || authLoading) return <InviteLoader />
+  if (loading || authLoading) return <SabiPageLoader text="Checking your invite..." />
 
   /* ── Error State ── */
   if (error) {
@@ -210,7 +185,7 @@ export default function JoinByTokenPage() {
     )
   }
 
-  if (!preview) return <InviteLoader />
+  if (!preview) return <SabiPageLoader text="Checking your invite..." />
 
   /* ── Success State (already member or just joined) ── */
   if (acceptResult) {

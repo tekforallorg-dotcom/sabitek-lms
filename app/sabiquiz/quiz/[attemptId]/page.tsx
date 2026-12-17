@@ -9,7 +9,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { updateStreakAndMastery, awardXP, checkAndAwardBadges } from '@/lib/sabiquiz/quiz-utils'
 import type { Question } from '@/lib/sabiquiz/types'
 import { toast } from '@/components/ui/toast'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 // ============================================================================
 // PROGRESS BAR CHARACTERS & ANIMATIONS (PRESERVED)
@@ -1238,11 +1238,7 @@ export default function QuizPage() {
   // Loading state
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <SabiLoader text="Loading your quiz..." size="lg" />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading your quiz..." />
     )
   }
 

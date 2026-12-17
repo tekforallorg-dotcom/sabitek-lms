@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { CommunitySession, SESSION_STATUSES } from '@/types/community'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 type TabType = 'upcoming' | 'proposed' | 'past'
 
@@ -277,9 +278,7 @@ export default function SessionsPage() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

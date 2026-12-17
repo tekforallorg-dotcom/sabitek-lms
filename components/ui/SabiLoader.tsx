@@ -1,14 +1,27 @@
-'use client'
+/**
+ * The one loading indicator for the platform: three robot heads that light up
+ * red in turn. Use it wherever a page, a panel or a list is waiting for data.
+ *
+ *   <SabiLoader text="Loading your courses..." />          a panel or a list
+ *   <SabiPageLoader text="Loading your dashboard..." />    a whole page
+ *
+ * Buttons keep their small inline spinner; this is for content that has not
+ * arrived yet. The animation lives in app/globals.css (`.sabi-loader-head`),
+ * so the component has no script of its own and can be drawn by the server
+ * (see app/loading.tsx).
+ */
 
 interface SabiLoaderProps {
   text?: string
   size?: 'sm' | 'md' | 'lg'
+  /** Fill the screen and centre the loader. */
+  fullPage?: boolean
+  className?: string
 }
 
-// Mini SabiBot head SVG icon
-function SabiBotIcon({ className }: { className?: string }) {
+function RobotHead({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
       {/* Head */}
       <rect x="4" y="6" width="16" height="14" rx="3" />
       {/* Antenna */}
@@ -23,89 +36,49 @@ function SabiBotIcon({ className }: { className?: string }) {
   )
 }
 
-export default function SabiLoader({ text = 'Loading...', size = 'md' }: SabiLoaderProps) {
-  const iconSize = size === 'sm' ? 'w-4 h-4' : size === 'md' ? 'w-5 h-5' : 'w-6 h-6'
-  const gap = size === 'sm' ? 'gap-1' : size === 'md' ? 'gap-2' : 'gap-2'
-  const textSize = size === 'sm' ? 'text-xs' : size === 'md' ? 'text-xs' : 'text-sm'
+const SIZES = {
+  sm: { icon: 'w-4 h-4', gap: 'gap-1', text: 'text-xs' },
+  md: { icon: 'w-6 h-6', gap: 'gap-2', text: 'text-sm' },
+  lg: { icon: 'w-8 h-8', gap: 'gap-3', text: 'text-sm' },
+} as const
 
-  return (
-    <div className="flex flex-col items-center justify-center py-8">
-      {/* SabiBot icons animation */}
-      <div className={`flex items-center ${gap} mb-3`}>
+export default function SabiLoader({
+  text = 'Loading...',
+  size = 'md',
+  fullPage = false,
+  className = '',
+}: SabiLoaderProps) {
+  const s = SIZES[size]
+
+  const loader = (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`flex flex-col items-center justify-center py-8 ${fullPage ? '' : className}`}
+    >
+      <div className={`flex items-center ${s.gap} ${text ? 'mb-3' : ''}`}>
         {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            className="sabi-pulse"
-            style={{ animationDelay: `${i * 0.15}s` }}
-          >
-            <SabiBotIcon className={iconSize} />
-          </div>
+          <span key={i} className="sabi-loader-head" style={{ animationDelay: `${i * 0.15}s` }}>
+            <RobotHead className={s.icon} />
+          </span>
         ))}
       </div>
-      
-      {/* Loading text */}
-      <p className={`${textSize} text-gray-600 font-medium`}>{text}</p>
-
-      <style jsx global>{`
-        .sabi-pulse {
-          color: #d1d5db;
-          animation: sabiPulse 1.5s ease-in-out infinite;
-        }
-        
-        @keyframes sabiPulse {
-          0%, 100% {
-            color: #d1d5db;
-            transform: scale(1) translateY(0);
-          }
-          50% {
-            color: #dc2626;
-            transform: scale(1.2) translateY(-2px);
-          }
-        }
-      `}</style>
+      {text ? (
+        <p className={`${s.text} text-gray-600 font-medium`}>{text}</p>
+      ) : (
+        <span className="sr-only">Loading</span>
+      )}
     </div>
+  )
+
+  if (!fullPage) return loader
+
+  return (
+    <div className={`min-h-screen flex items-center justify-center bg-gray-50 ${className}`}>{loader}</div>
   )
 }
 
-// Simple dots version (alternative)
-export function SabiLoaderDots({ text = 'Loading...', size = 'md' }: SabiLoaderProps) {
-  const dotSize = size === 'sm' ? 'w-2 h-2' : size === 'md' ? 'w-2.5 h-2.5' : 'w-3 h-3'
-  const gap = size === 'sm' ? 'gap-2' : size === 'md' ? 'gap-2' : 'gap-3'
-  const textSize = size === 'sm' ? 'text-xs' : size === 'md' ? 'text-sm' : 'text-base'
-
-  return (
-    <div className="flex flex-col items-center justify-center py-8">
-      {/* Dots animation */}
-      <div className={`flex items-center ${gap} mb-3`}>
-        {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            className={`${dotSize} rounded-full sabi-dot`}
-            style={{ animationDelay: `${i * 0.15}s` }}
-          />
-        ))}
-      </div>
-      
-      {/* Loading text */}
-      <p className={`${textSize} text-gray-600 font-medium`}>{text}</p>
-
-      <style jsx global>{`
-        .sabi-dot {
-          background-color: #d1d5db;
-          animation: sabiDot 1.5s ease-in-out infinite;
-        }
-        
-        @keyframes sabiDot {
-          0%, 100% {
-            background-color: #d1d5db;
-            transform: scale(1) translateY(0);
-          }
-          50% {
-            background-color: #dc2626;
-            transform: scale(1.3) translateY(-3px);
-          }
-        }
-      `}</style>
-    </div>
-  )
+/** A whole page waiting for its data. */
+export function SabiPageLoader({ text = 'Loading...', className }: { text?: string; className?: string }) {
+  return <SabiLoader text={text} size="lg" fullPage className={className} />
 }

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase'
 import Image from 'next/image'
 import { useAuth } from '@/hooks/useAuth'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { buildLessonSequence, computeLockMap, type LockInfo } from '@/lib/lesson-gating'
 import { toast } from '@/components/ui/toast'
 import {
@@ -551,9 +551,7 @@ export default function CourseDetailPage() {
 
   if (loading || authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading course..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading course..." />
     )
   }
 

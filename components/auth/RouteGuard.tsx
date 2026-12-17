@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 type Requirement = 'auth' | 'learner' | 'instructor' | 'institution'
 
@@ -123,9 +123,7 @@ export default function RouteGuard({
 
   if (loading || !user || resolvingRole || resolvingHome || resolvingMembership) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

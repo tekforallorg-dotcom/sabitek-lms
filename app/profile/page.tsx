@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { supabase } from '@/lib/supabase'
 import FileUploader from '@/components/upload/file-uploader'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   User,
   Mail,
@@ -256,9 +256,7 @@ export default function ProfilePage() {
 
   if (loading) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <SabiLoader text="Loading profile..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading profile..." />
   )
 }
 

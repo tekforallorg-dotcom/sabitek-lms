@@ -18,6 +18,7 @@ import {
   Users,
   Info,
 } from 'lucide-react'
+import SabiLoader from '@/components/ui/SabiLoader'
 
 /* ── Types ── */
 
@@ -343,10 +344,7 @@ export default function InviteLearnersPanel({
             </div>
 
             {loading ? (
-              <div className="p-8 flex items-center justify-center text-sm text-gray-500">
-                <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                Loading invites…
-              </div>
+              <SabiLoader text="Loading invites…" size="sm" />
             ) : invites.length === 0 ? (
               <div className="p-8 text-center">
                 <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">
@@ -437,10 +435,7 @@ export default function InviteLearnersPanel({
       {subTab === 'qr' && (
         <div className="bg-white rounded-xl shadow-sm border p-5 sm:p-6">
           {loading ? (
-            <div className="py-12 flex items-center justify-center text-sm text-gray-500">
-              <Loader2 className="w-4 h-4 animate-spin mr-2" />
-              Loading…
-            </div>
+            <SabiLoader text="Loading…" size="sm" />
           ) : invites.length === 0 ? (
             <div className="py-10 text-center">
               <div className="w-14 h-14 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">

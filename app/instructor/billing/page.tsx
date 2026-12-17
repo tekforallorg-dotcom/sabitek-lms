@@ -37,6 +37,7 @@ import {
   Wallet
 } from 'lucide-react'
 import Link from 'next/link'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Stats {
   totalEarnings: number
@@ -379,15 +380,7 @@ export default function InstructorBillingPage() {
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="relative">
-            <div className="w-16 h-16 border-4 border-red-500/30 rounded-full animate-spin border-t-red-500 mx-auto" />
-            <div className="absolute inset-0 w-16 h-16 border-4 border-transparent rounded-full animate-spin border-b-red-500 mx-auto" style={{ animationDirection: 'reverse', animationDuration: '1.5s' }} />
-          </div>
-          <p className="mt-6 text-gray-300 font-medium">Loading your earnings...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading your earnings..." />
     )
   }
 

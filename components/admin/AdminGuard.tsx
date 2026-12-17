@@ -1,6 +1,6 @@
 'use client'
 import { useAdminAuth } from '@/hooks/useAdminAuth'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 /**
  * Layout-level admin guard: every /admin route is protected here once,
@@ -13,9 +13,7 @@ export default function AdminGuard({ children }: { children: React.ReactNode }) 
 
   if (loading || !isAdmin) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading admin..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading admin..." />
     )
   }
 
