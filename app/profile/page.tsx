@@ -153,6 +153,12 @@ export default function ProfilePage() {
 
   const handleSaveProfile = async () => {
     if (!user) return
+    // Never save a form that was not filled from the saved profile: the empty
+    // fields would overwrite what is stored.
+    if (!userProfile) {
+      setError('Your profile has not loaded yet. Check your connection and try again.')
+      return
+    }
 
     setIsSaving(true)
     setError(null)
@@ -326,6 +332,7 @@ export default function ProfilePage() {
                 {!isEditing ? (
                   <Button
                     onClick={() => setIsEditing(true)}
+                    disabled={!userProfile}
                     className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white text-gray-700 rounded-full shadow-sm"
                   >
                     <Edit3 className="w-4 h-4 mr-2" />

@@ -76,6 +76,12 @@ const authStore = createAuthStore({
   fetchRoute,
   onAuthEvent(handler) {
     supabase.auth.onAuthStateChange((event, session) => {
+      // A refreshed token after a failed session read is how a session comes
+      // back: treat it as a sign-in. (For someone already loaded it is a no-op.)
+      if (event === 'TOKEN_REFRESHED') {
+        if (session?.user) handler('SIGNED_IN', { user: session.user, accessToken: session.access_token })
+        return
+      }
       if (event !== 'SIGNED_IN' && event !== 'SIGNED_OUT') return
       handler(event, session?.user ? { user: session.user, accessToken: session.access_token } : null)
     })

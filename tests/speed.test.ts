@@ -64,7 +64,19 @@ describe('opening a lesson downloads one lesson, not the whole course', () => {
   })
 
   it('the chat widget does not look the lesson up until it is opened', () => {
-    expect(read('components/chat/sabibot.tsx')).toMatch(/if \(!isOpen\) \{\s+setLessonCtx\(null\)\s+return/)
+    expect(read('components/chat/sabibot.tsx')).toMatch(/if \(!isOpen\) \{\s+setLessonCtx\(null\)[\s\S]{0,60}?return/)
+  })
+})
+
+describe('a profile that has not loaded is never saved over the stored one', () => {
+  it('the profile page refuses to save, and to start editing, without a loaded profile', () => {
+    const page = read('app/profile/page.tsx')
+    expect(page).toMatch(/if \(!userProfile\) \{\s+setError\('Your profile has not loaded yet/)
+    expect(page).toMatch(/onClick=\{\(\) => setIsEditing\(true\)\}\s+disabled=\{!userProfile\}/)
+  })
+
+  it('a message sent straight after opening the chat still carries the lesson', () => {
+    expect(read('components/chat/sabibot.tsx')).toContain('lessonCtx?.id ?? (await lessonLookup.current)?.id')
   })
 })
 

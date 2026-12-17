@@ -36,6 +36,9 @@ export default function SabiBot() {
   // that lesson so SabiBot tutors it directly.
   const pathname = usePathname()
   const [lessonCtx, setLessonCtx] = useState<{ id: string; title: string } | null>(null)
+  // The lookup in progress, so a message sent straight after opening the chat
+  // still carries the lesson.
+  const lessonLookup = useRef<Promise<{ id: string; title: string } | null> | null>(null)
 
   useEffect(() => {
     const match = pathname?.match(/^\/courses\/([^/]+)\/lessons\/([^/]+)/)
@@ -49,17 +52,18 @@ export default function SabiBot() {
     // can never send the previous lesson's id.
     if (!isOpen) {
       setLessonCtx(null)
+      lessonLookup.current = null
       return
     }
     let cancelled = false
-    ;(async () => {
+    lessonLookup.current = (async () => {
       try {
         const { data: course } = await supabase
           .from('courses')
           .select('id')
           .eq('slug', match[1])
           .single()
-        if (!course) return
+        if (!course) return null
         const { data: lessonRow } = await supabase
           .from('lessons')
           .select('id, title')
@@ -67,11 +71,14 @@ export default function SabiBot() {
           .eq('slug', match[2])
           .single()
         if (!cancelled && lessonRow) {
-          setLessonCtx({ id: lessonRow.id, title: lessonRow.title })
+          const found = { id: lessonRow.id as string, title: lessonRow.title as string }
+          setLessonCtx(found)
+          return found
         }
       } catch {
         // Grounding is best-effort
       }
+      return null
     })()
     return () => {
       cancelled = true
@@ -379,7 +386,7 @@ What would you like to learn today?`
             role: m.role,
             content: m.content
           })),
-          lessonId: lessonCtx?.id,
+          lessonId: lessonCtx?.id ?? (await lessonLookup.current)?.id,
           userContext: {
             userId: user?.id,
             userName: userProfile?.full_name,

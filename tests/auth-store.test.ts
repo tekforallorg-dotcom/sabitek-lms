@@ -874,3 +874,79 @@ describe('shared sign-in state: background checks do not disturb the page', () =
     expect(await store.verifyRoute()).toBe('/instructor')
   })
 })
+
+/** Seventh review pass. */
+describe('shared sign-in state: nothing stays missing', () => {
+  it('never gives up on a missing profile while the same person is signed in', async () => {
+    const later: Array<{ fn: () => void; ms: number }> = []
+    const fetchProfile = vi.fn(async (): Promise<UserProfile | null> => null) // offline for a long time
+    const { store } = setup({ fetchProfile, schedule: (fn, ms) => void later.push({ fn, ms }) })
+    store.subscribe(() => {})
+    await tick()
+
+    // Well past the first five waits (1, 2, 4, 8, 16 seconds).
+    for (let i = 0; i < 9; i++) {
+      const next = later.findIndex((entry) => entry.ms > 0)
+      expect(next).toBeGreaterThanOrEqual(0)
+      later.splice(next, 1)[0].fn()
+      await tick()
+    }
+    expect(later.some((entry) => entry.ms === 30_000)).toBe(true) // still trying, every 30 seconds
+
+    // The connection returns: the next retry gets it.
+    fetchProfile.mockImplementation(async (id?: string) => profile(id ?? 'u1'))
+    while (later.length && !store.getSnapshot().userProfile) {
+      later.shift()!.fn()
+      await tick()
+    }
+    expect(store.getSnapshot().userProfile).not.toBeNull()
+  })
+
+  it('a page that mounts while the profile is missing triggers a new read', async () => {
+    let clock = 1_000_000
+    const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> => profile(id))
+    fetchProfile.mockImplementationOnce(async () => null)
+    const { store } = setup({ fetchProfile, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot().userProfile).toBeNull()
+
+    clock += 5_000
+    store.subscribe(() => {}) // the person opens another page
+    await tick()
+
+    expect(store.getSnapshot().userProfile?.id).toBe('u1')
+  })
+
+  it('a page that mounts after a failed session read looks for the session again', async () => {
+    let clock = 1_000_000
+    const getSession = vi.fn(async (): Promise<AuthSession | null> => session('u1'))
+    getSession.mockImplementationOnce(async () => {
+      throw new Error('network')
+    })
+    const { store } = setup({ getSession, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot().user).toBeNull()
+
+    clock += 5_000
+    store.subscribe(() => {})
+    await tick()
+
+    expect(store.getSnapshot().user?.id).toBe('u1')
+    expect(store.getSnapshot().confirmedHomeRoute).toBe('/institution/dashboard')
+  })
+
+  it('mounting more components does not ask again when nothing is missing', async () => {
+    const { store, deps } = setup()
+    store.subscribe(() => {})
+    await tick()
+
+    for (let i = 0; i < 5; i++) store.subscribe(() => {})
+    await tick()
+
+    expect(deps.getSession).toHaveBeenCalledTimes(1)
+    expect(deps.fetchProfile).toHaveBeenCalledTimes(1)
+    expect(deps.fetchRoute).toHaveBeenCalledTimes(1)
+  })
+})

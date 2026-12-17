@@ -101,10 +101,12 @@ const VERIFY_AFTER_MS = 5_000
 
 /**
  * A profile read that fails (a dropped connection) is tried again after these
- * waits. Role guards cannot draw a page without the profile, so giving up after
- * one failure would leave the person on the loader.
+ * waits, then every 30 seconds for as long as the same person is signed in.
+ * Role guards cannot draw a page without the profile, and a page that edits
+ * the profile must never be shown an empty one, so the store never gives up.
  */
-const PROFILE_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000]
+const PROFILE_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
+const retryDelay = (attempt: number) => PROFILE_RETRY_MS[Math.min(attempt, PROFILE_RETRY_MS.length - 1)]
 
 /** With no profile yet, a guard may ask again this soon. */
 const MISSING_PROFILE_RETRY_MS = 3_000
@@ -221,7 +223,6 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
   /** Keep trying for a profile that failed to load, while the same person is signed in. */
   function retryProfile(userId: string, startedIn: number, attempt: number) {
-    if (attempt >= PROFILE_RETRY_MS.length) return
     schedule(() => {
       const stillNeeded = () => startedIn === generation && state.user?.id === userId && !state.userProfile
       if (!stillNeeded()) return
@@ -233,18 +234,17 @@ export function createAuthStore(deps: AuthStoreDeps) {
           if (profile) set({ userProfile: profile })
           else retryProfile(userId, startedIn, attempt + 1)
         })
-    }, PROFILE_RETRY_MS[attempt])
+    }, retryDelay(attempt))
   }
 
   /** Keep asking for a home route whose lookup failed, while the same person is signed in. */
   function retryRoute(userId: string, startedIn: number, attempt: number) {
-    if (attempt >= PROFILE_RETRY_MS.length) return
     schedule(() => {
       if (startedIn !== generation || state.user?.id !== userId || !needsAnswer) return
       void ask().then((route) => {
         if (route === null) retryRoute(userId, startedIn, attempt + 1)
       })
-    }, PROFILE_RETRY_MS[attempt])
+    }, retryDelay(attempt))
   }
 
   function applyRoute(userId: string, resolved: ResolvedRoute) {
@@ -498,8 +498,36 @@ export function createAuthStore(deps: AuthStoreDeps) {
     }
   }
 
+  /**
+   * Called whenever a component starts listening, which is what a navigation
+   * looks like from here. If something is still missing (the profile, a real
+   * home route, or the session itself after a failed read), try again now
+   * instead of waiting for a timer. Both paths are rate limited.
+   */
+  let lastSessionRecheckAt = 0
+  function recover() {
+    if (state.user) {
+      if (!state.userProfile || needsAnswer) revalidateRoute()
+      return
+    }
+    if (state.loading || currentLoad()) return
+    if (now() - lastSessionRecheckAt < MISSING_PROFILE_RETRY_MS) return
+    lastSessionRecheckAt = now()
+    const startedIn = generation
+    void deps
+      .getSession()
+      .catch(() => null)
+      .then((session) => {
+        if (!session || startedIn !== generation || state.user) return
+        void loadUser(session)
+      })
+  }
+
   function start() {
-    if (started) return
+    if (started) {
+      recover()
+      return
+    }
     started = true
 
     deps.onAuthEvent((event, session) => {
