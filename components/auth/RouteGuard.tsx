@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { useAuth, revalidateHomeRoute, verifyHomeRoute } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
@@ -51,16 +51,19 @@ export default function RouteGuard({
   // If the server cannot answer, stay: it already allowed this page to load.
   const [stay, setStay] = useState(false)
   const verifying = useRef(false)
-  const leaveUnlessHomeIs = (here: string) => {
-    if (verifying.current || stay) return
-    verifying.current = true
-    verifyHomeRoute().then((fresh) => {
-      verifying.current = false
-      if (fresh === null) setStay(true)
-      else if (fresh !== here) router.replace(fresh)
-      // fresh === here: the shared state now says so and the page is drawn.
-    })
-  }
+  const leaveUnlessHomeIs = useCallback(
+    (here: string) => {
+      if (verifying.current || stay) return
+      verifying.current = true
+      verifyHomeRoute().then((fresh) => {
+        verifying.current = false
+        if (fresh === null) setStay(true)
+        else if (fresh !== here) router.replace(fresh)
+        // fresh === here: the shared state now says so and the page is drawn.
+      })
+    },
+    [router, stay]
+  )
 
   useEffect(() => {
     if (loading) return
@@ -135,7 +138,7 @@ export default function RouteGuard({
       default:
         break
     }
-  }, [loading, user, userProfile, require, pathname, membershipState, homeRoute, router])
+  }, [loading, user, userProfile, require, pathname, membershipState, homeRoute, router, leaveUnlessHomeIs])
 
   const resolvingRole = require !== 'auth' && !userProfile
   const resolvingHome =
