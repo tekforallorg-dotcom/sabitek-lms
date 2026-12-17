@@ -18,29 +18,32 @@ export async function GET(request: NextRequest) {
     const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
     if (authError || !user) return ApiErrors.unauthorized()
 
-    // Platform super admins land in the admin console, not the learner
-    // dashboard (previously they were stranded on /dashboard).
-    const { data: adminProfile } = await supabaseAdmin
-      .from('users')
-      .select('role, is_super_admin')
-      .eq('id', user.id)
-      .maybeSingle()
+    // Both lookups at once: neither needs the other's answer, and this route
+    // runs on every page load.
+    const [{ data: adminProfile }, { data: institutionMembership }] = await Promise.all([
+      supabaseAdmin
+        .from('users')
+        .select('role, is_super_admin')
+        .eq('id', user.id)
+        .maybeSingle(),
+      // Institution membership (bypasses RLS via service role)
+      supabaseAdmin
+        .from('institution_members')
+        .select('role, institution:institutions!inner(name)')
+        .eq('user_id', user.id)
+        .eq('status', 'active')
+        .in('role', ['institution_admin', 'program_manager', 'facilitator', 'instructor', 'viewer'])
+        .limit(1)
+        .maybeSingle(),
+    ])
 
     const profileRow = adminProfile as { role: string; is_super_admin?: boolean } | null
 
+    // Platform super admins land in the admin console, not the learner
+    // dashboard (previously they were stranded on /dashboard).
     if (profileRow?.is_super_admin) {
       return apiSuccess({ route: '/admin', display_role: 'Platform Admin', institution_name: null })
     }
-
-    // Check institution membership (bypasses RLS via service role)
-    const { data: institutionMembership } = await supabaseAdmin
-      .from('institution_members')
-      .select('role, institution:institutions!inner(name)')
-      .eq('user_id', user.id)
-      .eq('status', 'active')
-      .in('role', ['institution_admin', 'program_manager', 'facilitator', 'instructor', 'viewer'])
-      .limit(1)
-      .maybeSingle()
 
     if (institutionMembership) {
       const row = institutionMembership as unknown as {

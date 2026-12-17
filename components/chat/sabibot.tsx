@@ -43,6 +43,9 @@ export default function SabiBot() {
       setLessonCtx(null)
       return
     }
+    // Only look the lesson up once the chat is open: it is not needed before,
+    // and every lesson page was paying for two extra database requests.
+    if (!isOpen) return
     let cancelled = false
     ;(async () => {
       try {
@@ -68,7 +71,7 @@ export default function SabiBot() {
     return () => {
       cancelled = true
     }
-  }, [pathname])
+  }, [pathname, isOpen])
   const [isTyping, setIsTyping] = useState(false)
   const [userProfile, setUserProfile] = useState<any>(null)
   const [preferredLanguage, setPreferredLanguage] = useState<Language>('english')

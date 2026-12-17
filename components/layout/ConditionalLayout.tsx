@@ -1,8 +1,13 @@
 'use client'
+import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import Header from '@/components/layout/header'
 import Footer from '@/components/layout/footer'
-import SabiBot from '@/components/chat/sabibot'
+
+// The chat button sits on every page but nobody needs it to read the page.
+// Loading it after the page is interactive keeps the chat panel, its Markdown
+// renderer and the learning stats out of the first download.
+const SabiBot = dynamic(() => import('@/components/chat/sabibot'), { ssr: false })
 import { Toaster } from '@/components/ui/toast'
 import { ReactNode } from 'react'
 
