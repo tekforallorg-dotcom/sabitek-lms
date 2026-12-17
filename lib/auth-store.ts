@@ -73,6 +73,8 @@ export interface AuthStoreDeps {
   /** Where the home route is remembered between page loads; null to disable. */
   storage?: () => StorageLike | null
   defer?: (fn: () => void) => void
+  /** Run something later (profile retries). Defaults to setTimeout. */
+  schedule?: (fn: () => void, ms: number) => void
   now?: () => number
 }
 
@@ -96,6 +98,16 @@ const REVALIDATE_AFTER_MS = 60_000
 
 /** Before redirecting someone, an answer this recent is recent enough. */
 const VERIFY_AFTER_MS = 5_000
+
+/**
+ * A profile read that fails (a dropped connection) is tried again after these
+ * waits. Role guards cannot draw a page without the profile, so giving up after
+ * one failure would leave the person on the loader.
+ */
+const PROFILE_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000]
+
+/** With no profile yet, a guard may ask again this soon. */
+const MISSING_PROFILE_RETRY_MS = 3_000
 
 const INITIAL: AuthSnapshot = {
   user: null,
@@ -143,6 +155,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
   const defer = deps.defer ?? ((fn: () => void) => void setTimeout(fn, 0))
   const now = deps.now ?? (() => Date.now())
+  const schedule = deps.schedule ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms))
 
   /** The load in progress, if it is still for the current person. */
   const currentLoad = () => (inflight && inflight.generation === generation ? inflight : null)
@@ -190,6 +203,23 @@ export function createAuthStore(deps: AuthStoreDeps) {
     } catch {
       // Nothing to forget.
     }
+  }
+
+  /** Keep trying for a profile that failed to load, while the same person is signed in. */
+  function retryProfile(userId: string, startedIn: number, attempt: number) {
+    if (attempt >= PROFILE_RETRY_MS.length) return
+    schedule(() => {
+      const stillNeeded = () => startedIn === generation && state.user?.id === userId && !state.userProfile
+      if (!stillNeeded()) return
+      void deps
+        .fetchProfile(userId)
+        .catch(() => null)
+        .then((profile) => {
+          if (!stillNeeded()) return
+          if (profile) set({ userProfile: profile })
+          else retryProfile(userId, startedIn, attempt + 1)
+        })
+    }, PROFILE_RETRY_MS[attempt])
   }
 
   function applyRoute(userId: string, resolved: ResolvedRoute) {
@@ -269,25 +299,29 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
       // Both at once: neither needs the other's answer.
       routeSeq += 1
+      lastAskAt = now()
       const routeRequest = deps.fetchRoute(accessToken).catch(() => null)
       const profile = await deps.fetchProfile(user.id).catch(() => null)
       if (!stillCurrent()) return null
 
       // The page can start its own work now; the home route follows.
       set({ userProfile: profile ?? state.userProfile, loading: false })
+      if (!state.userProfile) retryProfile(user.id, startedIn, 0)
 
       const resolved = await routeRequest
       if (!stillCurrent()) return null
 
-      confirmedAt = now()
-
       if (resolved && isHomeRoute(resolved.route)) {
+        // Only an answer counts as a confirmation.
+        confirmedAt = now()
         applyRoute(user.id, resolved)
         return resolved.route
       }
 
       // No answer from the server. Menus keep what was remembered; guards and
       // redirects fall back to the learner home, which everyone may open.
+      // `confirmedAt` is left alone, so a guard about to redirect asks again
+      // instead of trusting this fallback.
       const confirmed = state.confirmedHomeRoute ?? DEFAULT_HOME_ROUTE
       set({ homeRoute: state.homeRoute ?? DEFAULT_HOME_ROUTE, confirmedHomeRoute: confirmed })
       return confirmed
@@ -362,7 +396,9 @@ export function createAuthStore(deps: AuthStoreDeps) {
    */
   function revalidateRoute(): void {
     if (!state.user || state.confirmedHomeRoute === null || currentLoad()) return
-    if (now() - Math.max(confirmedAt, lastAskAt) < REVALIDATE_AFTER_MS) return
+    // Without a profile no role guard can draw its page: ask again much sooner.
+    const wait = state.userProfile ? REVALIDATE_AFTER_MS : MISSING_PROFILE_RETRY_MS
+    if (now() - Math.max(confirmedAt, lastAskAt) < wait) return
     void ask()
   }
 

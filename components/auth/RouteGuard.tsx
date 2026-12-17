@@ -53,7 +53,9 @@ export default function RouteGuard({
   // question is asked again for them.
   const [stayFor, setStayFor] = useState<string | null>(null)
   const stay = stayFor !== null && stayFor === user?.id
-  const verifying = useRef(false)
+  // Whose check is in flight (a user id), so one person's slow check never
+  // blocks the check for whoever signs in next.
+  const verifyingFor = useRef<string | null>(null)
   const mounted = useRef(true)
   const userIdRef = useRef<string | null>(null)
   useEffect(() => {
@@ -69,10 +71,10 @@ export default function RouteGuard({
   const leaveUnlessHomeIs = useCallback(
     (here: string) => {
       const askedFor = userIdRef.current
-      if (verifying.current || stay || !askedFor) return
-      verifying.current = true
+      if (!askedFor || stay || verifyingFor.current === askedFor) return
+      verifyingFor.current = askedFor
       verifyHomeRoute().then((fresh) => {
-        verifying.current = false
+        if (verifyingFor.current === askedFor) verifyingFor.current = null
         // The guard has gone, or someone else is signed in now: this answer
         // is not about what is on screen any more.
         if (!mounted.current || userIdRef.current !== askedFor) return

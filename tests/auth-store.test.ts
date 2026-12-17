@@ -641,3 +641,86 @@ describe('shared sign-in state: third review pass', () => {
     expect(store.getSnapshot().user?.id).toBe('u2')
   })
 })
+
+/** Fourth review pass: unreliable connections. */
+describe('shared sign-in state: recovering from failed requests', () => {
+  it('tries the profile again after a dropped request, so the page is not left loading', async () => {
+    const later: Array<() => void> = []
+    const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> => profile(id))
+    fetchProfile.mockImplementationOnce(async () => null) // the first read fails
+    const { store } = setup({ fetchProfile, schedule: (fn) => void later.push(fn) })
+    store.subscribe(() => {})
+    await tick()
+
+    expect(store.getSnapshot()).toMatchObject({ loading: false, userProfile: null, confirmedHomeRoute: '/institution/dashboard' })
+    expect(later).toHaveLength(1)
+
+    later.shift()!() // the retry timer fires
+    await tick()
+
+    expect(store.getSnapshot().userProfile?.id).toBe('u1')
+    expect(fetchProfile).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps retrying while the connection is down, and stops once someone else is signed in', async () => {
+    const later: Array<() => void> = []
+    const fetchProfile = vi.fn(async (): Promise<UserProfile | null> => null)
+    const { store, emit } = setup({ fetchProfile, schedule: (fn) => void later.push(fn) })
+    store.subscribe(() => {})
+    await tick()
+
+    later.shift()!()
+    await tick()
+    expect(fetchProfile).toHaveBeenCalledTimes(2)
+    expect(later).toHaveLength(1) // another retry is queued
+
+    emit('SIGNED_OUT', null)
+    later.shift()!()
+    await tick()
+    expect(fetchProfile).toHaveBeenCalledTimes(2) // the old retry did nothing
+  })
+
+  it('a guard mounting with no profile asks again within seconds, not a minute', async () => {
+    let clock = 1_000_000
+    const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> => profile(id))
+    fetchProfile.mockImplementationOnce(async () => null)
+    const { store } = setup({ fetchProfile, now: () => clock, schedule: () => {} })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot().userProfile).toBeNull()
+
+    clock += 4_000
+    store.revalidateRoute()
+    await tick()
+
+    expect(store.getSnapshot().userProfile?.id).toBe('u1')
+  })
+
+  it('a refresh that fails does not make the old route look freshly confirmed', async () => {
+    let clock = 1_000_000
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/dashboard', displayRole: null, institutionName: null })
+    )
+    const { store } = setup({ fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    // The learner accepts an instructor invite, then the connection drops.
+    clock += 30_000
+    fetchRoute.mockImplementationOnce(async () => null)
+    await store.refresh()
+
+    // The instructor guard asks before redirecting. Still offline: it is told
+    // "no answer" (and stays), not the stale learner route.
+    fetchRoute.mockImplementationOnce(async () => null)
+    expect(await store.verifyRoute()).toBeNull()
+
+    // Back online: the real answer.
+    fetchRoute.mockImplementationOnce(async () => ({
+      route: '/instructor',
+      displayRole: 'Instructor',
+      institutionName: null,
+    }))
+    expect(await store.verifyRoute()).toBe('/instructor')
+  })
+})
