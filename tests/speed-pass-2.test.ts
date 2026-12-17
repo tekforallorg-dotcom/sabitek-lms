@@ -266,18 +266,10 @@ describe('the organisation dashboard loads its lists together', () => {
 })
 
 /**
- * Measured on production: the lesson page asked for the same lesson three
- * times and the catalogue for the same list twice, because both reloaded
- * whenever the sign-in state was announced again.
+ * Measured on production: the catalogue asked for the same list twice,
+ * because it reloaded whenever anything about the sign-in state changed.
  */
 describe('a page loads its data once per person', () => {
-  it('the lesson page reloads when the person or the lesson changes, not on every session announcement', () => {
-    const page = read('app/courses/[slug]/lessons/[lessonSlug]/page.tsx')
-    expect(page).toMatch(
-      /if \(userId && !authLoading\) \{\s*fetchLessonData\(\)\s*\}\s*\}, \[userId, authLoading, params\.slug, params\.lessonSlug\]\)/
-    )
-  })
-
   it('the admin area still sees every session announcement (a suspended admin is re-checked)', () => {
     // An earlier draft kept one user object per person inside the provider.
     // The admin check re-runs when that object changes, so the provider must
@@ -287,11 +279,15 @@ describe('a page loads its data once per person', () => {
     expect(read('hooks/useAdminAuth.ts')).toMatch(/\}, \[[^\]]*\buser\b[^\]]*\]\)/)
   })
 
-  it('the lesson page does not retry with a token it took earlier', () => {
-    // A retry after a wait would reuse the first person's token and could
-    // draw their lesson over the next person's. The page asks once.
+  it('the lesson page is left exactly as it was', () => {
+    // It asks for its data once per session announcement (three times on a
+    // normal load, and again when the tab regains focus). That is wasteful,
+    // but the reload on focus is also what picks up notes saved in another
+    // tab. Two attempts to trim it in this pass each opened a way to lose or
+    // mix up someone's notes, so it waits for a proper lesson loader with
+    // conflict detection. Until then nothing here may depend on user id alone.
     const page = read('app/courses/[slug]/lessons/[lessonSlug]/page.tsx')
-    expect(page.match(/\/api\/learner\/lesson-data/g)).toHaveLength(1)
+    expect(page).toContain('}, [user, authLoading, params.slug, params.lessonSlug])')
     expect(page).not.toMatch(/askForLesson/)
   })
 
