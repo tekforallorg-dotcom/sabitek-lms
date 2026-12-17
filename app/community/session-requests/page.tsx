@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { SessionRequest, SESSION_REQUEST_STATUSES } from '@/types/community'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 type TabType = 'received' | 'sent'
 
@@ -142,9 +143,7 @@ export default function SessionRequestsPage() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

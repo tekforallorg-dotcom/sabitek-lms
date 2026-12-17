@@ -8,6 +8,7 @@ import { fetchPublicProfiles } from '@/lib/public-profiles'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft, Send, Calendar, Video, ExternalLink, Loader2, Info } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Message {
   id: string
@@ -228,9 +229,7 @@ useEffect(() => {
 
   if (authLoading || !thread) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 
@@ -295,9 +294,7 @@ useEffect(() => {
       <div ref={messagesContainerRef} className="flex-1 overflow-y-auto">
         <div className="max-w-2xl mx-auto px-4 py-4">
           {loading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="w-6 h-6 text-gray-400 animate-spin" />
-            </div>
+            <SabiLoader text="" size="md" />
           ) : messages.length > 0 ? (
             <div className="space-y-4">
               {messages.map((message, index) => {

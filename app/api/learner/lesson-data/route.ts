@@ -82,7 +82,14 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
-    const lessons = canView ? lessonsRes.data || [] : (lessonsRes.data || []).map(stripLessonBody)
+    // Only the lesson being opened travels with its body. The other lessons
+    // are there for the sidebar and Previous/Next, which use titles and order
+    // only. Sending every lesson's text and files made opening one lesson as
+    // heavy as downloading the whole course, and put lessons that are still
+    // locked into the browser.
+    const lessons = (lessonsRes.data || []).map((l) =>
+      canView && l.slug === lessonSlug ? l : stripLessonBody(l)
+    )
     const currentLesson = lessons.find((l) => l.slug === lessonSlug)
     if (!currentLesson) {
       return NextResponse.json({ error: 'Lesson not found', code: 'lesson_not_found' }, { status: 404 })

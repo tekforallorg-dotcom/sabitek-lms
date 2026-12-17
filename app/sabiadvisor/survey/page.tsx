@@ -6,6 +6,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { authFetch } from '@/lib/auth-fetch'
 import { useWallet } from '@/hooks/useWallet'
 import { ArrowLeft, ArrowRight, Loader2, Sparkles, Target, Wallet, Plus, Briefcase, CheckCircle, HelpCircle, ChevronRight } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 const QUESTIONS = [
   {
@@ -305,15 +306,7 @@ export default function SurveyPage() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="relative w-12 h-12 mx-auto mb-4">
-            <div className="absolute inset-0 rounded-full border-3 border-gray-200"></div>
-            <div className="absolute inset-0 rounded-full border-3 border-transparent border-t-red-500 animate-spin"></div>
-          </div>
-          <p className="text-sm text-gray-600">Loading...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

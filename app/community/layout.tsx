@@ -16,6 +16,7 @@ import {
   FileText,
   Home
 } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface CommunityLayoutProps {
   children: React.ReactNode
@@ -84,12 +85,7 @@ export default function CommunityLayout({ children }: CommunityLayoutProps) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="text-center">
-          <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="mt-4 text-xs text-gray-700 font-medium">Loading community...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading community..." />
     )
   }
 

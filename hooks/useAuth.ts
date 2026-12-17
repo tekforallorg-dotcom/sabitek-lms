@@ -1,10 +1,11 @@
 'use client'
-import { useEffect, useState, useCallback } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { useRouter } from 'next/navigation'
 import { UserProfile } from '@/types'
 import { takeReturnPath } from '@/lib/post-auth-redirect'
+import { createAuthStore, DEFAULT_HOME_ROUTE, type ResolvedRoute } from '@/lib/auth-store'
 
 interface AuthReturn {
   user: User | null
@@ -13,202 +14,135 @@ interface AuthReturn {
   routeResolving: boolean
   displayRole: string | null
   institutionName: string | null
+  /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
+  /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
+  confirmedHomeRoute: string | null
+  /** Re-read the profile and home route after the person's role has changed. */
+  refresh: () => Promise<string | null>
   signIn: (email: string, password: string) => Promise<{ error: any }>
   signUp: (email: string, password: string, fullName: string, role: string, inviteToken?: string | null) => Promise<{ error: any; needsVerification?: boolean }>
   signOut: () => Promise<void>
 }
 
-// Cache to prevent repeated fetches
-let profileCache: { [key: string]: UserProfile } = {}
+async function fetchProfile(userId: string): Promise<UserProfile | null> {
+  try {
+    const { data, error } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', userId)
+      .single()
+
+    if (!error && data) return data as UserProfile
+  } catch (error) {
+    console.error('Error fetching user profile:', error)
+  }
+  return null
+}
+
+/**
+ * Ask the server for the correct home route and display role.
+ * Server uses service role (bypasses RLS on institution_members).
+ */
+async function fetchRoute(accessToken: string): Promise<ResolvedRoute | null> {
+  try {
+    const res = await fetch('/api/auth/resolve-route', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    if (!res.ok) return null
+
+    const json = await res.json()
+    const payload = json.data || json
+    return {
+      route: payload.route || DEFAULT_HOME_ROUTE,
+      displayRole: payload.display_role ?? null,
+      institutionName: payload.institution_name ?? null,
+    }
+  } catch (err) {
+    console.error('Error resolving post-login route:', err)
+    return null
+  }
+}
+
+// One store for the whole tab: every useAuth() caller reads the same state, so
+// the profile and the home route are fetched once per page load, not once per
+// component (see lib/auth-store.ts).
+const authStore = createAuthStore({
+  async getSession() {
+    const { data: { session } } = await supabase.auth.getSession()
+    return session?.user ? { user: session.user, accessToken: session.access_token } : null
+  },
+  fetchProfile,
+  fetchRoute,
+  onAuthEvent(handler) {
+    supabase.auth.onAuthStateChange((event, session) => {
+      // A refreshed token after a failed session read is how a session comes
+      // back: treat it as a sign-in. (For someone already loaded it is a no-op.)
+      if (event === 'TOKEN_REFRESHED') {
+        if (session?.user) handler('SIGNED_IN', { user: session.user, accessToken: session.access_token })
+        return
+      }
+      if (event !== 'SIGNED_IN' && event !== 'SIGNED_OUT') return
+      handler(event, session?.user ? { user: session.user, accessToken: session.access_token } : null)
+    })
+  },
+  storage: () => (typeof window === 'undefined' ? null : window.sessionStorage),
+})
+
+/**
+ * Ask the server for the home route again if the last answer is over a minute
+ * old. Route guards call this when they mount.
+ */
+export const revalidateHomeRoute = () => authStore.revalidateRoute()
+
+/**
+ * Ask the server where this person belongs before redirecting them. Resolves
+ * to null when the server could not answer: do not redirect in that case.
+ */
+export const verifyHomeRoute = () => authStore.verifyRoute()
 
 export function useAuth(): AuthReturn {
-  const [user, setUser] = useState<User | null>(null)
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(null)
-  const [loading, setLoading] = useState(true)
+  const auth = useSyncExternalStore(authStore.subscribe, authStore.getSnapshot, authStore.getServerSnapshot)
+  // True while THIS caller's sign-in, sign-up or sign-out is running.
+  const [busy, setBusy] = useState(false)
   const [routeResolving, setRouteResolving] = useState(false)
-  const [displayRole, setDisplayRole] = useState<string | null>(null)
-  const [institutionName, setInstitutionName] = useState<string | null>(null)
-  // Resolved home route (from /api/auth/resolve-route): institution admins ->
-  // /institution/dashboard, instructors -> /instructor, super admins -> /admin.
-  const [homeRoute, setHomeRoute] = useState<string | null>(null)
   const router = useRouter()
-
-  const fetchUserProfile = useCallback(async (userId: string) => {
-    // Check cache first
-    if (profileCache[userId]) {
-      setUserProfile(profileCache[userId])
-      return profileCache[userId]
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('id', userId)
-        .single()
-
-      if (!error && data) {
-        // Cache the profile
-        profileCache[userId] = data
-        setUserProfile(data)
-        return data
-      }
-    } catch (error) {
-      console.error('Error fetching user profile:', error)
-    }
-    return null
-  }, [])
-
-  /**
-   * Ask the server for the correct post-login route and display role.
-   * Server uses service role (bypasses RLS on institution_members).
-   */
-  const resolvePostLoginRoute = async (): Promise<string> => {
-    try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) {
-        setHomeRoute('/dashboard')
-        return '/dashboard'
-      }
-
-      const res = await fetch('/api/auth/resolve-route', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-
-      if (!res.ok) {
-        setHomeRoute('/dashboard')
-        return '/dashboard'
-      }
-
-      const json = await res.json()
-      const payload = json.data || json
-
-      // Store display role and institution name for the header
-      if (payload.display_role) {
-        setDisplayRole(payload.display_role)
-      }
-      if (payload.institution_name) {
-        setInstitutionName(payload.institution_name)
-      }
-      setHomeRoute(payload.route || '/dashboard')
-
-      return payload.route || '/dashboard'
-    } catch (err) {
-      console.error('Error resolving post-login route:', err)
-      setHomeRoute('/dashboard')
-      return '/dashboard'
-    }
-  }
-
-  useEffect(() => {
-    let mounted = true
-
-    const initAuth = async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession()
-        
-        if (!mounted) return
-
-        if (session?.user) {
-          setUser(session.user)
-          await fetchUserProfile(session.user.id)
-          // Also resolve role on page refresh / returning session
-          const res = await fetch('/api/auth/resolve-route', {
-            headers: { Authorization: `Bearer ${session.access_token}` },
-          })
-          if (res.ok) {
-            const json = await res.json()
-            const payload = json.data || json
-            if (mounted && payload.display_role) {
-              setDisplayRole(payload.display_role)
-            }
-            if (mounted && payload.institution_name) {
-              setInstitutionName(payload.institution_name)
-            }
-            if (mounted) {
-              setHomeRoute(payload.route || '/dashboard')
-            }
-          } else if (mounted) {
-            setHomeRoute('/dashboard')
-          }
-        } else {
-          setUser(null)
-          setUserProfile(null)
-          setDisplayRole(null)
-          setInstitutionName(null)
-          setHomeRoute('/dashboard')
-        }
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          console.warn('Auth session check aborted, retrying...')
-          if (mounted) {
-            setTimeout(() => { if (mounted) initAuth() }, 500)
-            return
-          }
-        } else {
-          console.error('Auth error:', error)
-        }
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    }
-
-    initAuth()
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (!mounted) return
-
-      if (event === 'SIGNED_IN' && session?.user) {
-        setUser(session.user)
-        await fetchUserProfile(session.user.id)
-        setLoading(false)
-      } else if (event === 'SIGNED_OUT') {
-        profileCache = {}
-        setUser(null)
-        setUserProfile(null)
-        setDisplayRole(null)
-        setInstitutionName(null)
-        setLoading(false)
-      }
-    })
-
-    return () => {
-      mounted = false
-      subscription.unsubscribe()
-    }
-  }, [fetchUserProfile])
 
   const signIn = async (email: string, password: string) => {
     try {
-      setLoading(true)
+      setBusy(true)
       const { data, error } = await supabase.auth.signInWithPassword({
         email,
         password,
       })
 
       if (error) {
-        setLoading(false)
+        setBusy(false)
         return { error }
       }
 
-      if (data.user) {
-        setUser(data.user)
+      if (data.user && data.session) {
         setRouteResolving(true)
-        await fetchUserProfile(data.user.id)
-        const route = await resolvePostLoginRoute()
+        const route = await authStore.loadUser(
+          { user: data.user, accessToken: data.session.access_token },
+          { fresh: true }
+        )
+        // null: someone else signed in or out meanwhile, so this redirect is void.
+        if (route === null) {
+          setRouteResolving(false)
+          setBusy(false)
+          return { error: null }
+        }
         // Go back to the page that asked for sign-in, if there was one.
         router.push(takeReturnPath() ?? route)
         // Keep routeResolving true — the page navigation will unmount this
         // so we don't need to set it false. If push fails, fall through.
       }
 
-      setLoading(false)
-
-      setLoading(false)
+      setBusy(false)
       return { error: null }
     } catch (error) {
-      setLoading(false)
+      setBusy(false)
       return { error }
     }
   }
@@ -221,7 +155,7 @@ export function useAuth(): AuthReturn {
     inviteToken?: string | null
   ) => {
     try {
-      setLoading(true)
+      setBusy(true)
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
@@ -238,60 +172,65 @@ export function useAuth(): AuthReturn {
       })
 
       if (error) {
-        setLoading(false)
+        setBusy(false)
         return { error }
       }
 
       const needsVerification = data.user && !data.session
 
       if (needsVerification) {
-        setLoading(false)
+        setBusy(false)
         return { error: null, needsVerification: true }
       }
 
       if (data.user && data.session) {
-        setUser(data.user)
         setRouteResolving(true)
-        await fetchUserProfile(data.user.id)
-        const route = await resolvePostLoginRoute()
+        const route = await authStore.loadUser(
+          { user: data.user, accessToken: data.session.access_token },
+          { fresh: true }
+        )
+        // null: someone else signed in or out meanwhile, so this redirect is void.
+        if (route === null) {
+          setRouteResolving(false)
+          setBusy(false)
+          return { error: null }
+        }
         // Go back to the page that asked for sign-in, if there was one.
         router.push(takeReturnPath() ?? route)
       }
 
-      setLoading(false)
+      setBusy(false)
       return { error: null, needsVerification: false }
     } catch (error) {
-      setLoading(false)
+      setBusy(false)
       return { error }
     }
   }
 
   const signOut = async () => {
     try {
-      setLoading(true)
-      profileCache = {}
+      setBusy(true)
       await supabase.auth.signOut()
-      setUser(null)
-      setUserProfile(null)
-      setDisplayRole(null)
-      setInstitutionName(null)
+      authStore.signedOut()
       setRouteResolving(false)
       router.push('/')
-      setLoading(false)
+      setBusy(false)
     } catch (error) {
       console.error('Error signing out:', error)
-      setLoading(false)
+      setBusy(false)
     }
   }
 
   return {
-    user,
-    userProfile,
-    loading,
+    user: auth.user,
+    userProfile: auth.userProfile,
+    loading: auth.loading || busy,
     routeResolving,
-    displayRole,
-    institutionName,
-    homeRoute,
+    displayRole: auth.displayRole,
+    institutionName: auth.institutionName,
+    homeRoute: auth.homeRoute,
+    confirmedHomeRoute: auth.confirmedHomeRoute,
+    refresh: authStore.refresh,
     signIn,
     signUp,
     signOut,

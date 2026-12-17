@@ -31,6 +31,7 @@ import {
   History
 } from 'lucide-react'
 import { WalletTopupModal, TopupSuccessModal } from '@/components/wallet'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 type WalletService = 'all' | 'sabiwrite' | 'courses' | 'community' | 'advisor' | 'quiz' | 'general' | 'subscription'
 
@@ -309,26 +310,13 @@ function WalletPageContent() {
 
   if (authLoading || !user) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="relative">
-          <div className="w-16 h-16 border-4 border-red-500/30 rounded-full animate-spin border-t-red-500" />
-          <div className="absolute inset-0 w-16 h-16 border-4 border-transparent rounded-full animate-spin border-b-red-500" style={{ animationDirection: 'reverse', animationDuration: '1.5s' }} />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 
   if (isVerifying) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="relative mx-auto w-16 h-16 mb-6">
-            <div className="w-16 h-16 border-4 border-green-500/30 rounded-full animate-spin border-t-green-500" />
-          </div>
-          <h2 className="text-xl font-medium text-white mb-2">Verifying Payment...</h2>
-          <p className="text-gray-400">Please wait while we confirm your payment.</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Verifying Payment..." />
     )
   }
 
@@ -681,11 +669,7 @@ function WalletPageContent() {
 export default function WalletPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="relative">
-          <div className="w-16 h-16 border-4 border-red-500/30 rounded-full animate-spin border-t-red-500" />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     }>
       <WalletPageContent />
     </Suspense>

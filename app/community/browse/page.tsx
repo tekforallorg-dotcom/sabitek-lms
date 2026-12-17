@@ -33,6 +33,7 @@ import {
   SKILL_LEVELS
 } from '@/types/community'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 function BrowseMentorsContent() {
   const router = useRouter()
@@ -145,9 +146,7 @@ function BrowseMentorsContent() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 
@@ -447,17 +446,9 @@ function BrowseMentorsContent() {
   )
 }
 
-function LoadingFallback() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-white">
-      <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-    </div>
-  )
-}
-
 export default function BrowseMentorsPage() {
   return (
-    <Suspense fallback={<LoadingFallback />}>
+    <Suspense fallback={<SabiPageLoader text="Loading..." />}>
       <BrowseMentorsContent />
     </Suspense>
   )

@@ -3,11 +3,11 @@
 import { useEffect, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import Link from 'next/link'
 import { takeReturnPath } from '@/lib/post-auth-redirect'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 function AuthCallbackHandler() {
   const router = useRouter()
@@ -312,25 +312,14 @@ function AuthCallbackHandler() {
 
   // Processing state
   return (
-    <div className="min-h-screen flex items-center justify-center bg-white">
-      <div className="text-center">
-        <Loader2 className="w-12 h-12 animate-spin text-red-500 mx-auto mb-4" />
-        <h2 className="text-xl font-medium text-gray-900 mb-2">Verifying your email...</h2>
-        <p className="text-gray-600">Please wait a moment</p>
-      </div>
-    </div>
+    <SabiPageLoader text="Verifying your email..." />
   )
 }
 
 export default function AuthCallbackPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="text-center">
-          <Loader2 className="w-12 h-12 animate-spin text-red-500 mx-auto mb-4" />
-          <h2 className="text-xl font-medium text-gray-900 mb-2">Loading...</h2>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     }>
       <AuthCallbackHandler />
     </Suspense>

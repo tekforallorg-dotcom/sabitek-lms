@@ -19,6 +19,7 @@ import {
   ChevronRight
 } from 'lucide-react'
 import { Notification, NotificationType } from '@/types/community'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 // Group notifications by date
 function groupNotificationsByDate(notifications: Notification[]) {
@@ -200,9 +201,7 @@ export default function NotificationsPage() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

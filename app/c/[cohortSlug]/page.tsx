@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import Image from 'next/image'
-import SabiLoader from '@/components/ui/SabiLoader'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
 import {
   Calendar,
@@ -135,9 +135,7 @@ export default function CohortLandingPage({
 
   if (!data || authLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <SabiLoader text="Loading..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

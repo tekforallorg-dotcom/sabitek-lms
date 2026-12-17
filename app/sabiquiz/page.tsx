@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { useWallet } from '@/hooks/useWallet'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { 
   HelpCircle,
   BarChart3, 
@@ -94,9 +94,7 @@ export default function SabiQuizHomePage() {
 
   if (loading) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <SabiLoader text="Loading SabiQuiz..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading SabiQuiz..." />
   )
 }
 

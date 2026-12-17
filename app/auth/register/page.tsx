@@ -32,7 +32,7 @@ import {
   AlertCircle,
   Ticket,
 } from 'lucide-react'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import type { SignupGateDecision } from '@/lib/validations/auth-gating'
 
 
@@ -258,9 +258,7 @@ function RegisterPageContent() {
   // ── Gate loading shell ──
   if (gateLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Checking access..." size="lg" />
-      </div>
+      <SabiPageLoader text="Checking access..." />
     )
   }
 
@@ -555,9 +553,7 @@ export default function RegisterPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen flex items-center justify-center bg-gray-50">
-          <SabiLoader text="Loading..." size="lg" />
-        </div>
+        <SabiPageLoader text="Loading..." />
       }
     >
       <RegisterPageContent />

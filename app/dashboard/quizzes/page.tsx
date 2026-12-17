@@ -19,7 +19,6 @@ import {
   Clock, 
   CheckCircle,
   Download,
-  Loader2
 } from 'lucide-react'
 import {
   getInstructorQuizAttempts,
@@ -29,6 +28,7 @@ import {
   exportToCSV, // ADD THIS
   type QuizAttempt,
 } from '@/lib/dashboard/quiz-analytics'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 
 
@@ -75,9 +75,7 @@ export default function InstructorQuizzesPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Loader2 className="w-8 h-8 animate-spin text-red-600" />
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

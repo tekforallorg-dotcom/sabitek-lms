@@ -1,8 +1,9 @@
 'use client'
 import { useEffect, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Loader2, CheckCircle, XCircle } from 'lucide-react'
+import { CheckCircle, XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 function VerifyContent() {
   const router = useRouter()
@@ -56,7 +57,7 @@ function VerifyContent() {
       <div className="max-w-md w-full bg-white border border-gray-200 rounded-lg shadow-sm p-6 sm:p-8 text-center">
         {status === 'loading' && (
           <>
-            <Loader2 className="w-12 h-12 sm:w-16 sm:h-16 text-red-500 animate-spin mx-auto mb-4" />
+            <SabiLoader text="" size="lg" />
             <h1 className="text-lg sm:text-xl font-medium text-black mb-2">Verifying Payment</h1>
             <p className="text-xs sm:text-sm text-gray-600">Please wait...</p>
           </>
@@ -106,9 +107,7 @@ function VerifyContent() {
 export default function VerifyPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <Loader2 className="w-12 h-12 text-red-500 animate-spin" />
-      </div>
+      <SabiPageLoader text="Loading..." />
     }>
       <VerifyContent />
     </Suspense>

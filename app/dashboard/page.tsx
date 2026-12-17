@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
 import Image from 'next/image'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import GamificationStrip from '@/components/dashboard/GamificationStrip'
 import OnboardingChecklist from '@/components/onboarding/OnboardingChecklist'
 import LeaderboardCard from '@/components/dashboard/LeaderboardCard'
@@ -266,9 +266,7 @@ export default function DashboardPage() {
 
   if (loading || routeResolving || coursesLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading your dashboard..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading your dashboard..." />
     )
   }
 

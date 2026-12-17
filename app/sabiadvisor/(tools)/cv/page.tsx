@@ -6,7 +6,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useWallet } from '@/hooks/useWallet'
 import { supabase } from '@/lib/supabase'
 import { generateCVPDF, generateCVDOCX } from '@/lib/advisor/cv-export'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { 
   FileText,
   Download,
@@ -525,9 +525,7 @@ const [profileLoading, setProfileLoading] = useState(true)
 
   if (authLoading) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <SabiLoader text="Loading CV Builder..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading CV Builder..." />
   )
 }
 

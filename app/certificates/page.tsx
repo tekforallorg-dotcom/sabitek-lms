@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { fetchPublicProfiles } from '@/lib/public-profiles'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   Award,
   Download,
@@ -101,9 +101,7 @@ function CertificatesContent() {
 
   if (loading || certificatesLoading) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <SabiLoader text="Loading certificates..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading certificates..." />
   )
 }
   const latestCertDate = certificates.length > 0
@@ -309,9 +307,7 @@ function CertificatesContent() {
 export default function CertificatesPage() {
   return (
     <Suspense fallback={
-  <div className="min-h-screen flex items-center justify-center bg-gray-50">
-    <SabiLoader text="Loading certificates..." size="lg" />
-  </div>
+  <SabiPageLoader text="Loading certificates..." />
 }>
       <CertificatesContent />
     </Suspense>

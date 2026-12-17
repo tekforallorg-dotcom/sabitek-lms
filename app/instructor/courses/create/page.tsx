@@ -21,6 +21,7 @@ import {
   GraduationCap,
   AlertCircle
 } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 const courseSchema = z.object({
   title: z.string().min(1, 'Title is required').min(3, 'Title must be at least 3 characters'),
@@ -211,15 +212,7 @@ export default function CreateCoursePage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="relative mx-auto w-14 h-14">
-            <div className="w-14 h-14 border-4 border-gray-200 rounded-full"></div>
-            <div className="w-14 h-14 border-4 border-red-500 border-t-transparent rounded-full animate-spin absolute inset-0"></div>
-          </div>
-          <p className="mt-4 text-gray-600 font-medium">Loading...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

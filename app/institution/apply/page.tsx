@@ -28,6 +28,7 @@ import {
   MoreHorizontal,
   Info,
 } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 const institutionTypeOptions = [
   { value: 'school', label: 'School', icon: School, description: 'Primary, secondary, or tertiary institution' },
@@ -157,9 +158,7 @@ export default function InstitutionApplyPage() {
   if (!user) {
     if (authLoading) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50">
-          <div className="w-6 h-6 border-2 border-red-500/30 border-t-red-500 rounded-full animate-spin" />
-        </div>
+        <SabiPageLoader text="Loading..." />
       )
     }
     return (

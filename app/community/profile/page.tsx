@@ -36,6 +36,7 @@ import {
   SKILL_CATEGORIES
 } from '@/types/community'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 export default function CommunityProfilePage() {
   const router = useRouter()
@@ -233,12 +234,7 @@ export default function CommunityProfilePage() {
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="text-center">
-          <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="mt-4 text-xs text-gray-700 font-medium">Loading profile...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading profile..." />
     )
   }
 

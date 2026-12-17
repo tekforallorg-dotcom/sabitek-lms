@@ -47,7 +47,7 @@ import {
 } from '@/lib/lessons/module-quiz'
 import FileUploader from '@/components/upload/file-uploader'
 import dynamic from 'next/dynamic'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 // Tiptap pulls ~18 extensions; load it only when the editor is actually
 // rendered instead of shipping it in the builder's initial bundle.
@@ -967,9 +967,7 @@ export default function CourseManagementPage() {
 
   if (loading || courseLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading course..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading course..." />
     )
   }
 

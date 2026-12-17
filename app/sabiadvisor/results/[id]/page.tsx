@@ -35,6 +35,7 @@ import {
   AlertCircle
 } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface CareerTrack {
   name: string
@@ -261,15 +262,7 @@ export default function ResultsPage({ params }: { params: Promise<{ id: string }
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="relative w-12 h-12 mx-auto mb-4">
-            <div className="absolute inset-0 rounded-full border-3 border-gray-200"></div>
-            <div className="absolute inset-0 rounded-full border-3 border-transparent border-t-red-500 animate-spin"></div>
-          </div>
-          <p className="text-sm text-gray-600">Loading your career roadmap...</p>
-        </div>
-      </div>
+      <SabiPageLoader text="Loading your career roadmap..." />
     )
   }
 

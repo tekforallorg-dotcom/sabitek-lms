@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { supabase } from '@/lib/supabase'
 import FileUploader from '@/components/upload/file-uploader'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   User,
   Mail,
@@ -153,6 +153,12 @@ export default function ProfilePage() {
 
   const handleSaveProfile = async () => {
     if (!user) return
+    // Never save a form that was not filled from the saved profile: the empty
+    // fields would overwrite what is stored.
+    if (!userProfile) {
+      setError('Your profile has not loaded yet. Check your connection and try again.')
+      return
+    }
 
     setIsSaving(true)
     setError(null)
@@ -256,9 +262,7 @@ export default function ProfilePage() {
 
   if (loading) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <SabiLoader text="Loading profile..." size="lg" />
-    </div>
+    <SabiPageLoader text="Loading profile..." />
   )
 }
 
@@ -328,6 +332,7 @@ export default function ProfilePage() {
                 {!isEditing ? (
                   <Button
                     onClick={() => setIsEditing(true)}
+                    disabled={!userProfile}
                     className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white text-gray-700 rounded-full shadow-sm"
                   >
                     <Edit3 className="w-4 h-4 mr-2" />

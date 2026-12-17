@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import Link from 'next/link'
 import { Sparkles, Lock, Eye, EyeOff, CheckCircle, AlertCircle, Shield, KeyRound, ArrowRight } from 'lucide-react'
-import SabiLoader from '@/components/ui/SabiLoader'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 function ResetPasswordForm() {
   const router = useRouter()
@@ -174,11 +174,7 @@ function ResetPasswordForm() {
   // Show loading state while checking session
   if (checkingSession) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <SabiLoader text="Verifying session..." size="lg" />
-        </div>
-      </div>
+      <SabiPageLoader text="Verifying session..." />
     )
   }
 
@@ -451,11 +447,7 @@ function ResetPasswordForm() {
 export default function ResetPasswordPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="relative">
-          <div className="w-16 h-16 border-4 border-red-500/30 rounded-full animate-spin border-t-red-500" />
-        </div>
-      </div>
+      <SabiPageLoader text="Loading..." />
     }>
       <ResetPasswordForm />
     </Suspense>

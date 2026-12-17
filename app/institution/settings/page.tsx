@@ -35,6 +35,7 @@ import {
   Languages,
   RotateCcw,
 } from 'lucide-react'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Institution {
   id: string
@@ -90,44 +91,6 @@ const TERMINOLOGY_FIELDS: Array<{
 function PageBackdrop() {
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-    </div>
-  )
-}
-
-function SabiBotLoader({ message }: { message: string }) {
-  return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-      <div className="text-center">
-        <div className="flex items-center justify-center gap-3 mb-4">
-          {[0, 1, 2].map((i) => (
-            <svg
-              key={i}
-              className="w-8 h-8"
-              viewBox="0 0 40 40"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              style={{
-                animation: 'sabibotPulse 1.4s ease-in-out infinite',
-                animationDelay: `${i * 0.2}s`,
-              }}
-            >
-              <rect x="10" y="14" width="20" height="16" rx="4" fill="currentColor" opacity="0.9"/>
-              <rect x="14" y="18" width="4" height="4" rx="1" fill="white"/>
-              <rect x="22" y="18" width="4" height="4" rx="1" fill="white"/>
-              <rect x="16" y="25" width="8" height="2" rx="1" fill="white"/>
-              <line x1="20" y1="14" x2="20" y2="8" stroke="currentColor" strokeWidth="2" opacity="0.9"/>
-              <circle cx="20" cy="7" r="2.5" fill="currentColor" opacity="0.9"/>
-            </svg>
-          ))}
-        </div>
-        <p className="text-gray-500 text-base font-medium">{message}</p>
-        <style jsx>{`
-          @keyframes sabibotPulse {
-            0%, 100% { color: #f87171; opacity: 0.4; transform: scale(0.95); }
-            50% { color: #ef4444; opacity: 1; transform: scale(1.05); }
-          }
-        `}</style>
-      </div>
     </div>
   )
 }
@@ -314,7 +277,7 @@ export default function InstitutionSettingsPage() {
   }
 
   if (authLoading || loading) {
-    return <SabiBotLoader message="Loading settings..." />
+    return <SabiPageLoader text="Loading settings..." />
   }
 
   if (!institution) {

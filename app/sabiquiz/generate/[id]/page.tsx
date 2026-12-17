@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import Link from 'next/link'
 import type { Material } from '@/lib/sabiquiz/types'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 interface Question {
   id: string
@@ -199,9 +199,7 @@ export default function GeneratePage() {
 
   if (!material) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <SabiLoader text="Loading..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading..." />
     )
   }
 

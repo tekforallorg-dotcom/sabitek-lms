@@ -12,7 +12,7 @@ import LessonQA from '@/components/ai/lesson-qa'
 import { Lock } from 'lucide-react'
 import LessonReader from '@/components/viewer/LessonReader'
 import LessonQuestions from '@/components/lessons/LessonQuestions'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
 import { buildLessonSequence, computeLockMap, type LockInfo } from '@/lib/lesson-gating'
 import { isModuleQuiz } from '@/lib/lessons/module-quiz'
@@ -861,9 +861,7 @@ export default function LessonViewerPage() {
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text={authLoading ? 'Checking authentication...' : 'Loading lesson...'} />
-      </div>
+      <SabiPageLoader text={authLoading ? 'Checking authentication...' : 'Loading lesson...'} />
     )
   }
 

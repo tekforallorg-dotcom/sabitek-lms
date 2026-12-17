@@ -9,7 +9,7 @@ import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import SabiLoader from '@/components/ui/SabiLoader'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Input } from '@/components/ui/input'
 import { BellRing,
   Users,
@@ -679,9 +679,7 @@ function CohortDetailPageContent() {
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <SabiLoader text="Loading cohort..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading cohort..." />
     )
   }
 
@@ -1157,7 +1155,7 @@ function CohortDetailPageContent() {
                       {invites.length > 0 && <span className="text-xs text-gray-500">{invites.length} active</span>}
                     </div>
                     {invitesLoading ? (
-                      <div className="text-center py-8 text-sm text-gray-500"><Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-gray-400" />Loading invites...</div>
+                      <SabiLoader text="Loading invites..." size="sm" />
                     ) : invites.length === 0 ? (
                       <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-8 text-center">
                         <Link2 className="w-8 h-8 text-red-300 mx-auto mb-2" />
@@ -1210,7 +1208,7 @@ function CohortDetailPageContent() {
               {inviteTab === 'qr' && (
                 <div className="p-5 sm:p-6">
                   {invitesLoading ? (
-                    <div className="text-center py-12 text-sm text-gray-500"><Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-gray-400" />Loading invites...</div>
+                    <SabiLoader text="Loading invites..." size="sm" />
                   ) : invites.length === 0 ? (
                     <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-10 text-center">
                       <QrCode className="w-10 h-10 text-red-300 mx-auto mb-3" />
@@ -1411,9 +1409,7 @@ export default function CohortDetailPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-          <SabiLoader text="Loading cohort..." size="lg" />
-        </div>
+        <SabiPageLoader text="Loading cohort..." />
       }
     >
       <CohortDetailPageContent />

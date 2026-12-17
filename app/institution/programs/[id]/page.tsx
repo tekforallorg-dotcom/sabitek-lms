@@ -30,6 +30,7 @@ import {
   Loader2,
   Trash2,
 } from 'lucide-react'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 /* ── Types ── */
 interface Course {
@@ -104,45 +105,6 @@ const cohortStatusColors: Record<string, string> = {
   completed: 'bg-blue-100 text-blue-700',
   archived: 'bg-gray-100 text-gray-600',
   closed: 'bg-red-100 text-red-700',
-}
-
-/* ── SabiBot Loader ── */
-function SabiBotLoader({ message }: { message: string }) {
-  return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-      <div className="text-center">
-        <div className="flex items-center justify-center gap-3 mb-4">
-          {[0, 1, 2].map((i) => (
-            <svg
-              key={i}
-              className="w-8 h-8"
-              viewBox="0 0 40 40"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              style={{
-                animation: 'sabibotPulse 1.4s ease-in-out infinite',
-                animationDelay: `${i * 0.2}s`,
-              }}
-            >
-              <rect x="10" y="14" width="20" height="16" rx="4" fill="currentColor" opacity="0.9" />
-              <rect x="14" y="18" width="4" height="4" rx="1" fill="white" />
-              <rect x="22" y="18" width="4" height="4" rx="1" fill="white" />
-              <rect x="16" y="25" width="8" height="2" rx="1" fill="white" />
-              <line x1="20" y1="14" x2="20" y2="8" stroke="currentColor" strokeWidth="2" opacity="0.9" />
-              <circle cx="20" cy="7" r="2.5" fill="currentColor" opacity="0.9" />
-            </svg>
-          ))}
-        </div>
-        <p className="text-gray-500 text-base font-medium">{message}</p>
-        <style jsx>{`
-          @keyframes sabibotPulse {
-            0%, 100% { color: #f87171; opacity: 0.4; transform: scale(0.95); }
-            50% { color: #ef4444; opacity: 1; transform: scale(1.05); }
-          }
-        `}</style>
-      </div>
-    </div>
-  )
 }
 
 /* ── Add Course Modal ── */
@@ -261,9 +223,7 @@ function AddCourseModal({ isOpen, onClose, programId, existingCourseIds, onCours
 
         <div className="p-4 overflow-y-auto max-h-[400px]">
           {loading ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="w-6 h-6 text-gray-400 animate-spin" />
-            </div>
+            <SabiLoader text="" size="md" />
           ) : availableCourses.length === 0 ? (
             <div className="text-center py-12">
               <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">
@@ -479,7 +439,7 @@ export default function ProgramDetailPage() {
   }
 
   if (authLoading || loading) {
-    return <SabiBotLoader message="Loading program..." />
+    return <SabiPageLoader text="Loading program..." />
   }
 
   if (error || !program) {

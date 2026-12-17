@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
 import Image from 'next/image'
-import SabiLoader from '@/components/ui/SabiLoader'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { BookOpen, User, Search, Filter, ArrowRight, Play } from 'lucide-react'
 
 interface Course {
@@ -100,9 +100,7 @@ export default function CoursesPage() {
 
   if (loading || coursesLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <SabiLoader text="Loading courses..." size="lg" />
-      </div>
+      <SabiPageLoader text="Loading courses..." />
     )
   }
 

@@ -20,6 +20,7 @@ import {
   AlertCircle,
   Sparkles
 } from 'lucide-react'
+import SabiLoader from '@/components/ui/SabiLoader'
 
 interface WorkExperience {
   id: string
@@ -208,10 +209,7 @@ export default function CareerProfilePage() {
   if (authLoading || loading) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="relative">
-          <div className="w-12 h-12 rounded-full border-4 border-gray-200 border-t-gray-600 animate-spin"></div>
-          <div className="absolute inset-0 w-12 h-12 rounded-full border-4 border-transparent border-r-red-400 animate-spin" style={{ animationDirection: 'reverse', animationDuration: '1.5s' }}></div>
-        </div>
+        <SabiLoader text="Loading..." size="lg" />
       </div>
     )
   }
