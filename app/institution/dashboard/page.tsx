@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { fetchMyMembership } from '@/lib/my-membership'
 import Image from 'next/image'
 import { useTerminology } from '@/hooks/useTerminology'
 import { Button } from '@/components/ui/button'
@@ -208,11 +209,7 @@ export default function InstitutionDashboardPage() {
         return
       }
 
-      const response = await fetch('/api/institutions/my-membership', {
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-        },
-      })
+      const response = await fetchMyMembership(session.access_token)
 
       if (!response.ok) {
         setError('You are not a member of any institution')
@@ -233,7 +230,10 @@ export default function InstitutionDashboardPage() {
       setInstitution(membership.institution as Institution)
       setUserRole(membership.role)
 
-      if (membership.role === 'institution_admin' || membership.role === 'program_manager') {
+      // The team list and the pending invites do not depend on each other:
+      // ask for both at once instead of one after the other.
+      const loadMembers = async () => {
+        if (membership.role !== 'institution_admin' && membership.role !== 'program_manager') return
         const membersResponse = await fetch(`/api/institutions/${membership.institution_id}/members`, {
           headers: {
             'Authorization': `Bearer ${session.access_token}`,
@@ -246,10 +246,11 @@ export default function InstitutionDashboardPage() {
           setMembers(membersData)
         }
       }
-
-      if (membership.role === 'institution_admin') {
+      const loadInvites = async () => {
+        if (membership.role !== 'institution_admin') return
         await fetchInvites(membership.institution_id, session.access_token)
       }
+      await Promise.all([loadMembers(), loadInvites()])
     } catch (err) {
       console.error('Error fetching institution:', err)
       setError('Failed to load institution data')

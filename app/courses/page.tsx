@@ -35,13 +35,17 @@ export default function CoursesPage() {
   const [selectedLevel, setSelectedLevel] = useState('all')
   const [coursesLoading, setCoursesLoading] = useState(true)
 
+  // The catalogue is loaded once per signed-in person. It used to be loaded
+  // again whenever anything about the sign-in state changed, which on a
+  // normal page load meant twice.
+  const userId = user?.id
   useEffect(() => {
-    if (!loading && !user) {
-      router.push('/auth/login')
-    } else if (user) {
-      fetchCourses()
-    }
-  }, [user, loading, router])
+    if (!loading && !userId) router.push('/auth/login')
+  }, [userId, loading, router])
+
+  useEffect(() => {
+    if (userId) fetchCourses()
+  }, [userId])
 
   const fetchCourses = async () => {
     try {

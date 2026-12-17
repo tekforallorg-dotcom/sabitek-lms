@@ -7,6 +7,13 @@ const nextConfig: NextConfig = {
   // next/image: allow Supabase Storage (course covers, logos, avatars) plus
   // the common OAuth avatar hosts so provider avatars keep loading.
   images: {
+    // Images are served as stored, not through Vercel's image resizer. The
+    // resizer has a monthly allowance on this plan; once it was used up it
+    // answered 402 and course covers on the catalogue and course pages showed
+    // as broken (seen on production on 2026-12-17). An image that always
+    // loads beats a smaller one that sometimes does not. To turn resizing
+    // back on, remove this line after moving to a plan with enough allowance.
+    unoptimized: true,
     remotePatterns: [
       { protocol: 'https', hostname: 'jlylhwytecmhpaekffws.supabase.co', pathname: '/storage/v1/object/**' },
       { protocol: 'https', hostname: 'lh3.googleusercontent.com' },
