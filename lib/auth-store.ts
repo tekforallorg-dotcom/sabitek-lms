@@ -142,6 +142,11 @@ export function createAuthStore(deps: AuthStoreDeps) {
   let inflight: { userId: string; generation: number; promise: Promise<string | null> } | null = null
   // A background re-check of the home route (see ask()).
   let asking: { generation: number; promise: Promise<string | null> } | null = null
+  // True while `confirmedHomeRoute` is only a fallback: the last lookup for
+  // this person failed. A fallback is never trusted for a redirect and is
+  // re-asked soon, so one dropped request cannot leave someone in the wrong
+  // area after the connection is back.
+  let needsAnswer = false
   let lastAskAt = 0
   // Bumped whenever the person changes (sign-out, or a different person signs
   // in), so answers still on their way for the previous person are dropped.
@@ -222,7 +227,19 @@ export function createAuthStore(deps: AuthStoreDeps) {
     }, PROFILE_RETRY_MS[attempt])
   }
 
+  /** Keep asking for a home route whose lookup failed, while the same person is signed in. */
+  function retryRoute(userId: string, startedIn: number, attempt: number) {
+    if (attempt >= PROFILE_RETRY_MS.length) return
+    schedule(() => {
+      if (startedIn !== generation || state.user?.id !== userId || !needsAnswer) return
+      void ask().then((route) => {
+        if (route === null) retryRoute(userId, startedIn, attempt + 1)
+      })
+    }, PROFILE_RETRY_MS[attempt])
+  }
+
   function applyRoute(userId: string, resolved: ResolvedRoute) {
+    needsAnswer = false
     remember(userId, resolved)
     set({
       homeRoute: resolved.route,
@@ -271,6 +288,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
     const startedIn = generation
     const stillCurrent = () => startedIn === generation && state.user?.id === user.id
+
+    if (newIdentity) needsAnswer = false
 
     const run = (async (): Promise<string | null> => {
       const remembered = readRemembered(user.id)
@@ -323,7 +342,9 @@ export function createAuthStore(deps: AuthStoreDeps) {
       // `confirmedAt` is left alone, so a guard about to redirect asks again
       // instead of trusting this fallback.
       const confirmed = state.confirmedHomeRoute ?? DEFAULT_HOME_ROUTE
+      needsAnswer = true
       set({ homeRoute: state.homeRoute ?? DEFAULT_HOME_ROUTE, confirmedHomeRoute: confirmed })
+      retryRoute(user.id, startedIn, 0)
       return confirmed
     })()
 
@@ -371,12 +392,14 @@ export function createAuthStore(deps: AuthStoreDeps) {
         deps.fetchRoute(session.accessToken).catch(() => null),
         deps.fetchProfile(userId).catch(() => null),
       ])
-      if (startedIn !== generation || state.user?.id !== userId || seq !== routeSeq) return null
+      if (startedIn !== generation || state.user?.id !== userId) return null
+      // The profile is worth keeping whatever happened to the route lookup.
+      if (profile) set({ userProfile: profile })
+      if (seq !== routeSeq) return null
       if (!resolved || !isHomeRoute(resolved.route)) return null
 
       // Only an answer counts as a confirmation; a failed check does not.
       confirmedAt = now()
-      if (profile) set({ userProfile: profile })
       applyRoute(userId, resolved)
       return resolved.route
     })()
@@ -397,7 +420,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
   function revalidateRoute(): void {
     if (!state.user || state.confirmedHomeRoute === null || currentLoad()) return
     // Without a profile no role guard can draw its page: ask again much sooner.
-    const wait = state.userProfile ? REVALIDATE_AFTER_MS : MISSING_PROFILE_RETRY_MS
+    const wait = state.userProfile && !needsAnswer ? REVALIDATE_AFTER_MS : MISSING_PROFILE_RETRY_MS
     if (now() - Math.max(confirmedAt, lastAskAt) < wait) return
     void ask()
   }
@@ -414,13 +437,16 @@ export function createAuthStore(deps: AuthStoreDeps) {
     if (load) return load.promise
     if (state.confirmedHomeRoute === null) return Promise.resolve(null)
     const checking = asking && asking.generation === generation
-    if (!checking && now() - confirmedAt < VERIFY_AFTER_MS) return Promise.resolve(state.confirmedHomeRoute)
+    if (!checking && !needsAnswer && now() - confirmedAt < VERIFY_AFTER_MS) {
+      return Promise.resolve(state.confirmedHomeRoute)
+    }
     return ask()
   }
 
   function signedOut() {
     generation += 1
     identity = null
+    needsAnswer = false
     inflight = null
     if (state.user) forget(state.user.id)
     set(SIGNED_OUT)

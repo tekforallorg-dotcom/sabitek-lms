@@ -50,6 +50,8 @@ function setup(overrides: Partial<AuthStoreDeps> = {}) {
     }),
     storage: () => storage,
     defer: (fn: () => void) => fn(),
+    // Retry timers do nothing unless a test drives them.
+    schedule: () => {},
     ...overrides,
   } satisfies AuthStoreDeps
   const store = createAuthStore(deps)
@@ -722,5 +724,89 @@ describe('shared sign-in state: recovering from failed requests', () => {
       institutionName: null,
     }))
     expect(await store.verifyRoute()).toBe('/instructor')
+  })
+})
+
+/** Fifth review pass: a fallback route is never treated as an answer. */
+describe('shared sign-in state: a failed lookup is retried, never trusted', () => {
+  const adminRoute: ResolvedRoute = {
+    route: '/institution/dashboard',
+    displayRole: 'Institution Admin',
+    institutionName: 'Test School',
+  }
+
+  it('an institution admin whose lookup dropped once at sign-in is not left on the learner dashboard', async () => {
+    const later: Array<() => void> = []
+    const fetchRoute = vi.fn(async (): Promise<ResolvedRoute | null> => adminRoute)
+    fetchRoute.mockImplementationOnce(async () => null) // one dropped request at sign-in
+    const { store } = setup({ fetchRoute, schedule: (fn) => void later.push(fn) })
+    store.subscribe(() => {})
+    await tick()
+
+    expect(store.getSnapshot().confirmedHomeRoute).toBe(DEFAULT_HOME_ROUTE) // the fallback
+    expect(later.length).toBeGreaterThan(0)
+
+    later.shift()!() // the retry timer fires; the connection is back
+    await tick()
+
+    expect(store.getSnapshot()).toMatchObject({
+      confirmedHomeRoute: '/institution/dashboard',
+      displayRole: 'Institution Admin',
+    })
+  })
+
+  it('a guard never redirects on a fallback, however recent', async () => {
+    const fetchRoute = vi.fn(async (): Promise<ResolvedRoute | null> => adminRoute)
+    fetchRoute.mockImplementationOnce(async () => null)
+    const { store } = setup({ fetchRoute })
+    store.subscribe(() => {})
+    await tick()
+
+    // Asked straight away (no time has passed): it goes to the server.
+    expect(await store.verifyRoute()).toBe('/institution/dashboard')
+    expect(fetchRoute).toHaveBeenCalledTimes(2)
+  })
+
+  it('a refresh that fails seconds after a confirmation is still rechecked before a redirect', async () => {
+    let clock = 1_000_000
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/dashboard', displayRole: null, institutionName: null })
+    )
+    const { store } = setup({ fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    // Four seconds later the learner accepts an instructor invite and the
+    // refresh fails.
+    clock += 4_000
+    fetchRoute.mockImplementationOnce(async () => null)
+    await store.refresh()
+
+    // The connection is back when the instructor guard asks.
+    fetchRoute.mockImplementationOnce(async () => ({
+      route: '/instructor',
+      displayRole: 'Instructor',
+      institutionName: null,
+    }))
+    expect(await store.verifyRoute()).toBe('/instructor')
+  })
+
+  it('keeps a profile that finally loads even if the route lookup beside it fails', async () => {
+    let clock = 1_000_000
+    const fetchProfile = vi.fn(async (): Promise<UserProfile | null> => null) // down for a long time
+    const fetchRoute = vi.fn(async (): Promise<ResolvedRoute | null> => null)
+    const { store } = setup({ fetchProfile, fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot().userProfile).toBeNull()
+
+    // Partial recovery: the profile reads, the route lookup still fails.
+    clock += 120_000
+    fetchProfile.mockImplementationOnce(async () => profile('u1'))
+    store.revalidateRoute()
+    await tick()
+
+    expect(store.getSnapshot().userProfile?.id).toBe('u1')
+    expect(store.getSnapshot().confirmedHomeRoute).toBe(DEFAULT_HOME_ROUTE)
   })
 })
