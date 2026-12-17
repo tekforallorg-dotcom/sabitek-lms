@@ -297,12 +297,31 @@ describe('a page loads its data once per person', () => {
 
   it('the catalogue reloads when the person changes, not when anything about sign-in changes', () => {
     const page = read('app/courses/page.tsx')
-    expect(page).toMatch(/useEffect\(\(\) => \{\s*if \(userId\) fetchCourses\(\)\s*\}, \[userId\]\)/)
+    expect(page).toMatch(
+      /useEffect\(\(\) => \{\s*catalogueFor\.current = userId \?\? null\s*if \(userId\) fetchCourses\(userId\)[\s\S]{0,200}\}, \[userId\]\)/
+    )
   })
 
   it('a catalogue request that fails gets one more try before the page gives up', () => {
     const page = read('app/courses/page.tsx')
-    expect(page).toMatch(/if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(1\), 2000\)\s*return\s*\}\s*setCoursesLoading\(false\)/)
+    expect(page).toMatch(
+      /if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(forUser, 1\), 2000\)\s*return\s*\}\s*setCoursesLoading\(false\)/
+    )
+  })
+
+  it('an answer or retry for an earlier person is never drawn over the current catalogue', () => {
+    const page = read('app/courses/page.tsx')
+    const loader = page.slice(page.indexOf('const fetchCourses = async'), page.indexOf('let filtered = courses'))
+    // Checked on entry (the retry), after reading the session, after the
+    // request, after reading the body, and before the retry is scheduled.
+    expect(loader.match(/if \(stale\(\)\) return/g)).toHaveLength(5)
+    expect(loader.indexOf('if (stale()) return')).toBeLessThan(loader.indexOf('getSession'))
+    // The body is only drawn after the last check.
+    expect(loader).toMatch(/await res\.json\(\)\s*if \(stale\(\)\) return\s*const list/)
+    // Only this person's session is used to ask.
+    expect(loader).toContain('if (session && session.user.id === forUser) {')
+    // Leaving, or the person changing, marks everything in flight as stale.
+    expect(loader).toMatch(/return \(\) => \{[\s\S]{0,120}catalogueFor\.current = null\s*\}/)
   })
 })
 

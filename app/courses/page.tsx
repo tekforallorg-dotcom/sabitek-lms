@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { Input } from '@/components/ui/input'
@@ -43,37 +43,56 @@ export default function CoursesPage() {
     if (!loading && !userId) router.push('/auth/login')
   }, [userId, loading, router])
 
-  const fetchCourses = async (attempt = 0) => {
+  // Who the catalogue being loaded is for. An answer or a retry that belongs
+  // to an earlier person (they signed out, someone else signed in) is thrown
+  // away instead of being drawn over the catalogue of whoever is here now:
+  // a catalogue can include courses private to one organisation.
+  const catalogueFor = useRef<string | null>(null)
+
+  const fetchCourses = async (forUser: string, attempt = 0) => {
+    const stale = () => catalogueFor.current !== forUser
+    if (stale()) return
     let loaded = false
     try {
       // Cached catalog route: the public-course portion is shared-cached for
       // 60s server-side, proprietary courses are merged in fresh per user.
       const { data: { session } } = await supabase.auth.getSession()
-      const res = await fetch(
-        '/api/catalog',
-        session ? { headers: { Authorization: `Bearer ${session.access_token}` } } : undefined
-      )
-      if (res.ok) {
-        const json = await res.json()
-        const list = json.data?.courses || json.courses || []
-        setCourses(list)
-        setFilteredCourses(list)
-        loaded = true
+      if (stale()) return
+      // The session on hand must be this person's: never ask with another's.
+      if (session && session.user.id === forUser) {
+        const res = await fetch('/api/catalog', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        })
+        if (stale()) return
+        if (res.ok) {
+          const json = await res.json()
+          if (stale()) return
+          const list = json.data?.courses || json.courses || []
+          setCourses(list)
+          setFilteredCourses(list)
+          loaded = true
+        }
       }
     } catch (error) {
       console.error('Error fetching courses:', error)
     }
+    if (stale()) return
     // A request that fails on a poor connection gets one more try before the
     // page says there are no courses.
     if (!loaded && attempt === 0) {
-      setTimeout(() => fetchCourses(1), 2000)
+      setTimeout(() => fetchCourses(forUser, 1), 2000)
       return
     }
     setCoursesLoading(false)
   }
 
   useEffect(() => {
-    if (userId) fetchCourses()
+    catalogueFor.current = userId ?? null
+    if (userId) fetchCourses(userId)
+    return () => {
+      // Whatever is still on its way was for the person who was here.
+      catalogueFor.current = null
+    }
   }, [userId])
 
   useEffect(() => {
