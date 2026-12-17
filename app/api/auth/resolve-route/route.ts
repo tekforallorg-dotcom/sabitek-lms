@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
 
     // Both lookups at once: neither needs the other's answer, and this route
     // runs on every page load.
-    const [{ data: adminProfile }, { data: institutionMembership }] = await Promise.all([
+    const [profileResult, membershipResult] = await Promise.all([
       supabaseAdmin
         .from('users')
         .select('role, is_super_admin')
@@ -36,6 +36,16 @@ export async function GET(request: NextRequest) {
         .limit(1)
         .maybeSingle(),
     ])
+
+    // A failed lookup must not be answered as "this person is a learner": the
+    // browser would take that as their confirmed home. Say it failed, so the
+    // browser keeps what it had and asks again.
+    if (profileResult.error || membershipResult.error) {
+      console.error('resolve-route lookup failed:', profileResult.error || membershipResult.error)
+      return ApiErrors.internal('Could not resolve the home route')
+    }
+    const adminProfile = profileResult.data
+    const institutionMembership = membershipResult.data
 
     const profileRow = adminProfile as { role: string; is_super_admin?: boolean } | null
 

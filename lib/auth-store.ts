@@ -131,6 +131,15 @@ const SIGNED_OUT: AuthSnapshot = {
 
 const cacheKey = (userId: string) => `sabitek-home:${userId}`
 
+function sameProfile(a: UserProfile, b: UserProfile | null): boolean {
+  if (!b) return false
+  try {
+    return JSON.stringify(a) === JSON.stringify(b)
+  } catch {
+    return false
+  }
+}
+
 function isAbort(error: unknown): boolean {
   return typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError'
 }
@@ -364,7 +373,18 @@ export function createAuthStore(deps: AuthStoreDeps) {
    */
   async function refresh(): Promise<string | null> {
     const startedIn = generation
-    const session = await deps.getSession().catch(() => null)
+    let session: AuthSession | null
+    try {
+      session = await deps.getSession()
+    } catch {
+      // The role may have changed and nobody could be asked: what is held is
+      // no longer a confirmed answer.
+      if (startedIn === generation && state.user) {
+        needsAnswer = true
+        retryRoute(state.user.id, startedIn, 0)
+      }
+      return null
+    }
     if (startedIn !== generation || !session || session.user.id !== identity) return null
     return loadUser(session, { force: true })
   }
@@ -394,7 +414,10 @@ export function createAuthStore(deps: AuthStoreDeps) {
       ])
       if (startedIn !== generation || state.user?.id !== userId) return null
       // The profile is worth keeping whatever happened to the route lookup.
-      if (profile) set({ userProfile: profile })
+      // Pages build forms from the profile object, so it is only replaced when
+      // it is missing or really different: an identical re-read must not look
+      // like a change and wipe what someone is typing.
+      if (profile && !sameProfile(profile, state.userProfile)) set({ userProfile: profile })
       if (seq !== routeSeq) return null
       if (!resolved || !isHomeRoute(resolved.route)) return null
 

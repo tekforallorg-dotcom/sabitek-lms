@@ -810,3 +810,67 @@ describe('shared sign-in state: a failed lookup is retried, never trusted', () =
     expect(store.getSnapshot().confirmedHomeRoute).toBe(DEFAULT_HOME_ROUTE)
   })
 })
+
+/** Sixth review pass. */
+describe('shared sign-in state: background checks do not disturb the page', () => {
+  it('an identical profile re-read keeps the same object, so a form built from it is not reset', async () => {
+    const later: Array<() => void> = []
+    // The route lookup keeps failing (rate limited), so retries keep running.
+    const { store } = setup({ fetchRoute: vi.fn(async () => null), schedule: (fn) => void later.push(fn) })
+    const listener = vi.fn()
+    store.subscribe(listener)
+    await tick()
+    const before = store.getSnapshot().userProfile
+    expect(before).not.toBeNull()
+    listener.mockClear()
+
+    later.shift()!() // a retry fires: profile re-read is identical, route still fails
+    await tick()
+
+    expect(store.getSnapshot().userProfile).toBe(before) // the very same object
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('a profile that really changed is still picked up', async () => {
+    let clock = 1_000_000
+    const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> => profile(id))
+    const { store } = setup({ fetchProfile, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    clock += 61_000
+    fetchProfile.mockImplementationOnce(async () => ({ id: 'u1', role: 'instructor' }) as unknown as UserProfile)
+    store.revalidateRoute()
+    await tick()
+
+    expect((store.getSnapshot().userProfile as unknown as { role: string }).role).toBe('instructor')
+  })
+
+  it('a refresh that cannot read the session leaves the route unconfirmed', async () => {
+    let clock = 1_000_000
+    const getSession = vi.fn(async (): Promise<AuthSession | null> => session('u1'))
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/dashboard', displayRole: null, institutionName: null })
+    )
+    const { store } = setup({ getSession, fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    // Four seconds later the person accepts an instructor invite; the refresh
+    // cannot even read the session.
+    clock += 4_000
+    getSession.mockImplementationOnce(async () => {
+      throw new Error('network')
+    })
+    expect(await store.refresh()).toBeNull()
+
+    // The guard asks before redirecting: it must go to the server, not trust
+    // the four-second-old learner route.
+    fetchRoute.mockImplementationOnce(async () => ({
+      route: '/instructor',
+      displayRole: 'Instructor',
+      institutionName: null,
+    }))
+    expect(await store.verifyRoute()).toBe('/instructor')
+  })
+})
