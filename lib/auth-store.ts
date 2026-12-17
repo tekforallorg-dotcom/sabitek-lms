@@ -158,6 +158,10 @@ export function createAuthStore(deps: AuthStoreDeps) {
   // re-asked soon, so one dropped request cannot leave someone in the wrong
   // area after the connection is back.
   let needsAnswer = false
+  // One retry chain of each kind per person: repeated sign-in announcements
+  // while something is missing must not pile up timers.
+  let profileRetryFor = -1
+  let routeRetryFor = -1
   let lastAskAt = 0
   // Bumped whenever the person changes (sign-out, or a different person signs
   // in), so answers still on their way for the previous person are dropped.
@@ -223,26 +227,43 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
   /** Keep trying for a profile that failed to load, while the same person is signed in. */
   function retryProfile(userId: string, startedIn: number, attempt: number) {
+    if (attempt === 0) {
+      if (profileRetryFor === startedIn) return
+      profileRetryFor = startedIn
+    }
+    const done = () => {
+      if (profileRetryFor === startedIn) profileRetryFor = -1
+    }
     schedule(() => {
       const stillNeeded = () => startedIn === generation && state.user?.id === userId && !state.userProfile
-      if (!stillNeeded()) return
+      if (!stillNeeded()) return done()
       void deps
         .fetchProfile(userId)
         .catch(() => null)
         .then((profile) => {
-          if (!stillNeeded()) return
-          if (profile) set({ userProfile: profile })
-          else retryProfile(userId, startedIn, attempt + 1)
+          if (!stillNeeded()) return done()
+          if (profile) {
+            done()
+            set({ userProfile: profile })
+          } else retryProfile(userId, startedIn, attempt + 1)
         })
     }, retryDelay(attempt))
   }
 
   /** Keep asking for a home route whose lookup failed, while the same person is signed in. */
   function retryRoute(userId: string, startedIn: number, attempt: number) {
+    if (attempt === 0) {
+      if (routeRetryFor === startedIn) return
+      routeRetryFor = startedIn
+    }
+    const done = () => {
+      if (routeRetryFor === startedIn) routeRetryFor = -1
+    }
     schedule(() => {
-      if (startedIn !== generation || state.user?.id !== userId || !needsAnswer) return
+      if (startedIn !== generation || state.user?.id !== userId || !needsAnswer) return done()
       void ask().then((route) => {
         if (route === null) retryRoute(userId, startedIn, attempt + 1)
+        else done()
       })
     }, retryDelay(attempt))
   }

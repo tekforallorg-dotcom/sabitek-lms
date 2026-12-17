@@ -950,3 +950,22 @@ describe('shared sign-in state: nothing stays missing', () => {
     expect(deps.fetchRoute).toHaveBeenCalledTimes(1)
   })
 })
+
+/** Eighth review pass. */
+describe('shared sign-in state: one retry chain per person', () => {
+  it('repeated sign-in announcements while the profile is missing do not pile up retries', async () => {
+    const later: Array<() => void> = []
+    const fetchProfile = vi.fn(async (): Promise<UserProfile | null> => null)
+    const { store, emit } = setup({ fetchProfile, schedule: (fn) => void later.push(fn) })
+    store.subscribe(() => {})
+    await tick()
+    expect(later).toHaveLength(1)
+
+    for (let i = 0; i < 4; i++) {
+      emit('SIGNED_IN', session('u1'))
+      await tick()
+    }
+
+    expect(later).toHaveLength(1) // still one chain
+  })
+})

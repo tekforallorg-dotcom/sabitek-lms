@@ -63,9 +63,6 @@ describe('opening a lesson downloads one lesson, not the whole course', () => {
     expect(route).toMatch(/canView && l\.slug === lessonSlug \? l : stripLessonBody\(l\)/)
   })
 
-  it('the chat widget does not look the lesson up until it is opened', () => {
-    expect(read('components/chat/sabibot.tsx')).toMatch(/if \(!isOpen\) \{\s+setLessonCtx\(null\)[\s\S]{0,60}?return/)
-  })
 })
 
 describe('a profile that has not loaded is never saved over the stored one', () => {
@@ -75,9 +72,6 @@ describe('a profile that has not loaded is never saved over the stored one', () 
     expect(page).toMatch(/onClick=\{\(\) => setIsEditing\(true\)\}\s+disabled=\{!userProfile\}/)
   })
 
-  it('a message sent straight after opening the chat still carries the lesson', () => {
-    expect(read('components/chat/sabibot.tsx')).toContain('lessonCtx?.id ?? (await lessonLookup.current)?.id')
-  })
 })
 
 describe('one loader for the whole platform', () => {

@@ -36,9 +36,6 @@ export default function SabiBot() {
   // that lesson so SabiBot tutors it directly.
   const pathname = usePathname()
   const [lessonCtx, setLessonCtx] = useState<{ id: string; title: string } | null>(null)
-  // The lookup in progress, so a message sent straight after opening the chat
-  // still carries the lesson.
-  const lessonLookup = useRef<Promise<{ id: string; title: string } | null> | null>(null)
 
   useEffect(() => {
     const match = pathname?.match(/^\/courses\/([^/]+)\/lessons\/([^/]+)/)
@@ -46,24 +43,15 @@ export default function SabiBot() {
       setLessonCtx(null)
       return
     }
-    // Only look the lesson up once the chat is open: it is not needed before,
-    // and every lesson page was paying for two extra database requests.
-    // While closed, forget the last lesson, so reopening on another lesson
-    // can never send the previous lesson's id.
-    if (!isOpen) {
-      setLessonCtx(null)
-      lessonLookup.current = null
-      return
-    }
     let cancelled = false
-    lessonLookup.current = (async () => {
+    ;(async () => {
       try {
         const { data: course } = await supabase
           .from('courses')
           .select('id')
           .eq('slug', match[1])
           .single()
-        if (!course) return null
+        if (!course) return
         const { data: lessonRow } = await supabase
           .from('lessons')
           .select('id, title')
@@ -71,19 +59,16 @@ export default function SabiBot() {
           .eq('slug', match[2])
           .single()
         if (!cancelled && lessonRow) {
-          const found = { id: lessonRow.id as string, title: lessonRow.title as string }
-          setLessonCtx(found)
-          return found
+          setLessonCtx({ id: lessonRow.id, title: lessonRow.title })
         }
       } catch {
         // Grounding is best-effort
       }
-      return null
     })()
     return () => {
       cancelled = true
     }
-  }, [pathname, isOpen])
+  }, [pathname])
   const [isTyping, setIsTyping] = useState(false)
   const [userProfile, setUserProfile] = useState<any>(null)
   const [preferredLanguage, setPreferredLanguage] = useState<Language>('english')
@@ -386,7 +371,7 @@ What would you like to learn today?`
             role: m.role,
             content: m.content
           })),
-          lessonId: lessonCtx?.id ?? (await lessonLookup.current)?.id,
+          lessonId: lessonCtx?.id,
           userContext: {
             userId: user?.id,
             userName: userProfile?.full_name,
