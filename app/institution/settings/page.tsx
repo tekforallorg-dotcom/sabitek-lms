@@ -174,7 +174,9 @@ export default function InstitutionSettingsPage() {
         return
       }
 
-      const res = await fetchMyMembership(session.access_token)
+      // This answer fills the form that is saved back, so it is always asked
+      // for afresh: never an answer another page already had on hand.
+      const res = await fetchMyMembership(session.access_token, { fresh: true })
 
       if (!res.ok) {
         setError('You are not a member of any institution')

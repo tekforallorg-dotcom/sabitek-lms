@@ -1,5 +1,5 @@
 'use client'
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { useRouter, usePathname } from 'next/navigation'
@@ -19,15 +19,7 @@ const AuthContext = createContext<AuthContextType>({
 export const useAuthContext = () => useContext(AuthContext)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUserState] = useState<User | null>(null)
-  // Supabase announces the same session several times while a page loads
-  // (the stored session, the initial event, a token refresh), each time with a
-  // new user object. Pages that load their data "when the user changes" then
-  // loaded it once per announcement: the lesson page asked for the same lesson
-  // three times. Keep the object we already have while it is the same person.
-  const setUser = useCallback((next: User | null) => {
-    setUserState((current) => (current && next && current.id === next.id ? current : next))
-  }, [])
+  const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
   const router = useRouter()
   const pathname = usePathname()
@@ -87,7 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       subscription.unsubscribe()
     }
-  }, [router, pathname, setUser])
+  }, [router, pathname])
 
   const signOut = async () => {
     await supabase.auth.signOut()

@@ -1,7 +1,13 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MEMBERSHIP_HANDOVER_MS, fetchMyMembership, forgetMyMembership } from '@/lib/my-membership'
+import {
+  MEMBERSHIP_HANDOVER_MS,
+  MEMBERSHIP_JOIN_MS,
+  fetchMyMembership,
+  forgetMyMembership,
+} from '@/lib/my-membership'
+import imageLoader, { BLANK_IMAGE, IMAGE_HOSTS, isAllowedImage } from '@/lib/image-loader'
 
 const ROOT = process.cwd()
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8')
@@ -25,7 +31,13 @@ function sourceFiles(dir: string): string[] {
  */
 describe('the organisation membership is asked for once', () => {
   type Answer = { status: number; body: unknown }
-  let pending: Array<{ url: string; token: string; settle: (a: Answer) => void; fail: () => void }>
+  let pending: Array<{
+    url: string
+    token: string
+    settle: (a: Answer) => void
+    fail: () => void
+    cutOff: () => void
+  }>
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -46,6 +58,9 @@ describe('the organisation membership is asked for once', () => {
                 text: async () => JSON.stringify(body),
               }),
             fail: () => reject(new TypeError('Failed to fetch')),
+            // The answer starts arriving, then the connection drops.
+            cutOff: () =>
+              resolve({ ok: true, status: 200, text: async () => Promise.reject(new TypeError('network error')) }),
           })
         })
       })
@@ -91,6 +106,24 @@ describe('the organisation membership is asked for once', () => {
     vi.advanceTimersByTime(MEMBERSHIP_HANDOVER_MS - 1)
     await fetchMyMembership('token-a')
     expect(pending).toHaveLength(1)
+  })
+
+  it('nobody waits behind a lookup that looks stuck', async () => {
+    void fetchMyMembership('token-a').catch(() => {})
+    vi.advanceTimersByTime(MEMBERSHIP_JOIN_MS - 1)
+    void fetchMyMembership('token-a').catch(() => {})
+    expect(pending).toHaveLength(1) // still joined
+
+    vi.advanceTimersByTime(1)
+    const fresh = fetchMyMembership('token-a')
+    expect(pending).toHaveLength(2) // asks afresh
+
+    // The stuck one finally fails: it must not disturb the fresh question.
+    pending[0].fail()
+    pending[1].settle({ status: 200, body: member })
+    expect((await fresh).ok).toBe(true)
+    await fetchMyMembership('token-a')
+    expect(pending).toHaveLength(2)
   })
 
   it('the hand-over is timed from when the answer arrived, not from when it was asked', async () => {
@@ -145,6 +178,32 @@ describe('the organisation membership is asked for once', () => {
     expect(pending).toHaveLength(2)
   })
 
+  it('an answer whose body could not be read fails and is not kept', async () => {
+    const first = fetchMyMembership('token-a')
+    pending[0].cutOff()
+    await expect(first).rejects.toThrow('network error')
+
+    void fetchMyMembership('token-a')
+    expect(pending).toHaveLength(2)
+  })
+
+  it('a form that is saved back is filled from its own request, never one on hand', async () => {
+    const dashboard = fetchMyMembership('token-a')
+    pending[0].settle({ status: 200, body: member })
+    await dashboard
+
+    // Someone else edits the organisation; the settings page opens a moment later.
+    const settings = fetchMyMembership('token-a', { fresh: true })
+    expect(pending).toHaveLength(2)
+    pending[1].settle({ status: 200, body: { ...member, institution: { name: 'Renamed' } } })
+    expect((await (await settings).json()).institution.name).toBe('Renamed')
+
+    // And it does not join a lookup that is still in flight either.
+    void fetchMyMembership('token-a', { fresh: true })
+    void fetchMyMembership('token-a', { fresh: true })
+    expect(pending).toHaveLength(4)
+  })
+
   it('one person is never handed the previous person\'s membership', async () => {
     const a = fetchMyMembership('token-a')
     pending[0].settle({ status: 200, body: member })
@@ -187,6 +246,12 @@ describe('the organisation membership is asked for once', () => {
     expect(headStart).not.toMatch(/userProfile|homeRoute|loading/)
   })
 
+  it('the settings form always asks afresh', () => {
+    const settings = read('app/institution/settings/page.tsx')
+    expect(settings).toContain('fetchMyMembership(session.access_token, { fresh: true })')
+    expect(settings.match(/fetchMyMembership\(/g)).toHaveLength(1)
+  })
+
   it('editing the organisation drops the kept answer', () => {
     const settings = read('app/institution/settings/page.tsx')
     expect(settings.match(/forgetMyMembership\(\)/g)).toHaveLength(2) // details and logo
@@ -206,15 +271,30 @@ describe('the organisation dashboard loads its lists together', () => {
  * whenever the sign-in state was announced again.
  */
 describe('a page loads its data once per person', () => {
-  it('the second sign-in provider keeps the same user object for the same person', () => {
+  it('the lesson page reloads when the person or the lesson changes, not on every session announcement', () => {
+    const page = read('app/courses/[slug]/lessons/[lessonSlug]/page.tsx')
+    expect(page).toMatch(
+      /if \(userId && !authLoading\) \{\s*fetchLessonData\(\)\s*\}\s*\}, \[userId, authLoading, params\.slug, params\.lessonSlug\]\)/
+    )
+  })
+
+  it('the admin area still sees every session announcement (a suspended admin is re-checked)', () => {
+    // An earlier draft kept one user object per person inside the provider.
+    // The admin check re-runs when that object changes, so the provider must
+    // keep passing on what Supabase announces.
     const provider = read('components/providers/auth-provider.tsx')
-    expect(provider).toContain('current && next && current.id === next.id ? current : next')
-    expect(provider).not.toMatch(/\bsetUserState\(session/)
+    expect(provider.match(/setUser\(session\?\.user \?\? null\)/g)).toHaveLength(2)
+    expect(read('hooks/useAdminAuth.ts')).toMatch(/\}, \[[^\]]*\buser\b[^\]]*\]\)/)
   })
 
   it('the catalogue reloads when the person changes, not when anything about sign-in changes', () => {
     const page = read('app/courses/page.tsx')
     expect(page).toMatch(/useEffect\(\(\) => \{\s*if \(userId\) fetchCourses\(\)\s*\}, \[userId\]\)/)
+  })
+
+  it('a catalogue request that fails gets one more try before the page gives up', () => {
+    const page = read('app/courses/page.tsx')
+    expect(page).toMatch(/if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(1\), 2000\)\s*return\s*\}\s*setCoursesLoading\(false\)/)
   })
 })
 
@@ -223,7 +303,46 @@ describe('a page loads its data once per person', () => {
  * were broken because Vercel's image resizer answered 402 (allowance used up).
  */
 describe('course covers do not depend on the image resizing allowance', () => {
-  it('serves images as stored', () => {
-    expect(read('next.config.ts')).toMatch(/images: \{[\s\S]*?unoptimized: true,/)
+  const cover =
+    'https://jlylhwytecmhpaekffws.supabase.co/storage/v1/object/public/course-materials/course-covers/a.jpg'
+
+  it('next/image uses the site loader, not the resizer', () => {
+    const config = read('next.config.ts')
+    expect(config).toMatch(/loader: 'custom',\s*loaderFile: '\.\/lib\/image-loader\.ts',/)
+    expect(config).not.toContain('unoptimized')
+  })
+
+  it('a stored cover is loaded from where it is stored, whatever the width', () => {
+    expect(imageLoader({ src: cover, width: 640 })).toBe(cover)
+    expect(imageLoader({ src: cover, width: 1920, quality: 75 })).toBe(cover)
+    expect(imageLoader({ src: '/logo.png', width: 64 })).toBe('/logo.png')
+    expect(imageLoader({ src: 'https://lh3.googleusercontent.com/a/photo', width: 40 })).toBe(
+      'https://lh3.googleusercontent.com/a/photo'
+    )
+  })
+
+  it('an address outside the allowed hosts never reaches the browser', () => {
+    const hostile = [
+      'https://evil.example/track.gif',
+      '//evil.example/track.gif',
+      '/\\evil.example/track.gif',
+      'http://jlylhwytecmhpaekffws.supabase.co/storage/v1/object/public/a.jpg',
+      'https://jlylhwytecmhpaekffws.supabase.co.evil.example/storage/v1/object/public/a.jpg',
+      'https://jlylhwytecmhpaekffws.supabase.co@evil.example/storage/v1/object/public/a.jpg',
+      'https://jlylhwytecmhpaekffws.supabase.co/rest/v1/users',
+      'https://jlylhwytecmhpaekffws.supabase.co:8443/storage/v1/object/public/a.jpg',
+      'javascript:alert(1)',
+      'not a url',
+    ]
+    for (const src of hostile) {
+      expect(isAllowedImage(src), src).toBe(false)
+      expect(imageLoader({ src, width: 40 }), src).toBe(BLANK_IMAGE)
+    }
+  })
+
+  it('the loader and next.config.ts allow the same hosts', () => {
+    const config = read('next.config.ts')
+    const configured = [...config.matchAll(/hostname: '([^']+)'/g)].map((m) => m[1]).sort()
+    expect(configured).toEqual(IMAGE_HOSTS.map((h) => h.hostname).sort())
   })
 })

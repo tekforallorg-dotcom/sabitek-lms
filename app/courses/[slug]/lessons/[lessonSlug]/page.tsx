@@ -269,11 +269,15 @@ export default function LessonViewerPage() {
     }
   }, [authLoading, user, router])
 
+  // Load once per person and lesson. Supabase announces the same session
+  // several times while a page loads, each time with a new user object, and
+  // depending on that object asked for the same lesson three times.
+  const userId = user?.id
   useEffect(() => {
-    if (user && !authLoading) {
+    if (userId && !authLoading) {
       fetchLessonData()
     }
-  }, [user, authLoading, params.slug, params.lessonSlug])
+  }, [userId, authLoading, params.slug, params.lessonSlug])
 
   const fetchLessonData = async () => {
     if (!user) return

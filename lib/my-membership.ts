@@ -12,6 +12,10 @@
  * a page opened later never shows an old organisation name or role. A "no"
  * or a failure is never kept. Answers are kept per access token, so one
  * person's membership is never handed to the next person on the same tab.
+ *
+ * A page that fills an editable form from the answer (organisation settings)
+ * asks with `fresh: true` and always gets its own request, so a form is never
+ * filled from an answer that was already on hand.
  */
 
 /** The parts of a fetch Response the pages use. */
@@ -25,8 +29,16 @@ export interface MembershipAnswer {
 /** How long an answer may be handed on after it arrived. */
 export const MEMBERSHIP_HANDOVER_MS = 5_000
 
+/**
+ * How long a lookup that has not answered yet may be joined. Past this it is
+ * treated as stuck (a dropped connection) and the next caller asks afresh
+ * instead of waiting behind it.
+ */
+export const MEMBERSHIP_JOIN_MS = 10_000
+
 interface Entry {
   token: string
+  startedAt: number
   /** When the answer arrived; null while the lookup is still in flight. */
   arrivedAt: number | null
   answer: Promise<MembershipAnswer>
@@ -34,17 +46,21 @@ interface Entry {
 
 let entry: Entry | null = null
 
-export function fetchMyMembership(accessToken: string): Promise<MembershipAnswer> {
+export function fetchMyMembership(
+  accessToken: string,
+  options: { fresh?: boolean } = {}
+): Promise<MembershipAnswer> {
   const current = entry
-  if (
-    current &&
-    current.token === accessToken &&
-    (current.arrivedAt === null || Date.now() - current.arrivedAt < MEMBERSHIP_HANDOVER_MS)
-  ) {
-    return current.answer
+  const now = Date.now()
+  if (!options.fresh && current && current.token === accessToken) {
+    const usable =
+      current.arrivedAt === null
+        ? now - current.startedAt < MEMBERSHIP_JOIN_MS
+        : now - current.arrivedAt < MEMBERSHIP_HANDOVER_MS
+    if (usable) return current.answer
   }
 
-  const mine: Entry = { token: accessToken, arrivedAt: null, answer: ask(accessToken) }
+  const mine: Entry = { token: accessToken, startedAt: now, arrivedAt: null, answer: ask(accessToken) }
   entry = mine
   mine.answer.then(
     (answer) => {
@@ -71,7 +87,8 @@ async function ask(accessToken: string): Promise<MembershipAnswer> {
   // Read the body once here: a Response can only be read once, and several
   // callers share this answer. Each caller gets its own copy, so one page
   // changing what it was given never changes what the next one receives.
-  const text = await res.text().catch(() => '')
+  // A body that cannot be read fails the lookup, as it would for fetch.
+  const text = await res.text()
   return {
     ok: res.ok,
     status: res.status,

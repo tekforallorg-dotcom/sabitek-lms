@@ -43,11 +43,8 @@ export default function CoursesPage() {
     if (!loading && !userId) router.push('/auth/login')
   }, [userId, loading, router])
 
-  useEffect(() => {
-    if (userId) fetchCourses()
-  }, [userId])
-
-  const fetchCourses = async () => {
+  const fetchCourses = async (attempt = 0) => {
+    let loaded = false
     try {
       // Cached catalog route: the public-course portion is shared-cached for
       // 60s server-side, proprietary courses are merged in fresh per user.
@@ -61,13 +58,23 @@ export default function CoursesPage() {
         const list = json.data?.courses || json.courses || []
         setCourses(list)
         setFilteredCourses(list)
+        loaded = true
       }
     } catch (error) {
       console.error('Error fetching courses:', error)
-    } finally {
-      setCoursesLoading(false)
     }
+    // A request that fails on a poor connection gets one more try before the
+    // page says there are no courses.
+    if (!loaded && attempt === 0) {
+      setTimeout(() => fetchCourses(1), 2000)
+      return
+    }
+    setCoursesLoading(false)
   }
+
+  useEffect(() => {
+    if (userId) fetchCourses()
+  }, [userId])
 
   useEffect(() => {
     let filtered = courses
