@@ -45,7 +45,12 @@ export default function SabiBot() {
     }
     // Only look the lesson up once the chat is open: it is not needed before,
     // and every lesson page was paying for two extra database requests.
-    if (!isOpen) return
+    // While closed, forget the last lesson, so reopening on another lesson
+    // can never send the previous lesson's id.
+    if (!isOpen) {
+      setLessonCtx(null)
+      return
+    }
     let cancelled = false
     ;(async () => {
       try {

@@ -85,6 +85,7 @@ describe('shared sign-in state', () => {
     expect(store.getSnapshot().loading).toBe(false)
     expect(store.getSnapshot().userProfile).not.toBeNull()
     expect(store.getSnapshot().homeRoute).toBeNull()
+    expect(store.getSnapshot().confirmedHomeRoute).toBeNull()
 
     route.resolve({ route: '/instructor', displayRole: 'Instructor', institutionName: null })
     await tick()
@@ -106,7 +107,13 @@ describe('shared sign-in state', () => {
     store.subscribe(() => {})
     await tick()
     // Nothing has answered yet, but the menu already knows where home is.
-    expect(store.getSnapshot()).toMatchObject({ loading: true, homeRoute: '/instructor', displayRole: 'Instructor' })
+    expect(store.getSnapshot()).toMatchObject({
+      loading: true,
+      homeRoute: '/instructor',
+      displayRole: 'Instructor',
+      // Guards must not redirect on a remembered route.
+      confirmedHomeRoute: null,
+    })
 
     profileAnswer.resolve(profile('u1'))
     route.resolve({ route: '/institution/dashboard', displayRole: 'Program Manager', institutionName: 'Test School' })
@@ -135,13 +142,18 @@ describe('shared sign-in state', () => {
     store.subscribe(() => {})
     await tick()
 
-    expect(store.getSnapshot()).toMatchObject({ homeRoute: '/institution/dashboard', displayRole: 'Institution Admin' })
+    // Menus keep what was remembered; guards fall back to the learner home.
+    expect(store.getSnapshot()).toMatchObject({
+      homeRoute: '/institution/dashboard',
+      displayRole: 'Institution Admin',
+      confirmedHomeRoute: DEFAULT_HOME_ROUTE,
+    })
   })
 
   it('ignores a remembered route that is not a path on this site', async () => {
     const route = deferred<ResolvedRoute | null>()
     const { store, storage } = setup({ fetchRoute: vi.fn(() => route.promise) })
-    storage.setItem('sabitek-home:u1', JSON.stringify({ route: 'https://example.com/steal' }))
+    storage.setItem('sabitek-home:u1', JSON.stringify({ route: '//example.com/steal' }))
 
     store.subscribe(() => {})
     await tick()
@@ -230,5 +242,157 @@ describe('shared sign-in state', () => {
     // The second person's answer is not in yet: the first person's must be gone.
     expect(store.getSnapshot()).toMatchObject({ displayRole: null, institutionName: null, homeRoute: null })
     expect(store.getSnapshot().user?.id).toBe('u2')
+  })
+})
+
+describe('shared sign-in state: answers that arrive out of order', () => {
+  it('never lets a late answer for one person overwrite the next person', async () => {
+    const profileA = deferred<UserProfile | null>()
+    const routeA = deferred<ResolvedRoute | null>()
+    const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> =>
+      id === 'u1' ? profileA.promise : profile(id)
+    )
+    const fetchRoute = vi.fn(async (token: string): Promise<ResolvedRoute | null> =>
+      token === 'token-u1'
+        ? routeA.promise
+        : { route: '/dashboard', displayRole: null, institutionName: null }
+    )
+    const { store, emit } = setup({ getSession: vi.fn(async () => null), fetchProfile, fetchRoute })
+    store.subscribe(() => {})
+    await tick()
+
+    // A starts loading, then B signs in on the same tab before A is answered.
+    const forA = store.loadUser(session('u1'), { fresh: true })
+    emit('SIGNED_IN', session('u2'))
+    await tick()
+
+    profileA.resolve(profile('u1'))
+    routeA.resolve({ route: '/admin', displayRole: 'Platform Admin', institutionName: null })
+    await tick()
+
+    expect(await forA).toBeNull() // the sign-in of A must not redirect anyone
+    expect(store.getSnapshot()).toMatchObject({
+      homeRoute: '/dashboard',
+      confirmedHomeRoute: '/dashboard',
+      displayRole: null,
+    })
+    expect(store.getSnapshot().user?.id).toBe('u2')
+    expect(store.getSnapshot().userProfile?.id).toBe('u2')
+  })
+
+  it('does not bring a session back when the sign-in announcement runs after sign-out', async () => {
+    const queue: Array<() => void> = []
+    const { store, deps, emit } = setup({
+      getSession: vi.fn(async () => null),
+      defer: (fn) => void queue.push(fn),
+    })
+    store.subscribe(() => {})
+    await tick()
+
+    emit('SIGNED_IN', session('u1'))
+    emit('SIGNED_OUT', null)
+    queue.forEach((fn) => fn())
+    await tick()
+
+    expect(store.getSnapshot().user).toBeNull()
+    expect(deps.fetchProfile).not.toHaveBeenCalled()
+  })
+
+  it('ignores the first session read when someone signed in while it was pending', async () => {
+    const firstRead = deferred<AuthSession | null>()
+    const { store, emit } = setup({ getSession: vi.fn(() => firstRead.promise) })
+    store.subscribe(() => {})
+
+    emit('SIGNED_IN', session('u2'))
+    await tick()
+    firstRead.resolve(null) // an old read saying "nobody is signed in"
+    await tick()
+
+    expect(store.getSnapshot().user?.id).toBe('u2')
+    expect(store.getSnapshot().loading).toBe(false)
+  })
+
+  it('starts a new person from nothing, even straight after the signed-out state', async () => {
+    const route = deferred<ResolvedRoute | null>()
+    const profileAnswer = deferred<UserProfile | null>()
+    const { store, emit } = setup({
+      getSession: vi.fn(async () => null),
+      fetchRoute: vi.fn(() => route.promise),
+      fetchProfile: vi.fn(() => profileAnswer.promise),
+    })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot()).toMatchObject({ loading: false, confirmedHomeRoute: DEFAULT_HOME_ROUTE })
+
+    emit('SIGNED_IN', session('u1'))
+    await tick()
+
+    // Not "the learner home": that was the signed-out default, not this person.
+    expect(store.getSnapshot()).toMatchObject({ loading: true, homeRoute: null, confirmedHomeRoute: null })
+  })
+})
+
+describe('shared sign-in state: keeping up with role changes', () => {
+  it('refresh() re-reads the profile and home route after a role change', async () => {
+    let role: ResolvedRoute = { route: '/dashboard', displayRole: null, institutionName: null }
+    const { store, deps } = setup({ fetchRoute: vi.fn(async () => role) })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot().confirmedHomeRoute).toBe('/dashboard')
+
+    // The learner accepts a staff invite; the server makes them an instructor.
+    role = { route: '/instructor', displayRole: 'Instructor', institutionName: 'Test School' }
+    const route = await store.refresh()
+
+    expect(route).toBe('/instructor')
+    expect(store.getSnapshot()).toMatchObject({ confirmedHomeRoute: '/instructor', displayRole: 'Instructor' })
+    expect(deps.fetchProfile).toHaveBeenCalledTimes(2)
+  })
+
+  it('refresh() does not settle for an answer that was already on its way', async () => {
+    const first = deferred<ResolvedRoute | null>()
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/instructor', displayRole: 'Instructor', institutionName: null })
+    )
+    fetchRoute.mockImplementationOnce(() => first.promise)
+    const { store } = setup({ fetchRoute })
+    store.subscribe(() => {})
+    await tick()
+
+    const refreshed = store.refresh()
+    first.resolve({ route: '/dashboard', displayRole: null, institutionName: null }) // asked before the change
+    expect(await refreshed).toBe('/instructor')
+    expect(fetchRoute).toHaveBeenCalledTimes(2)
+  })
+
+  it('a guard asks again only when the last answer is over a minute old', async () => {
+    let clock = 1_000_000
+    let role: ResolvedRoute = { route: '/institution/dashboard', displayRole: 'Institution Admin', institutionName: 'Test School' }
+    const { store, deps } = setup({ fetchRoute: vi.fn(async () => role), now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    clock += 30_000
+    store.revalidateRoute()
+    await tick()
+    expect(deps.fetchRoute).toHaveBeenCalledTimes(1)
+
+    // The admin role is taken away; the next guard to mount finds out.
+    role = { route: '/dashboard', displayRole: null, institutionName: null }
+    clock += 31_000
+    store.revalidateRoute()
+    await tick()
+    expect(deps.fetchRoute).toHaveBeenCalledTimes(2)
+    expect(store.getSnapshot()).toMatchObject({ homeRoute: '/dashboard', confirmedHomeRoute: '/dashboard', displayRole: null })
+  })
+
+  it('ignores a home route the server is not known to give', async () => {
+    const { store } = setup({
+      fetchRoute: vi.fn(async () => ({ route: '//example.com', displayRole: null, institutionName: null })),
+    })
+    store.subscribe(() => {})
+    await tick()
+
+    expect(store.getSnapshot().confirmedHomeRoute).toBe(DEFAULT_HOME_ROUTE)
   })
 })

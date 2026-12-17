@@ -37,6 +37,16 @@ describe('sign-in state is loaded once per page, not once per component', () => 
     expect(hook).not.toMatch(/useEffect\(/)
   })
 
+  it('route guards redirect on the confirmed home route, never the remembered one', () => {
+    const guard = read('components/auth/RouteGuard.tsx')
+    expect(guard).toContain('confirmedHomeRoute: homeRoute')
+    expect(guard).toContain('revalidateHomeRoute()')
+  })
+
+  it('accepting a staff invite re-reads the role before moving on', () => {
+    expect(read('app/join/team/[token]/page.tsx')).toMatch(/await refresh\(\)\s+router\.push/)
+  })
+
   it('the home-route lookup runs its two database reads together', () => {
     expect(read('app/api/auth/resolve-route/route.ts')).toMatch(/Promise\.all\(\[/)
   })
@@ -49,7 +59,7 @@ describe('opening a lesson downloads one lesson, not the whole course', () => {
   })
 
   it('the chat widget does not look the lesson up until it is opened', () => {
-    expect(read('components/chat/sabibot.tsx')).toMatch(/if \(!isOpen\) return/)
+    expect(read('components/chat/sabibot.tsx')).toMatch(/if \(!isOpen\) \{\s+setLessonCtx\(null\)\s+return/)
   })
 })
 

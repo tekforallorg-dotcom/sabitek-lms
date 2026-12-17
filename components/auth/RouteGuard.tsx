@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
-import { useAuth } from '@/hooks/useAuth'
+import { useAuth, revalidateHomeRoute } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
@@ -31,8 +31,19 @@ export default function RouteGuard({
 }) {
   const router = useRouter()
   const pathname = usePathname()
-  const { user, userProfile, loading, homeRoute } = useAuth()
+  // Redirects use the home route the server confirmed for this page load,
+  // never the one remembered from an earlier visit: a remembered route can be
+  // out of date (a role given or taken away) and would bounce the person
+  // between areas.
+  const { user, userProfile, loading, confirmedHomeRoute: homeRoute } = useAuth()
   const [membershipState, setMembershipState] = useState<'idle' | 'checking' | 'member' | 'not_member'>('idle')
+
+  // Sign-in state is shared across pages now, so it no longer refreshes itself
+  // every time a guard mounts. Ask again here (at most once a minute) so a
+  // role changed elsewhere is picked up on the next move between areas.
+  useEffect(() => {
+    revalidateHomeRoute()
+  }, [])
 
   useEffect(() => {
     if (loading) return
@@ -121,7 +132,17 @@ export default function RouteGuard({
     pathname !== '/institution/apply' &&
     membershipState !== 'member'
 
-  if (loading || !user || resolvingRole || resolvingHome || resolvingMembership) {
+  // This person belongs somewhere else and is being sent there: do not draw
+  // the page they are leaving while the redirect happens.
+  const leaving =
+    homeRoute !== null &&
+    ((require === 'learner' && homeRoute !== '/dashboard') ||
+      (require === 'instructor' &&
+        homeRoute !== '/instructor' &&
+        userProfile?.role !== 'instructor' &&
+        !userProfile?.is_super_admin))
+
+  if (loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving) {
     return (
       <SabiPageLoader text="Loading..." />
     )

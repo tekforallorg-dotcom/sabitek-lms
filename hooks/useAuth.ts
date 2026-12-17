@@ -14,7 +14,12 @@ interface AuthReturn {
   routeResolving: boolean
   displayRole: string | null
   institutionName: string | null
+  /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
+  /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
+  confirmedHomeRoute: string | null
+  /** Re-read the profile and home route after the person's role has changed. */
+  refresh: () => Promise<string | null>
   signIn: (email: string, password: string) => Promise<{ error: any }>
   signUp: (email: string, password: string, fullName: string, role: string, inviteToken?: string | null) => Promise<{ error: any; needsVerification?: boolean }>
   signOut: () => Promise<void>
@@ -78,6 +83,12 @@ const authStore = createAuthStore({
   storage: () => (typeof window === 'undefined' ? null : window.sessionStorage),
 })
 
+/**
+ * Ask the server for the home route again if the last answer is over a minute
+ * old. Route guards call this when they mount.
+ */
+export const revalidateHomeRoute = () => authStore.revalidateRoute()
+
 export function useAuth(): AuthReturn {
   const auth = useSyncExternalStore(authStore.subscribe, authStore.getSnapshot, authStore.getServerSnapshot)
   // True while THIS caller's sign-in, sign-up or sign-out is running.
@@ -104,6 +115,12 @@ export function useAuth(): AuthReturn {
           { user: data.user, accessToken: data.session.access_token },
           { fresh: true }
         )
+        // null: someone else signed in or out meanwhile, so this redirect is void.
+        if (route === null) {
+          setRouteResolving(false)
+          setBusy(false)
+          return { error: null }
+        }
         // Go back to the page that asked for sign-in, if there was one.
         router.push(takeReturnPath() ?? route)
         // Keep routeResolving true — the page navigation will unmount this
@@ -160,6 +177,12 @@ export function useAuth(): AuthReturn {
           { user: data.user, accessToken: data.session.access_token },
           { fresh: true }
         )
+        // null: someone else signed in or out meanwhile, so this redirect is void.
+        if (route === null) {
+          setRouteResolving(false)
+          setBusy(false)
+          return { error: null }
+        }
         // Go back to the page that asked for sign-in, if there was one.
         router.push(takeReturnPath() ?? route)
       }
@@ -194,6 +217,8 @@ export function useAuth(): AuthReturn {
     displayRole: auth.displayRole,
     institutionName: auth.institutionName,
     homeRoute: auth.homeRoute,
+    confirmedHomeRoute: auth.confirmedHomeRoute,
+    refresh: authStore.refresh,
     signIn,
     signUp,
     signOut,

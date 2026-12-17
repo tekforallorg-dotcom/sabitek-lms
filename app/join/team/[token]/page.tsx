@@ -25,7 +25,7 @@ const ERROR_COPY: Record<string, string> = {
 export default function JoinTeamPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params)
   const router = useRouter()
-  const { user, loading: authLoading } = useAuth()
+  const { user, loading: authLoading, refresh } = useAuth()
   const [preview, setPreview] = useState<Preview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -69,6 +69,10 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
         return
       }
       toast.success(`Welcome to ${payload.institution_name}!`)
+      // Accepting may have changed this person's role. Re-read it before
+      // moving on, or the guard of the new area would still see the old role
+      // and send them back.
+      await refresh()
       router.push(payload.next_route || '/dashboard')
     } catch {
       toast.error('Could not accept the invite. Please try again.')
