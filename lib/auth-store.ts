@@ -354,7 +354,10 @@ export function createAuthStore(deps: AuthStoreDeps) {
       if (!stillCurrent()) return null
 
       // The page can start its own work now; the home route follows.
-      set({ userProfile: profile ?? state.userProfile, loading: false })
+      set({
+        userProfile: profile && !sameProfile(profile, state.userProfile) ? profile : state.userProfile,
+        loading: false,
+      })
       if (!state.userProfile) retryProfile(user.id, startedIn, 0)
 
       const resolved = await routeRequest
@@ -429,16 +432,20 @@ export function createAuthStore(deps: AuthStoreDeps) {
       const session = await deps.getSession().catch(() => null)
       if (!session || session.user.id !== userId) return null
 
+      // The profile is only read here when it is still missing. A profile that
+      // is already loaded is never replaced by a background check: pages build
+      // forms from it, and swapping it under someone who is typing (because an
+      // unrelated field such as the chat language changed) would wipe their
+      // edits. Like the live site before this change, a loaded profile changes
+      // only on an explicit load or refresh().
       const [resolved, profile] = await Promise.all([
         deps.fetchRoute(session.accessToken).catch(() => null),
-        deps.fetchProfile(userId).catch(() => null),
+        state.userProfile ? Promise.resolve(null) : deps.fetchProfile(userId).catch(() => null),
       ])
       if (startedIn !== generation || state.user?.id !== userId) return null
-      // The profile is worth keeping whatever happened to the route lookup.
-      // Pages build forms from the profile object, so it is only replaced when
-      // it is missing or really different: an identical re-read must not look
-      // like a change and wipe what someone is typing.
-      if (profile && !sameProfile(profile, state.userProfile)) set({ userProfile: profile })
+      // A profile that finally loads is worth keeping whatever happened to the
+      // route lookup beside it.
+      if (profile && !state.userProfile) set({ userProfile: profile })
       if (seq !== routeSeq) return null
       if (!resolved || !isHomeRoute(resolved.route)) return null
 

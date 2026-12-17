@@ -831,19 +831,49 @@ describe('shared sign-in state: background checks do not disturb the page', () =
     expect(listener).not.toHaveBeenCalled()
   })
 
-  it('a profile that really changed is still picked up', async () => {
+  it('a background check never replaces a loaded profile, even if it changed on the server', async () => {
     let clock = 1_000_000
     const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> => profile(id))
     const { store } = setup({ fetchProfile, now: () => clock })
     store.subscribe(() => {})
     await tick()
+    const before = store.getSnapshot().userProfile
 
+    // An unrelated field changes on the server (the chat language, say) while
+    // the person is filling in a form built from their profile.
     clock += 61_000
-    fetchProfile.mockImplementationOnce(async () => ({ id: 'u1', role: 'instructor' }) as unknown as UserProfile)
+    fetchProfile.mockImplementation(
+      async () => ({ id: 'u1', role: 'learner', preferred_language: 'yoruba' }) as unknown as UserProfile
+    )
     store.revalidateRoute()
     await tick()
+    await store.verifyRoute()
+
+    expect(store.getSnapshot().userProfile).toBe(before) // the very same object
+    expect(fetchProfile).toHaveBeenCalledTimes(1) // not even read again
+  })
+
+  it('an explicit refresh does pick up a changed profile', async () => {
+    const fetchProfile = vi.fn(async (id: string): Promise<UserProfile | null> => profile(id))
+    const { store } = setup({ fetchProfile })
+    store.subscribe(() => {})
+    await tick()
+
+    fetchProfile.mockImplementationOnce(async () => ({ id: 'u1', role: 'instructor' }) as unknown as UserProfile)
+    await store.refresh()
 
     expect((store.getSnapshot().userProfile as unknown as { role: string }).role).toBe('instructor')
+  })
+
+  it('an explicit refresh that reads the same profile keeps the same object', async () => {
+    const { store } = setup()
+    store.subscribe(() => {})
+    await tick()
+    const before = store.getSnapshot().userProfile
+
+    await store.refresh()
+
+    expect(store.getSnapshot().userProfile).toBe(before)
   })
 
   it('a refresh that cannot read the session leaves the route unconfirmed', async () => {
