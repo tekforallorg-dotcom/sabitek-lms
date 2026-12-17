@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Sabitek database schema snapshot (public schema + storage.objects policies)
 -- =============================================================================
--- GENERATED on 2026-11-23 (after the lesson write and enrolment rules migration) from the live project by generate_snapshot.sql.
+-- GENERATED on 2026-12-17 (after the pilot role lockdown migration) from the live project by generate_snapshot.sql.
 -- Do not edit by hand; re-run the generator after schema changes.
 --
 -- Why this exists: most of this schema was created by hand in the SQL editor
@@ -2773,6 +2773,26 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.can_author_courses(p_user_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+  select exists (
+           select 1 from public.users u
+           where u.id = p_user_id
+             and (u.role = 'instructor'::public.user_role or u.is_super_admin is true)
+         )
+      or exists (
+           select 1 from public.institution_members m
+           where m.user_id = p_user_id
+             and m.status::text = 'active'
+             and m.role::text = 'instructor'
+         );
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.can_complete_lesson(p_lesson_id uuid, p_user uuid)
  RETURNS boolean
  LANGUAGE sql
@@ -3072,6 +3092,10 @@ begin
      ) then
     -- Checked; do not keep the token in the account's metadata.
     new.raw_user_meta_data := new.raw_user_meta_data - 'invite_token';
+    -- An invite link makes a learner. Staff roles are given by the server
+    -- (team invites) or by a platform admin, never chosen by the person
+    -- signing up.
+    new.raw_user_meta_data := new.raw_user_meta_data || jsonb_build_object('role', 'learner');
     return new;
   end if;
 
@@ -4333,10 +4357,6 @@ create policy "Cohort managers can view members" on public.cohort_members as per
 create policy "Platform admins full access to cohort_members" on public.cohort_members as permissive for all to authenticated
   using (is_platform_admin(auth.uid()));
 
-create policy "Users can update own membership (limited)" on public.cohort_members as permissive for update to authenticated
-  using ((user_id = auth.uid()))
-  with check ((user_id = auth.uid()));
-
 create policy "Users can view own membership" on public.cohort_members as permissive for select to authenticated
   using ((user_id = auth.uid()));
 
@@ -4455,6 +4475,9 @@ create policy "Instructors can insert their own courses" on public.courses as pe
 
 create policy "Instructors can manage own courses" on public.courses as permissive for all to public
   using ((auth.uid() = instructor_id));
+
+create policy courses_insert_authors_only on public.courses as restrictive for insert to public
+  with check (can_author_courses(( SELECT auth.uid() AS uid)));
 
 create policy courses_select_public_published on public.courses as permissive for select to anon
   using (((status = 'published'::course_status) AND (institution_id IS NULL)));
@@ -5694,6 +5717,8 @@ create policy avatars_update_own on storage.objects as permissive for update to 
 -- security definer add_milestone(p_user_id uuid, p_milestone_type text, p_milestone_name text, p_milestone_description text, p_metadata jsonb) executable by: service_role
 
 -- security definer auto_generate_certificate(p_user_id uuid, p_course_id uuid) executable by: service_role
+
+-- security definer can_author_courses(p_user_id uuid) executable by: anon, authenticated, service_role
 
 -- security definer can_complete_lesson(p_lesson_id uuid, p_user uuid) executable by: anon, authenticated, service_role
 
