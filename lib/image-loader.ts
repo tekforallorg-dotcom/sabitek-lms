@@ -36,12 +36,13 @@ const OWN_FILE = /^\/(?!\/)/
  *
  * Browsers quietly drop tabs and line breaks from an address and read a
  * backslash as a slash, so "/<tab>/host" would leave this site; and a space
- * inside an address would start a second entry in the image's srcset. So an
- * address with anything but plain printable characters is refused outright,
- * and an outside address is returned in its normalised form.
+ * inside an address, or a comma at its end, would start a second entry in the
+ * image's srcset. So an address with anything but plain printable characters,
+ * or one ending in a comma, is refused outright, and an outside address is
+ * returned in its normalised form.
  */
 export function resolveImage(src: string): string | null {
-  if (typeof src !== 'string' || !PLAIN_ADDRESS.test(src)) return null
+  if (typeof src !== 'string' || !PLAIN_ADDRESS.test(src) || src.endsWith(',')) return null
 
   if (src.startsWith('/')) return OWN_FILE.test(src) ? src : null
 
@@ -55,7 +56,7 @@ export function resolveImage(src: string): string | null {
   const allowed = IMAGE_HOSTS.some(
     (host) => url.hostname === host.hostname && (!host.pathPrefix || url.pathname.startsWith(host.pathPrefix))
   )
-  return allowed ? url.href : null
+  return allowed && !url.href.endsWith(',') ? url.href : null
 }
 
 export function isAllowedImage(src: string): boolean {

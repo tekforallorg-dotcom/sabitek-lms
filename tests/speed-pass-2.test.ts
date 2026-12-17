@@ -287,9 +287,12 @@ describe('a page loads its data once per person', () => {
     expect(read('hooks/useAdminAuth.ts')).toMatch(/\}, \[[^\]]*\buser\b[^\]]*\]\)/)
   })
 
-  it('a lesson request that fails outright gets one more try', () => {
+  it('the lesson page does not retry with a token it took earlier', () => {
+    // A retry after a wait would reuse the first person's token and could
+    // draw their lesson over the next person's. The page asks once.
     const page = read('app/courses/[slug]/lessons/[lessonSlug]/page.tsx')
-    expect(page).toMatch(/const res = await askForLesson\(\)\.catch\(async \(\) => \{[\s\S]{0,120}return askForLesson\(\)\s*\}\)/)
+    expect(page.match(/\/api\/learner\/lesson-data/g)).toHaveLength(1)
+    expect(page).not.toMatch(/askForLesson/)
   })
 
   it('the catalogue reloads when the person changes, not when anything about sign-in changes', () => {
@@ -352,6 +355,12 @@ describe('course covers do not depend on the image resizing allowance', () => {
       `${cover} https://evil.example/track.gif`,
       `${cover} https://evil.example/track.gif`,
       '/logo.png 1w, https://evil.example/track.gif',
+      // A comma at the end closes the srcset entry, leaving the width as a second one.
+      '/a,',
+      '/a,,',
+      `${cover},`,
+      `${cover}?x=1,`,
+      `${cover}#,`,
     ]
     for (const src of hostile) {
       expect(isAllowedImage(src), src).toBe(false)
@@ -371,6 +380,7 @@ describe('course covers do not depend on the image resizing allowance', () => {
     for (const src of tricky) {
       const out = imageLoader({ src, width: 40 })
       expect(out, src).not.toMatch(/\s/)
+      expect(out.endsWith(','), src).toBe(false)
       if (out === BLANK_IMAGE) continue
       if (out.startsWith('/')) {
         expect(out, src).toMatch(/^\/[^/\\]/)
