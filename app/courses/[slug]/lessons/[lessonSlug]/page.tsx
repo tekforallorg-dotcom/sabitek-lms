@@ -297,10 +297,17 @@ export default function LessonViewerPage() {
         return
       }
 
-      const res = await fetch(
-        `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(String(params.lessonSlug))}`,
-        { headers: { Authorization: `Bearer ${accessToken}` } }
-      )
+      const askForLesson = () =>
+        fetch(
+          `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(String(params.lessonSlug))}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        )
+      // A request that fails outright on a poor connection gets one more try
+      // before the page gives up on the lesson.
+      const res = await askForLesson().catch(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        return askForLesson()
+      })
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))

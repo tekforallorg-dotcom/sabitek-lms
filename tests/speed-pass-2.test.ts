@@ -287,6 +287,11 @@ describe('a page loads its data once per person', () => {
     expect(read('hooks/useAdminAuth.ts')).toMatch(/\}, \[[^\]]*\buser\b[^\]]*\]\)/)
   })
 
+  it('a lesson request that fails outright gets one more try', () => {
+    const page = read('app/courses/[slug]/lessons/[lessonSlug]/page.tsx')
+    expect(page).toMatch(/const res = await askForLesson\(\)\.catch\(async \(\) => \{[\s\S]{0,120}return askForLesson\(\)\s*\}\)/)
+  })
+
   it('the catalogue reloads when the person changes, not when anything about sign-in changes', () => {
     const page = read('app/courses/page.tsx')
     expect(page).toMatch(/useEffect\(\(\) => \{\s*if \(userId\) fetchCourses\(\)\s*\}, \[userId\]\)/)
@@ -333,10 +338,47 @@ describe('course covers do not depend on the image resizing allowance', () => {
       'https://jlylhwytecmhpaekffws.supabase.co:8443/storage/v1/object/public/a.jpg',
       'javascript:alert(1)',
       'not a url',
+      '',
+      // Browsers drop tabs and line breaks and read a backslash as a slash.
+      '/\t/evil.example/track.gif',
+      '/\n/evil.example/track.gif',
+      '/\r/evil.example/track.gif',
+      '\t//evil.example/track.gif',
+      ' //evil.example/track.gif',
+      '/ok/..\\evil.example',
+      'https://jlylhwytecmhpaekffws.supabase.co\\@evil.example/storage/v1/object/public/a.jpg',
+      // A space would start a second srcset entry.
+      `${cover} 1w, https://evil.example/track.gif`,
+      `${cover} https://evil.example/track.gif`,
+      `${cover} https://evil.example/track.gif`,
+      '/logo.png 1w, https://evil.example/track.gif',
     ]
     for (const src of hostile) {
       expect(isAllowedImage(src), src).toBe(false)
       expect(imageLoader({ src, width: 40 }), src).toBe(BLANK_IMAGE)
+    }
+  })
+
+  it('what the loader returns can never add a second srcset entry or leave the allowed hosts', () => {
+    const tricky = [
+      `${cover},https://evil.example/track.gif`,
+      `${cover}?next=https://evil.example/`,
+      `${cover}#https://evil.example/`,
+      'https://JLYLHWYTECMHPAEKFFWS.supabase.co/storage/v1/object/public/a.jpg',
+      'https://jlylhwytecmhpaekffws.supabase.co/storage/v1/object/../../../rest/v1/users',
+      '/logo,https://evil.example/x.png',
+    ]
+    for (const src of tricky) {
+      const out = imageLoader({ src, width: 40 })
+      expect(out, src).not.toMatch(/\s/)
+      if (out === BLANK_IMAGE) continue
+      if (out.startsWith('/')) {
+        expect(out, src).toMatch(/^\/[^/\\]/)
+        continue
+      }
+      const url = new URL(out)
+      expect(url.hostname, src).toBe('jlylhwytecmhpaekffws.supabase.co')
+      expect(url.pathname.startsWith('/storage/v1/object/'), src).toBe(true)
     }
   })
 
