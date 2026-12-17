@@ -536,3 +536,108 @@ describe('shared sign-in state: interleavings found in review', () => {
     expect(store.getSnapshot().confirmedHomeRoute).toBe('/dashboard')
   })
 })
+
+/** Orderings from the third review pass. */
+describe('shared sign-in state: third review pass', () => {
+  it('A, then B, then A again still finishes loading A', async () => {
+    const queue: Array<() => void> = []
+    const firstRouteForA = deferred<ResolvedRoute | null>()
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/instructor', displayRole: 'Instructor', institutionName: null })
+    )
+    fetchRoute.mockImplementationOnce(() => firstRouteForA.promise)
+    const { store, emit } = setup({ fetchRoute, defer: (fn) => void queue.push(fn) })
+    store.subscribe(() => {})
+    await tick() // u1 (A): profile in, route still pending
+
+    emit('SIGNED_IN', session('u2'))
+    emit('SIGNED_IN', session('u1'))
+    while (queue.length) queue.shift()!()
+    firstRouteForA.resolve({ route: '/dashboard', displayRole: null, institutionName: null }) // the void load answers
+    await tick()
+
+    // The second load of A must not have joined the void one.
+    expect(store.getSnapshot().user?.id).toBe('u1')
+    expect(store.getSnapshot().confirmedHomeRoute).toBe('/instructor')
+    expect(store.getSnapshot().loading).toBe(false)
+  })
+
+  it('a check before redirecting waits for the background check instead of trusting a stale route', async () => {
+    let clock = 1_000_000
+    const slow = deferred<ResolvedRoute | null>()
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({
+        route: '/institution/dashboard',
+        displayRole: 'Institution Admin',
+        institutionName: 'Test School',
+      })
+    )
+    const { store } = setup({ fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    // Membership is taken away. A minute later a guard mounts: it starts the
+    // background check and, in the same moment, asks before redirecting.
+    clock += 61_000
+    fetchRoute.mockImplementationOnce(() => slow.promise)
+    store.revalidateRoute()
+    const verified = store.verifyRoute()
+    await tick()
+
+    slow.resolve({ route: '/dashboard', displayRole: null, institutionName: null })
+    expect(await verified).toBe('/dashboard') // not the stale /institution/dashboard
+    expect(fetchRoute).toHaveBeenCalledTimes(2) // one shared request
+  })
+
+  it('a failed background check does not count as a confirmation', async () => {
+    let clock = 1_000_000
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({
+        route: '/institution/dashboard',
+        displayRole: 'Institution Admin',
+        institutionName: 'Test School',
+      })
+    )
+    const { store } = setup({ fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    clock += 61_000
+    fetchRoute.mockImplementationOnce(async () => null) // the background check fails
+    store.revalidateRoute()
+    await tick()
+
+    // The guard asks before redirecting: the stale route must not come back
+    // as if it had just been confirmed.
+    fetchRoute.mockImplementationOnce(async () => null)
+    expect(await store.verifyRoute()).toBeNull()
+  })
+
+  it('a check started for one person is not handed to the next person', async () => {
+    let clock = 1_000_000
+    const slow = deferred<ResolvedRoute | null>()
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/instructor', displayRole: 'Instructor', institutionName: null })
+    )
+    let current = session('u1')
+    const { store, emit } = setup({ fetchRoute, now: () => clock, getSession: vi.fn(async () => current) })
+    store.subscribe(() => {})
+    await tick()
+
+    clock += 61_000
+    fetchRoute.mockImplementationOnce(() => slow.promise)
+    store.revalidateRoute() // the check for u1 is pending
+    await tick()
+
+    current = session('u2')
+    emit('SIGNED_IN', session('u2'))
+    await tick()
+    clock += 10_000
+
+    expect(await store.verifyRoute()).toBe('/instructor') // the answer for u2
+    slow.resolve({ route: '/admin', displayRole: 'Platform Admin', institutionName: null })
+    await tick()
+    expect(store.getSnapshot().confirmedHomeRoute).toBe('/instructor')
+    expect(store.getSnapshot().user?.id).toBe('u2')
+  })
+})

@@ -49,15 +49,34 @@ export default function RouteGuard({
   // confirmed route can be minutes old, and redirecting on an out-of-date one
   // bounces the person between areas (the server sends them straight back).
   // If the server cannot answer, stay: it already allowed this page to load.
-  const [stay, setStay] = useState(false)
+  // "Stay" is remembered per person: if someone else signs in on this tab the
+  // question is asked again for them.
+  const [stayFor, setStayFor] = useState<string | null>(null)
+  const stay = stayFor !== null && stayFor === user?.id
   const verifying = useRef(false)
+  const mounted = useRef(true)
+  const userIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    userIdRef.current = user?.id ?? null
+  }, [user])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
   const leaveUnlessHomeIs = useCallback(
     (here: string) => {
-      if (verifying.current || stay) return
+      const askedFor = userIdRef.current
+      if (verifying.current || stay || !askedFor) return
       verifying.current = true
       verifyHomeRoute().then((fresh) => {
         verifying.current = false
-        if (fresh === null) setStay(true)
+        // The guard has gone, or someone else is signed in now: this answer
+        // is not about what is on screen any more.
+        if (!mounted.current || userIdRef.current !== askedFor) return
+        if (fresh === null) setStayFor(askedFor)
         else if (fresh !== here) router.replace(fresh)
         // fresh === here: the shared state now says so and the page is drawn.
       })

@@ -127,7 +127,10 @@ export function createAuthStore(deps: AuthStoreDeps) {
   let state: AuthSnapshot = INITIAL
   const listeners = new Set<() => void>()
   let started = false
-  let inflight: { userId: string; promise: Promise<string | null> } | null = null
+  let inflight: { userId: string; generation: number; promise: Promise<string | null> } | null = null
+  // A background re-check of the home route (see ask()).
+  let asking: { generation: number; promise: Promise<string | null> } | null = null
+  let lastAskAt = 0
   // Bumped whenever the person changes (sign-out, or a different person signs
   // in), so answers still on their way for the previous person are dropped.
   let generation = 0
@@ -140,6 +143,9 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
   const defer = deps.defer ?? ((fn: () => void) => void setTimeout(fn, 0))
   const now = deps.now ?? (() => Date.now())
+
+  /** The load in progress, if it is still for the current person. */
+  const currentLoad = () => (inflight && inflight.generation === generation ? inflight : null)
 
   function set(patch: Partial<AuthSnapshot>) {
     state = { ...state, ...patch }
@@ -212,11 +218,19 @@ export function createAuthStore(deps: AuthStoreDeps) {
   ): Promise<string | null> {
     const { user, accessToken } = session
 
-    if (inflight && inflight.userId === user.id) {
-      if (!options.force) return inflight.promise
+    // A different person: whatever was loading for the previous one is void.
+    // (Claimed first, so the check below never joins a load that is void.)
+    if (identity !== user.id) {
+      generation += 1
+      identity = user.id
+    }
+
+    const load = currentLoad()
+    if (load && load.userId === user.id) {
+      if (!options.force) return load.promise
       const askedIn = generation
       const retry = () => (askedIn === generation ? loadUser(session, { fresh: true }) : null)
-      return inflight.promise.then(retry, retry)
+      return load.promise.then(retry, retry)
     }
 
     const newIdentity = state.user?.id !== user.id
@@ -225,11 +239,6 @@ export function createAuthStore(deps: AuthStoreDeps) {
       return Promise.resolve(state.confirmedHomeRoute)
     }
 
-    // A different person: whatever was loading for the previous one is void.
-    if (identity !== user.id) {
-      generation += 1
-      identity = user.id
-    }
     const startedIn = generation
     const stillCurrent = () => startedIn === generation && state.user?.id === user.id
 
@@ -284,7 +293,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       return confirmed
     })()
 
-    inflight = { userId: user.id, promise: run }
+    inflight = { userId: user.id, generation: startedIn, promise: run }
     const clear = () => {
       if (inflight?.promise === run) inflight = null
     }
@@ -306,34 +315,44 @@ export function createAuthStore(deps: AuthStoreDeps) {
   }
 
   /**
-   * Ask the server again who this person is, unless the last answer is newer
-   * than `maxAgeMs`. Resolves to the confirmed home route, or to null when the
-   * server could not answer or the person changed meanwhile. Only the newest
-   * request's answer is applied, so an old answer never replaces a newer one.
+   * Ask the server again who this person is. Resolves to the confirmed home
+   * route, or to null when the server could not answer or the person changed
+   * meanwhile. Callers share one request; only the newest request's answer is
+   * applied, so an old answer never replaces a newer one.
    */
-  async function askAgain(maxAgeMs: number): Promise<string | null> {
-    if (!state.user || state.confirmedHomeRoute === null) return null
-    if (inflight) return inflight.promise
-    if (now() - confirmedAt < maxAgeMs) return state.confirmedHomeRoute
+  function ask(): Promise<string | null> {
+    if (asking && asking.generation === generation) return asking.promise
+    if (!state.user) return Promise.resolve(null)
 
     const userId = state.user.id
     const startedIn = generation
     const seq = (routeSeq += 1)
-    confirmedAt = now()
+    lastAskAt = now()
 
-    const session = await deps.getSession().catch(() => null)
-    if (!session || session.user.id !== userId) return null
+    const run = (async (): Promise<string | null> => {
+      const session = await deps.getSession().catch(() => null)
+      if (!session || session.user.id !== userId) return null
 
-    const [resolved, profile] = await Promise.all([
-      deps.fetchRoute(session.accessToken).catch(() => null),
-      deps.fetchProfile(userId).catch(() => null),
-    ])
-    if (startedIn !== generation || state.user?.id !== userId || seq !== routeSeq) return null
-    if (!resolved || !isHomeRoute(resolved.route)) return null
+      const [resolved, profile] = await Promise.all([
+        deps.fetchRoute(session.accessToken).catch(() => null),
+        deps.fetchProfile(userId).catch(() => null),
+      ])
+      if (startedIn !== generation || state.user?.id !== userId || seq !== routeSeq) return null
+      if (!resolved || !isHomeRoute(resolved.route)) return null
 
-    if (profile) set({ userProfile: profile })
-    applyRoute(userId, resolved)
-    return resolved.route
+      // Only an answer counts as a confirmation; a failed check does not.
+      confirmedAt = now()
+      if (profile) set({ userProfile: profile })
+      applyRoute(userId, resolved)
+      return resolved.route
+    })()
+
+    asking = { generation: startedIn, promise: run }
+    const clear = () => {
+      if (asking?.promise === run) asking = null
+    }
+    run.then(clear, clear)
+    return run
   }
 
   /**
@@ -342,16 +361,25 @@ export function createAuthStore(deps: AuthStoreDeps) {
    * every page (at most once a minute).
    */
   function revalidateRoute(): void {
-    void askAgain(REVALIDATE_AFTER_MS)
+    if (!state.user || state.confirmedHomeRoute === null || currentLoad()) return
+    if (now() - Math.max(confirmedAt, lastAskAt) < REVALIDATE_AFTER_MS) return
+    void ask()
   }
 
   /**
    * Route guards call this before they send someone to another area. The
    * confirmed route may be minutes old, and redirecting on an out-of-date one
    * bounces the person between areas (the server sends them straight back).
+   * Resolves to null when the server could not answer: do not redirect then.
    */
   function verifyRoute(): Promise<string | null> {
-    return askAgain(VERIFY_AFTER_MS)
+    if (!state.user) return Promise.resolve(null)
+    const load = currentLoad()
+    if (load) return load.promise
+    if (state.confirmedHomeRoute === null) return Promise.resolve(null)
+    const checking = asking && asking.generation === generation
+    if (!checking && now() - confirmedAt < VERIFY_AFTER_MS) return Promise.resolve(state.confirmedHomeRoute)
+    return ask()
   }
 
   function signedOut() {
@@ -371,7 +399,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       if (startedIn !== generation) return
       if (session) {
         await loadUser(session)
-      } else if (!state.user && !inflight) {
+      } else if (!state.user && !currentLoad()) {
         set(SIGNED_OUT)
       }
     } catch (error) {
@@ -397,7 +425,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       if (event === 'SIGNED_IN' && session) {
         const sameIdentity = identity === session.user.id
         // Supabase repeats SIGNED_IN when a tab regains focus. Nothing changed.
-        if (sameIdentity && state.user?.id === session.user.id && (state.userProfile || inflight)) return
+        if (sameIdentity && state.user?.id === session.user.id && (state.userProfile || currentLoad())) return
 
         // Claim the identity NOW, not when the deferred load runs: a second
         // announcement, a sign-out or a late session read in between must see
