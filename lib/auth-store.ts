@@ -94,6 +94,9 @@ const isHomeRoute = (value: unknown): value is string =>
 /** A guard asks for a fresh home route at most this often. */
 const REVALIDATE_AFTER_MS = 60_000
 
+/** Before redirecting someone, an answer this recent is recent enough. */
+const VERIFY_AFTER_MS = 5_000
+
 const INITIAL: AuthSnapshot = {
   user: null,
   userProfile: null,
@@ -128,6 +131,11 @@ export function createAuthStore(deps: AuthStoreDeps) {
   // Bumped whenever the person changes (sign-out, or a different person signs
   // in), so answers still on their way for the previous person are dropped.
   let generation = 0
+  // The latest person announced. It can be ahead of `state.user`: a sign-in is
+  // announced inside Supabase's auth callback and loaded a moment later.
+  let identity: string | null = null
+  // Numbers every home-route request, so only the newest answer is applied.
+  let routeSeq = 0
   let confirmedAt = 0
 
   const defer = deps.defer ?? ((fn: () => void) => void setTimeout(fn, 0))
@@ -206,7 +214,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
     if (inflight && inflight.userId === user.id) {
       if (!options.force) return inflight.promise
-      const retry = () => loadUser(session, { fresh: true })
+      const askedIn = generation
+      const retry = () => (askedIn === generation ? loadUser(session, { fresh: true }) : null)
       return inflight.promise.then(retry, retry)
     }
 
@@ -217,7 +226,10 @@ export function createAuthStore(deps: AuthStoreDeps) {
     }
 
     // A different person: whatever was loading for the previous one is void.
-    if (newIdentity) generation += 1
+    if (identity !== user.id) {
+      generation += 1
+      identity = user.id
+    }
     const startedIn = generation
     const stillCurrent = () => startedIn === generation && state.user?.id === user.id
 
@@ -247,6 +259,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       })
 
       // Both at once: neither needs the other's answer.
+      routeSeq += 1
       const routeRequest = deps.fetchRoute(accessToken).catch(() => null)
       const profile = await deps.fetchProfile(user.id).catch(() => null)
       if (!stillCurrent()) return null
@@ -282,40 +295,68 @@ export function createAuthStore(deps: AuthStoreDeps) {
   /**
    * Re-read the profile and home route of whoever is signed in. Call it after
    * anything that changes their role (accepting a staff invite, for example)
-   * and before sending them to their new area.
+   * and before sending them to their new area. Resolves to null if the person
+   * signed out or changed while it was running.
    */
   async function refresh(): Promise<string | null> {
+    const startedIn = generation
     const session = await deps.getSession().catch(() => null)
-    if (!session) return null
+    if (startedIn !== generation || !session || session.user.id !== identity) return null
     return loadUser(session, { force: true })
   }
 
   /**
-   * Ask the server for the home route again if the last answer is more than a
-   * minute old. Route guards call this when they mount, so a role given or
-   * taken away elsewhere is picked up on the next move between areas without
-   * asking on every page.
+   * Ask the server again who this person is, unless the last answer is newer
+   * than `maxAgeMs`. Resolves to the confirmed home route, or to null when the
+   * server could not answer or the person changed meanwhile. Only the newest
+   * request's answer is applied, so an old answer never replaces a newer one.
    */
-  function revalidateRoute(): void {
-    if (!state.user || inflight || state.confirmedHomeRoute === null) return
-    if (now() - confirmedAt < REVALIDATE_AFTER_MS) return
+  async function askAgain(maxAgeMs: number): Promise<string | null> {
+    if (!state.user || state.confirmedHomeRoute === null) return null
+    if (inflight) return inflight.promise
+    if (now() - confirmedAt < maxAgeMs) return state.confirmedHomeRoute
 
     const userId = state.user.id
     const startedIn = generation
+    const seq = (routeSeq += 1)
     confirmedAt = now()
 
-    void (async () => {
-      const session = await deps.getSession().catch(() => null)
-      if (!session || session.user.id !== userId) return
-      const resolved = await deps.fetchRoute(session.accessToken).catch(() => null)
-      if (startedIn !== generation || state.user?.id !== userId) return
-      if (!resolved || !isHomeRoute(resolved.route)) return
-      applyRoute(userId, resolved)
-    })()
+    const session = await deps.getSession().catch(() => null)
+    if (!session || session.user.id !== userId) return null
+
+    const [resolved, profile] = await Promise.all([
+      deps.fetchRoute(session.accessToken).catch(() => null),
+      deps.fetchProfile(userId).catch(() => null),
+    ])
+    if (startedIn !== generation || state.user?.id !== userId || seq !== routeSeq) return null
+    if (!resolved || !isHomeRoute(resolved.route)) return null
+
+    if (profile) set({ userProfile: profile })
+    applyRoute(userId, resolved)
+    return resolved.route
+  }
+
+  /**
+   * Route guards call this when they mount: a role given or taken away
+   * elsewhere is picked up on the next move between areas, without asking on
+   * every page (at most once a minute).
+   */
+  function revalidateRoute(): void {
+    void askAgain(REVALIDATE_AFTER_MS)
+  }
+
+  /**
+   * Route guards call this before they send someone to another area. The
+   * confirmed route may be minutes old, and redirecting on an out-of-date one
+   * bounces the person between areas (the server sends them straight back).
+   */
+  function verifyRoute(): Promise<string | null> {
+    return askAgain(VERIFY_AFTER_MS)
   }
 
   function signedOut() {
     generation += 1
+    identity = null
     inflight = null
     if (state.user) forget(state.user.id)
     set(SIGNED_OUT)
@@ -354,12 +395,19 @@ export function createAuthStore(deps: AuthStoreDeps) {
         return
       }
       if (event === 'SIGNED_IN' && session) {
+        const sameIdentity = identity === session.user.id
         // Supabase repeats SIGNED_IN when a tab regains focus. Nothing changed.
-        if (state.user?.id === session.user.id && (state.userProfile || inflight)) return
-        // Supabase must not be called from inside its own auth callback, so
-        // the load is deferred. If the person signs out (or someone else signs
-        // in) before it runs, it must not bring this session back.
+        if (sameIdentity && state.user?.id === session.user.id && (state.userProfile || inflight)) return
+
+        // Claim the identity NOW, not when the deferred load runs: a second
+        // announcement, a sign-out or a late session read in between must see
+        // that this one happened and is newer.
+        if (!sameIdentity) {
+          generation += 1
+          identity = session.user.id
+        }
         const announcedIn = generation
+        // Supabase must not be called from inside its own auth callback.
         defer(() => {
           if (announcedIn !== generation) return
           void loadUser(session)
@@ -384,6 +432,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
     loadUser,
     refresh,
     revalidateRoute,
+    verifyRoute,
     signedOut,
   }
 }

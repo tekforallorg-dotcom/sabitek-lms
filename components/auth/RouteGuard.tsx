@@ -1,7 +1,7 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
-import { useAuth, revalidateHomeRoute } from '@/hooks/useAuth'
+import { useAuth, revalidateHomeRoute, verifyHomeRoute } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
@@ -45,6 +45,23 @@ export default function RouteGuard({
     revalidateHomeRoute()
   }, [])
 
+  // Before sending someone to another area, ask the server once more. The
+  // confirmed route can be minutes old, and redirecting on an out-of-date one
+  // bounces the person between areas (the server sends them straight back).
+  // If the server cannot answer, stay: it already allowed this page to load.
+  const [stay, setStay] = useState(false)
+  const verifying = useRef(false)
+  const leaveUnlessHomeIs = (here: string) => {
+    if (verifying.current || stay) return
+    verifying.current = true
+    verifyHomeRoute().then((fresh) => {
+      verifying.current = false
+      if (fresh === null) setStay(true)
+      else if (fresh !== here) router.replace(fresh)
+      // fresh === here: the shared state now says so and the page is drawn.
+    })
+  }
+
   useEffect(() => {
     if (loading) return
 
@@ -64,7 +81,7 @@ export default function RouteGuard({
         if (userProfile.role === 'instructor' || userProfile.is_super_admin) break
         if (homeRoute === null) return // wait for the authority
         if (homeRoute !== '/instructor') {
-          router.replace(homeRoute)
+          leaveUnlessHomeIs('/instructor')
         }
         break
       case 'learner':
@@ -72,7 +89,7 @@ export default function RouteGuard({
         if (homeRoute === null) return
         // Single authority: whatever resolve-route said is home, go there.
         if (homeRoute !== '/dashboard') {
-          router.replace(homeRoute)
+          leaveUnlessHomeIs('/dashboard')
         }
         break
       case 'institution': {
@@ -135,6 +152,7 @@ export default function RouteGuard({
   // This person belongs somewhere else and is being sent there: do not draw
   // the page they are leaving while the redirect happens.
   const leaving =
+    !stay &&
     homeRoute !== null &&
     ((require === 'learner' && homeRoute !== '/dashboard') ||
       (require === 'instructor' &&

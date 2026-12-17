@@ -396,3 +396,143 @@ describe('shared sign-in state: keeping up with role changes', () => {
     expect(store.getSnapshot().confirmedHomeRoute).toBe(DEFAULT_HOME_ROUTE)
   })
 })
+
+/**
+ * Orderings GPT-6.3 Astra reproduced against the first version of the fix.
+ * Each uses a hand-run defer queue, because running deferred work at once (as
+ * the other tests do) hides exactly these cases.
+ */
+describe('shared sign-in state: interleavings found in review', () => {
+  function queued(overrides: Partial<AuthStoreDeps> = {}) {
+    const queue: Array<() => void> = []
+    const ctx = setup({ getSession: vi.fn(async () => null), defer: (fn) => void queue.push(fn), ...overrides })
+    const drain = () => {
+      while (queue.length) queue.shift()!()
+    }
+    return { ...ctx, drain }
+  }
+
+  it('two sign-ins announced back to back leave the second person signed in', async () => {
+    const { store, emit, drain } = queued()
+    store.subscribe(() => {})
+    await tick()
+
+    emit('SIGNED_IN', session('u1'))
+    emit('SIGNED_IN', session('u2'))
+    drain()
+    await tick()
+
+    expect(store.getSnapshot().user?.id).toBe('u2')
+    expect(store.getSnapshot().userProfile?.id).toBe('u2')
+  })
+
+  it('a first session read that finishes after a newer sign-in was announced does not win', async () => {
+    const firstRead = deferred<AuthSession | null>()
+    const { store, emit, drain } = queued({ getSession: vi.fn(() => firstRead.promise) })
+    store.subscribe(() => {})
+
+    emit('SIGNED_IN', session('u2')) // announced, not yet loaded
+    firstRead.resolve(session('u1')) // the old read says someone else
+    await tick()
+    drain()
+    await tick()
+
+    expect(store.getSnapshot().user?.id).toBe('u2')
+  })
+
+  it('refresh() does not bring an account back after sign-out', async () => {
+    const read = deferred<AuthSession | null>()
+    const getSession = vi.fn(async (): Promise<AuthSession | null> => session('u1'))
+    const { store, emit } = setup({ getSession })
+    store.subscribe(() => {})
+    await tick()
+
+    getSession.mockImplementationOnce(() => read.promise)
+    const refreshed = store.refresh()
+    emit('SIGNED_OUT', null)
+    read.resolve(session('u1')) // the session read finishes after the sign-out
+    await tick()
+
+    expect(await refreshed).toBeNull()
+    expect(store.getSnapshot().user).toBeNull()
+  })
+
+  it('a forced refresh queued behind a load is dropped if the person signs out first', async () => {
+    const slowRoute = deferred<ResolvedRoute | null>()
+    const fetchRoute = vi.fn(() => slowRoute.promise)
+    const { store, deps, emit } = setup({ fetchRoute })
+    store.subscribe(() => {})
+    await tick() // u1 is loading: profile in, route pending
+
+    const refreshed = store.refresh()
+    await tick()
+    emit('SIGNED_OUT', null)
+    slowRoute.resolve({ route: '/instructor', displayRole: 'Instructor', institutionName: null })
+    await tick()
+
+    expect(await refreshed).toBeNull()
+    expect(store.getSnapshot().user).toBeNull()
+    expect(deps.fetchRoute).toHaveBeenCalledTimes(1)
+  })
+
+  it('an older check never overwrites the answer of a newer refresh', async () => {
+    let clock = 1_000_000
+    const stale = deferred<ResolvedRoute | null>()
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({ route: '/dashboard', displayRole: null, institutionName: null })
+    )
+    const { store } = setup({ fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    // A guard starts a check; its answer is slow and already out of date.
+    clock += 61_000
+    fetchRoute.mockImplementationOnce(() => stale.promise)
+    store.revalidateRoute()
+    await tick()
+
+    // Meanwhile the person accepts a staff invite and the page refreshes.
+    fetchRoute.mockImplementationOnce(async () => ({
+      route: '/instructor',
+      displayRole: 'Instructor',
+      institutionName: 'Test School',
+    }))
+    expect(await store.refresh()).toBe('/instructor')
+
+    stale.resolve({ route: '/dashboard', displayRole: null, institutionName: null })
+    await tick()
+
+    expect(store.getSnapshot()).toMatchObject({ confirmedHomeRoute: '/instructor', displayRole: 'Instructor' })
+  })
+
+  it('verifyRoute() asks the server before a redirect and reports when it cannot', async () => {
+    let clock = 1_000_000
+    const fetchRoute = vi.fn(
+      async (): Promise<ResolvedRoute | null> => ({
+        route: '/institution/dashboard',
+        displayRole: 'Institution Admin',
+        institutionName: 'Test School',
+      })
+    )
+    const { store } = setup({ fetchRoute, now: () => clock })
+    store.subscribe(() => {})
+    await tick()
+
+    // Just confirmed: no second request.
+    expect(await store.verifyRoute()).toBe('/institution/dashboard')
+    expect(fetchRoute).toHaveBeenCalledTimes(1)
+
+    // Minutes later the admin role has been taken away: the guard finds out
+    // before it redirects, so nobody is bounced between areas.
+    clock += 10 * 60_000
+    fetchRoute.mockImplementationOnce(async () => ({ route: '/dashboard', displayRole: null, institutionName: null }))
+    expect(await store.verifyRoute()).toBe('/dashboard')
+    expect(store.getSnapshot().confirmedHomeRoute).toBe('/dashboard')
+
+    // The server cannot answer: the guard is told so and must not redirect.
+    clock += 10 * 60_000
+    fetchRoute.mockImplementationOnce(async () => null)
+    expect(await store.verifyRoute()).toBeNull()
+    expect(store.getSnapshot().confirmedHomeRoute).toBe('/dashboard')
+  })
+})

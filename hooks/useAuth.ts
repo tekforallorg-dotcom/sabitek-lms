@@ -89,6 +89,12 @@ const authStore = createAuthStore({
  */
 export const revalidateHomeRoute = () => authStore.revalidateRoute()
 
+/**
+ * Ask the server where this person belongs before redirecting them. Resolves
+ * to null when the server could not answer: do not redirect in that case.
+ */
+export const verifyHomeRoute = () => authStore.verifyRoute()
+
 export function useAuth(): AuthReturn {
   const auth = useSyncExternalStore(authStore.subscribe, authStore.getSnapshot, authStore.getServerSnapshot)
   // True while THIS caller's sign-in, sign-up or sign-out is running.
