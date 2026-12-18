@@ -155,12 +155,41 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     // Verify course exists
     const { data: course, error: courseError } = await supabaseAdmin
       .from('courses')
-      .select('id, title, status')
+      .select('id, title, status, institution_id, instructor_id, is_free, price')
       .eq('id', course_id)
       .single()
 
     if (courseError || !course) {
       return ApiErrors.badRequest('Course not found')
+    }
+
+    // A cohort of this program gets every course in it, so a program takes on
+    // only courses it has a right to: its institution's own, a public,
+    // published course (a paid one only when the institution is approved), or
+    // one added by its own instructor or a platform admin. Same rule as
+    // can_sponsor_course() in the database.
+    const { data: owner } = await supabaseAdmin
+      .from('institutions')
+      .select('status')
+      .eq('id', program.institution_id)
+      .maybeSingle()
+    const ownCourse = course.institution_id === program.institution_id
+    const freeCourse = course.is_free === true || !course.price
+    const openCourse =
+      !course.institution_id &&
+      course.status === 'published' &&
+      (freeCourse || owner?.status === 'approved')
+    if (!ownCourse && !openCourse && course.instructor_id !== user.id) {
+      const { data: profile } = await supabaseAdmin
+        .from('users')
+        .select('is_super_admin')
+        .eq('id', user.id)
+        .maybeSingle()
+      if (!profile?.is_super_admin) {
+        return ApiErrors.forbidden(
+          "This course cannot be added to this program. Add your institution's own courses or published public courses."
+        )
+      }
     }
 
     // Check if course is already in program

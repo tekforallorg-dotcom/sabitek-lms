@@ -22,7 +22,7 @@ export async function GET(
 
   const { data: invite } = await supabaseAdmin
     .from('institution_invites')
-    .select('id, email, role, status, expires_at, max_uses, use_count, institution:institutions(name, slug)')
+    .select('id, email, role, status, expires_at, max_uses, use_count, institution:institutions(name, slug, status)')
     .eq('token', token)
     .single()
 
@@ -39,6 +39,10 @@ export async function GET(
   }
 
   const institution = Array.isArray(invite.institution) ? invite.institution[0] : invite.institution
+  // Same rule as accepting: invites of an institution that is not approved are closed.
+  if (institution?.status !== 'approved') {
+    return NextResponse.json({ error: 'invalid' }, { status: 404 })
+  }
 
   return NextResponse.json({
     data: {

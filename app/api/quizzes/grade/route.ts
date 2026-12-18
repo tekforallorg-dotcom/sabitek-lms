@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { XP_VALUES } from '@/lib/gamification/xp'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
+import { isLessonLocked, LESSON_LOCKED_MESSAGE } from '@/lib/access/lesson-open'
 
 function parseQuestions(raw: unknown): any[] {
   let qs = raw
@@ -57,6 +58,12 @@ export async function POST(request: NextRequest) {
     // only recorded for people the lesson page would let in.
     if (!(await canDoCourseWork(userId, courseId))) {
       return NextResponse.json({ error: 'Enrol in this course to take its quizzes' }, { status: 403 })
+    }
+    // Grading returns the correct answers and explanations, and a pass counts
+    // towards unlocking and the certificate. A quiz is only graded for a
+    // lesson the learner has reached.
+    if (await isLessonLocked(userId, lessonId, courseId)) {
+      return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
 
     const { data: quizRow } = await supabaseAdmin

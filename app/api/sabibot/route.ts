@@ -2,6 +2,8 @@ import { NextRequest } from 'next/server'
 import { createHash } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
+import { canDoCourseWork } from '@/lib/access/course-entitlement'
+import { isLessonLocked } from '@/lib/access/lesson-open'
 import { getRequestUser } from '@/lib/api-auth'
 import {
   AIError,
@@ -663,9 +665,13 @@ export async function POST(request: NextRequest) {
           .select('id, title, content, content_type, course_id, courses(title)')
           .eq('id', lessonId)
           .single()
+        // Grounded only in a lesson the lesson page would show this person:
+        // course visible, enrolled (or the instructor), lesson not locked.
         const allowed =
           lesson && lesson.course_id && userContext?.userId
-            ? await canAccessCourseContent(userContext.userId, lesson.course_id)
+            ? (await canAccessCourseContent(userContext.userId, lesson.course_id)) &&
+              (await canDoCourseWork(userContext.userId, lesson.course_id)) &&
+              !(await isLessonLocked(userContext.userId, lesson.id, lesson.course_id))
             : false
         if (lesson && allowed) {
           lessonRow = { id: lesson.id, title: lesson.title }

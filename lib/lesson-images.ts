@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase'
+import { unguessableName } from '@/lib/upload-name'
 
 const BUCKET = 'course-materials'
 const MAX_INPUT_BYTES = 10 * 1024 * 1024 // 10MB pre-compression cap
@@ -51,7 +52,7 @@ export async function uploadLessonImage(file: File): Promise<string> {
 
   const { blob, ext } = await compressImage(file)
 
-  const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
+  const fileName = `${unguessableName()}.${ext}`
   const filePath = `lesson-images/${fileName}`
 
   const { error } = await supabase.storage

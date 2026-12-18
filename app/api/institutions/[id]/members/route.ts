@@ -32,10 +32,15 @@ export async function GET(
       .single()
 
     const isPlatformAdmin = userProfile?.is_super_admin || !!userProfile?.platform_role
-    const isMember = membership?.status === 'active'
+    // The list carries every member's name and email address. It is for the
+    // people who manage the team (the same roles the database rule on this
+    // table allows), not for every instructor or viewer who belongs to it.
+    const managesTeam =
+      membership?.status === 'active' &&
+      (membership.role === 'institution_admin' || membership.role === 'program_manager')
 
-    if (!isMember && !isPlatformAdmin) {
-      return ApiErrors.forbidden('Not a member of this institution')
+    if (!managesTeam && !isPlatformAdmin) {
+      return ApiErrors.forbidden('Only institution admins and program managers can see the team')
     }
 
     const { data: members, error, count } = await supabaseAdmin
@@ -127,14 +132,9 @@ export async function POST(
       return ApiErrors.internal('Failed to invite member')
     }
 
-    // Instructor membership unlocks the platform instructor experience.
-    if (role === 'instructor') {
-      await supabaseAdmin
-        .from('users')
-        .update({ role: 'instructor' })
-        .eq('id', invitedUser.id)
-        .eq('role', 'learner') // never downgrade
-    }
+    // The account itself is not changed here. An invite is an offer: the
+    // person becomes an instructor when they accept it (see
+    // /api/join/team/[token]/accept), not when someone types their email.
 
     await supabaseAdmin.from('audit_logs').insert({
       actor_user_id: user.id,

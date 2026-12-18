@@ -103,6 +103,11 @@ export default function CohortLandingPage({
         toast.error(payload.error || 'Could not join. Please try again.')
         return
       }
+      if (payload.pending) {
+        // The cohort reviews applications: nothing to open yet.
+        toast.success(payload.message || 'Application sent. You will be notified once it is reviewed.')
+        return
+      }
       setJoined(true)
       toast.success(payload.already_member ? 'You are already in this cohort!' : 'Welcome aboard!')
       setTimeout(() => router.push('/dashboard'), 1200)

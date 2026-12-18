@@ -71,9 +71,47 @@ export async function POST(request: NextRequest) {
       .eq('cohort_id', cohort.id)
       .eq('user_id', userId)
       .maybeSingle()
+    // A cohort that reviews applications: this link applies, it does not admit.
+    const needsApproval = cohort.enrollment_mode === 'approval_required'
+    const applied = {
+      joined: false,
+      pending: true,
+      message: 'Application sent. You will be notified once it is reviewed.',
+    }
+
+    // Where applications are reviewed, people already invited or waiting hold
+    // a seat too (as in /api/cohorts/[id]/join), so the last seat is not
+    // promised to two applicants.
+    const cohortIsFull = async () => {
+      if (!cohort.seat_limit) return false
+      const { count } = await supabaseAdmin
+        .from('cohort_members')
+        .select('id', { count: 'exact', head: true })
+        .eq('cohort_id', cohort.id)
+        .in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])
+      return (count ?? 0) >= cohort.seat_limit
+    }
+    const full = NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
+
     if (existing) {
-      if (existing.status === 'active') {
+      // A finished member stays finished; rejoining must not reset them.
+      if (existing.status === 'active' || existing.status === 'completed') {
         return NextResponse.json({ joined: true, already_member: true })
+      }
+      // Still waiting, in a cohort that still reviews applications. If staff
+      // have since opened the cohort, the link admits them like anyone else.
+      if (existing.status === 'pending_approval' && needsApproval) {
+        return NextResponse.json(applied)
+      }
+      if (needsApproval) {
+        // Someone who left or was removed applies again for a new seat. An
+        // invited member already holds theirs.
+        if (existing.status !== 'invited' && (await cohortIsFull())) return full
+        await supabaseAdmin
+          .from('cohort_members')
+          .update({ status: 'pending_approval', applied_at: new Date().toISOString() })
+          .eq('id', existing.id)
+        return NextResponse.json(applied)
       }
       // Re-activate invited/withdrawn members joining via the public link
       await supabaseAdmin
@@ -84,15 +122,21 @@ export async function POST(request: NextRequest) {
     }
 
     // Seat limit
-    if (cohort.seat_limit) {
-      const { count } = await supabaseAdmin
-        .from('cohort_members')
-        .select('id', { count: 'exact', head: true })
-        .eq('cohort_id', cohort.id)
-        .eq('status', 'active')
-      if ((count ?? 0) >= cohort.seat_limit) {
-        return NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
+    if (await cohortIsFull()) return full
+
+    if (needsApproval) {
+      const { error: applyError } = await supabaseAdmin.from('cohort_members').insert({
+        cohort_id: cohort.id,
+        user_id: userId,
+        status: 'pending_approval',
+        applied_at: new Date().toISOString(),
+        sponsorship: cohort.default_sponsorship ?? undefined,
+      })
+      if (applyError) {
+        console.error('cohort application insert failed:', applyError)
+        return NextResponse.json({ error: 'Could not apply. Please try again.' }, { status: 500 })
       }
+      return NextResponse.json(applied)
     }
 
     const { error: insertError } = await supabaseAdmin.from('cohort_members').insert({

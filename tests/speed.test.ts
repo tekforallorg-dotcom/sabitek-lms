@@ -60,7 +60,8 @@ describe('sign-in state is loaded once per page, not once per component', () => 
 describe('opening a lesson downloads one lesson, not the whole course', () => {
   it('the lesson loader keeps the body of the opened lesson only', () => {
     const route = read('app/api/learner/lesson-data/route.ts')
-    expect(route).toMatch(/canView && l\.slug === lessonSlug \? l : stripLessonBody\(l\)/)
+    // Matched by id since 2026-12-18: slugs are not unique within a course.
+    expect(route).toMatch(/canView && l\.id === opened\.id \? l : stripLessonBody\(l\)/)
   })
 
 })

@@ -3,6 +3,7 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { updateInstitutionSchema } from '@/lib/validations/institution'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { INSTITUTION_PRIVATE_FIELDS } from '@/lib/institutions/private-fields'
 
 
 export async function GET(
@@ -55,11 +56,12 @@ export async function GET(
       return ApiErrors.notFound('Institution not found')
     }
 
-    const creator = institution.creator
-      ? { ...institution.creator, email: undefined }
-      : institution.creator
+    // The same fields the institutions list keeps back from everyone but the
+    // creator and platform admins: contact details, review notes, the creator.
+    const publicProfile: Record<string, unknown> = { ...institution }
+    for (const field of INSTITUTION_PRIVATE_FIELDS) delete publicProfile[field]
 
-    return apiSuccess({ ...institution, creator })
+    return apiSuccess(publicProfile)
   } catch (error) {
     console.error('Institution GET error:', error)
     return ApiErrors.internal()

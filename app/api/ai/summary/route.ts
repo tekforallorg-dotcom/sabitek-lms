@@ -3,6 +3,8 @@ import { checkAIQuota, generateText, quotaMessage } from '@/lib/ai'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireUser } from '@/lib/api-auth'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
+import { canDoCourseWork } from '@/lib/access/course-entitlement'
+import { isLessonLocked, LESSON_LOCKED_MESSAGE } from '@/lib/access/lesson-open'
 
 // Bound the prompt so one request cannot run up an arbitrary bill.
 const MAX_LESSON_CHARS = 12000
@@ -42,6 +44,14 @@ export async function POST(req: NextRequest) {
 
     if (!lesson.course_id || !(await canAccessCourseContent(auth.user.id, lesson.course_id))) {
       return NextResponse.json({ error: 'You do not have access to this lesson' }, { status: 403 })
+    }
+    // The same people the lesson page shows the lesson to: enrolled (or the
+    // instructor), and not while the lesson is still locked.
+    if (!(await canDoCourseWork(auth.user.id, lesson.course_id))) {
+      return NextResponse.json({ error: 'Enrol in this course to use this' }, { status: 403 })
+    }
+    if (await isLessonLocked(auth.user.id, lessonId, lesson.course_id)) {
+      return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
 
     // Serve the cached summary if there is one.
