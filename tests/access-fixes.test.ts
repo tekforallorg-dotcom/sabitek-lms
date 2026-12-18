@@ -467,10 +467,28 @@ describe('joining a cohort from its landing page', () => {
     expect(route).toMatch(
       /if \(existing\.status === 'active' \|\| existing\.status === 'completed'\) \{\s*return NextResponse\.json\(\{ joined: true, already_member: true \}\)/
     )
-    expect(route).toMatch(/if \(existing\.status === 'pending_approval'\) \{\s*return NextResponse\.json\(applied\)/)
+    // Kept waiting only while the cohort still reviews applications; if staff
+    // open it, the link admits them as it did before.
+    expect(route).toMatch(
+      /if \(existing\.status === 'pending_approval' && needsApproval\) \{\s*return NextResponse\.json\(applied\)/
+    )
     // Both come before the line that re-activates a returning member.
     expect(route.indexOf("existing.status === 'pending_approval'")).toBeLessThan(
       route.indexOf("// Re-activate invited/withdrawn members")
+    )
+  })
+
+  it('people waiting for review hold a seat, so the last seat is not promised twice', () => {
+    expect(route).toContain(
+      ".in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])"
+    )
+    // The same statuses the main join route counts.
+    expect(read('app/api/cohorts/[id]/join/route.ts')).toContain(
+      ".in('status', ['active', 'invited', 'pending_approval'])"
+    )
+    // Checked before the application is written.
+    expect(route.indexOf("needsApproval ? ['active', 'invited', 'pending_approval']")).toBeLessThan(
+      route.indexOf('const { error: applyError }')
     )
   })
 

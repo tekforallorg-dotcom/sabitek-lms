@@ -84,7 +84,9 @@ export async function POST(request: NextRequest) {
       if (existing.status === 'active' || existing.status === 'completed') {
         return NextResponse.json({ joined: true, already_member: true })
       }
-      if (existing.status === 'pending_approval') {
+      // Still waiting, in a cohort that still reviews applications. If staff
+      // have since opened the cohort, the link admits them like anyone else.
+      if (existing.status === 'pending_approval' && needsApproval) {
         return NextResponse.json(applied)
       }
       if (needsApproval) {
@@ -108,7 +110,10 @@ export async function POST(request: NextRequest) {
         .from('cohort_members')
         .select('id', { count: 'exact', head: true })
         .eq('cohort_id', cohort.id)
-        .eq('status', 'active')
+        // Where applications are reviewed, people already waiting hold a seat
+        // too (as in /api/cohorts/[id]/join), so two applicants cannot both be
+        // approved into the last one.
+        .in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])
       if ((count ?? 0) >= cohort.seat_limit) {
         return NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
       }
