@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState, use } from 'react'
+import { certificateNumberFromParam } from '@/lib/certificate-number'
 import Link from 'next/link'
 import {
   Award,
@@ -40,20 +41,22 @@ interface Certificate {
 
 export default function VerifyCertificatePage({ params }: { params: Promise<{ certificateNumber: string }> }) {
   const resolvedParams = use(params)
+  // The segment arrives percent-encoded; decode it once so it is not encoded twice below.
+  const certificateNumber = certificateNumberFromParam(resolvedParams.certificateNumber)
   const [certificate, setCertificate] = useState<Certificate | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
 
   useEffect(() => {
     fetchCertificate()
-  }, [resolvedParams.certificateNumber])
+  }, [certificateNumber])
 
   const fetchCertificate = async () => {
     try {
       // Certificates are RLS-protected; verification goes through a
       // service-role API route instead of the anon supabase client.
       const res = await fetch(
-        `/api/verify/${encodeURIComponent(resolvedParams.certificateNumber)}`
+        `/api/verify/${encodeURIComponent(certificateNumber)}`
       )
 
       if (res.status === 404) {
@@ -165,7 +168,7 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
             <div className="p-6 text-center">
               <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 mb-6">
                 <p className="text-red-800 text-sm">
-                  The certificate number <strong className="font-mono">{resolvedParams.certificateNumber}</strong> was not found in our records.
+                  The certificate number <strong className="font-mono">{certificateNumber}</strong> was not found in our records.
                 </p>
               </div>
 

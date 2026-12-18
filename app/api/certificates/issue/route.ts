@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { newCourseCertificateNumber } from '@/lib/certificate-number'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
 
@@ -126,13 +127,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Issue.
-  const courseAbbrev = course.title
-    .split(' ')
-    .map((word: string) => word[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 5)
-  const certificateNumber = `SABITEK-${courseAbbrev}-${Date.now()}`
+  const certificateNumber = newCourseCertificateNumber(course.title)
   const now = new Date().toISOString()
 
   const { data: newCert, error: certError } = await supabaseAdmin

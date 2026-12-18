@@ -454,7 +454,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
   }
 
   const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/verify/${certificate?.certificate_number}`
+    const shareUrl = verifyUrl
     if (navigator.share) {
       try {
         await navigator.share({ title: `Certificate - ${certificate?.course?.title || certificate?.program?.name || 'Sabitek'}`, url: shareUrl })
@@ -465,7 +465,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
   }
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(`${window.location.origin}/verify/${certificate?.certificate_number}`)
+    navigator.clipboard.writeText(verifyUrl)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -639,13 +639,15 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 
                   {/* QR */}
                   <div className="flex flex-col items-end" id="qr-code-canvas">
-                    <div className="bg-white border border-gray-200 rounded-lg overflow-hidden w-16 sm:w-20">
+                    {/* 80 px on phones (which draw at least two device pixels for each), 112 px from there up.
+                        box-content keeps the border outside those widths. */}
+                    <div className="box-content bg-white border border-gray-200 rounded-lg overflow-hidden w-20 sm:w-28">
                       <FunQrCanvas
                         value={verifyUrl}
                         look={CERTIFICATE_QR_STYLE}
-                        size={80}
+                        size={112}
                         fluid
-                        pixels={480}
+                        pixels={560}
                         title="QR code that opens this certificate's verification page"
                       />
                     </div>
@@ -698,7 +700,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
                       {copied ? <CheckCircle className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copied ? 'Copied!' : 'Copy'}
                     </button>
-                    <Link href={`/verify/${certificate.certificate_number}`} target="_blank" className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-full text-xs font-medium ring-1 ring-green-600/50 flex items-center gap-1 transition-all">
+                    <Link href={`/verify/${encodeURIComponent(certificate.certificate_number)}`} target="_blank" className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-full text-xs font-medium ring-1 ring-green-600/50 flex items-center gap-1 transition-all">
                       <ExternalLink className="w-3 h-3" /> View
                     </Link>
                   </div>

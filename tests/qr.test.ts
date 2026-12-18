@@ -19,6 +19,7 @@ import {
   qrArtHeight,
   qrArtToSvg,
   qrMatrix,
+  qrPngDataUrl,
   randomQrStyle,
   sameQrStyle,
   type QrArt,
@@ -83,6 +84,16 @@ function canvasPixels(art: QrArt, pixels: number): { image: Pixels; drew: 'style
   const drew = drawQrArt(ctx as unknown as CanvasRenderingContext2D, art, pixels)
   const { data } = ctx.getImageData(0, 0, pixels, height)
   return { image: { data: new Uint8ClampedArray(data), width: pixels, height }, drew }
+}
+
+/** The real canvas drawing, scaled down to the width it is shown at, on a white page. */
+async function canvasShownAt(art: QrArt, drawn: number, shownAt: number): Promise<string | null> {
+  const { image, drew } = canvasPixels(art, drawn)
+  if (drew !== 'styled') return null
+  const shown = sharp(Buffer.from(image.data.buffer), { raw: { width: image.width, height: image.height, channels: 4 } })
+    .resize({ width: shownAt })
+    .extend({ top: 4, bottom: 4, left: 4, right: 4, background: '#ffffff' })
+  return read(await pixelsOf(shown))
 }
 
 const name = (s: QrStyle) => `${s.shape}/${s.eyes}/${s.color}${s.logo ? '/robot' : ''}${s.label ? '/caption' : ''}`
@@ -186,16 +197,40 @@ describe('as shown on screen', () => {
 
   it('the certificate code decodes at the sizes it is shown, for many certificate numbers', async () => {
     const failures: string[] = []
-    for (let i = 0; i < 34; i++) {
-      const value = `https://www.sabitek.app/verify/SABITEK-AI-${1760000000000 + i * 7919333}`
-      // 80 pixels on a desktop screen; 64 CSS pixels on a phone, which draws at least two device pixels for each.
-      for (const shownAt of [80, 128]) {
-        if ((await decode(value, CERTIFICATE_QR_STYLE, 480, { shownAt })) !== value) failures.push(`${value} at ${shownAt}`)
+    // A short abbreviation, the longest one, and an older number with a letter outside ASCII.
+    for (const letters of ['AI', 'ABCDE', '%E1%BB%8CA']) {
+      for (let i = 0; i < 34; i++) {
+        const value = `https://www.sabitek.app/verify/SABITEK-${letters}-${1760000000000 + i * 7919333}`
+        const art = buildQrArt(value, CERTIFICATE_QR_STYLE)
+        // The canvas is drawn 560 pixels wide. It is shown 112 pixels wide on a desktop screen, and
+        // 80 CSS pixels wide on a phone, which draws at least two device pixels for each (160).
+        for (const shownAt of [112, 160]) {
+          if ((await canvasShownAt(art, 560, shownAt)) !== value) failures.push(`${value} at ${shownAt}`)
+        }
       }
-      // And in the PDF, where it is drawn at 600 pixels.
-      if ((await decode(value, CERTIFICATE_QR_STYLE, 600)) !== value) failures.push(`${value} in the PDF`)
     }
     expect(failures).toEqual([])
+  }, 60_000)
+
+  it('the certificate PDF gets its own image, with the quiet zone, that decodes', async () => {
+    // The helper asks the page for a canvas; give it a real one.
+    vi.stubGlobal('document', { createElement: () => createCanvas(1, 1) })
+    for (const letters of ['AI', 'ABCDE', '%E1%BB%8CA']) {
+      const value = `https://www.sabitek.app/verify/SABITEK-${letters}-1760000000000`
+      const address = qrPngDataUrl(value, CERTIFICATE_QR_STYLE, 600, { margin: 4 })
+      expect(address?.startsWith('data:image/png;base64,')).toBe(true)
+      const image = await pixelsOf(sharp(Buffer.from(address!.split(',')[1], 'base64')))
+      expect([image.width, image.height]).toEqual([600, 600])
+      expect(read(image)).toBe(value)
+      // Four clear modules: the outer band of the image is white.
+      const band = Math.floor((4 * 600) / buildQrArt(value, CERTIFICATE_QR_STYLE).width) - 1
+      for (let i = 0; i < 600; i += 7) {
+        for (const [x, y] of [[i, band], [band, i], [i, 599 - band], [599 - band, i]]) expect(isWhite(image, x, y)).toBe(true)
+      }
+    }
+    // Outside a browser, and for an empty link, there is no image.
+    vi.stubGlobal('document', undefined)
+    expect(qrPngDataUrl(INVITE, CERTIFICATE_QR_STYLE, 600)).toBeNull()
   })
 })
 
@@ -210,12 +245,21 @@ describe('the canvas drawing the browser uses', () => {
         }
       }
     }
-  })
+  }, 60_000)
 
-  it('all 672 looks decode from the canvas', () => {
+  it('all 672 looks are drawn styled on the canvas and decode', () => {
     const failures: string[] = []
     for (const style of everyLook()) {
-      if (read(canvasPixels(artOf(INVITE, style), 480).image) !== INVITE) failures.push(name(style))
+      const { image, drew } = canvasPixels(artOf(INVITE, style), 480)
+      if (drew !== 'styled' || read(image) !== INVITE) failures.push(`${name(style)} (${drew})`)
+    }
+    expect(failures).toEqual([])
+  }, 240_000)
+
+  it('all 672 looks decode from the canvas at the size it is shown (720 drawn, 240 shown)', async () => {
+    const failures: string[] = []
+    for (const style of everyLook()) {
+      if ((await canvasShownAt(artOf(INVITE, style), 720, 240)) !== INVITE) failures.push(name(style))
     }
     expect(failures).toEqual([])
   }, 240_000)
@@ -242,6 +286,39 @@ describe('the canvas drawing the browser uses', () => {
     const { image, drew } = canvasPixels(artOf(INVITE, QR_PRESETS[6].style), 480)
     expect(drew).toBe('plain')
     expect(read(image)).toBe(INVITE)
+  })
+
+  it('falls back when the modules are left out, and leaves the canvas as it found it', () => {
+    for (const failAt of [1, 2, 3]) {
+      const art = artOf(INVITE, { ...QR_PRESETS[6].style, logo: true, label: true })
+      const canvas = createCanvas(480, qrArtHeight(art, 480))
+      const ctx = canvas.getContext('2d')
+      // The page's own drawing state, which the QR code must not disturb.
+      ctx.setTransform(2, 0, 0, 2, 5, 7)
+      ctx.globalAlpha = 0.5
+      const fill = ctx.fill.bind(ctx) as (...args: unknown[]) => void
+      let calls = 0
+      ;(ctx as unknown as { fill: (...args: unknown[]) => void }).fill = (...args) => {
+        calls++
+        // 1: the modules silently not drawn. 2 and 3: a later layer throwing.
+        if (calls === failAt) {
+          if (failAt === 1) return
+          throw new Error('this browser cannot fill that')
+        }
+        fill(...args)
+      }
+      const drew = drawQrArt(ctx as unknown as CanvasRenderingContext2D, art, 480)
+      expect(drew, `fill ${failAt}`).toBe('plain')
+      const matrix = ctx.getTransform()
+      expect([matrix.a, matrix.d, matrix.e, matrix.f]).toEqual([2, 2, 5, 7])
+      expect(ctx.globalAlpha).toBeCloseTo(0.5, 1)
+      // One restore too many, or too few, would show here: the state saved before is the one that comes back.
+      ctx.save()
+      ctx.restore()
+      expect(ctx.getTransform().a).toBe(2)
+      const { data } = ctx.getImageData(0, 0, 480, canvas.height)
+      expect(read({ data: new Uint8ClampedArray(data), width: 480, height: canvas.height })).toBe(INVITE)
+    }
   })
 })
 
@@ -296,18 +373,21 @@ describe('what a reader relies on', () => {
             }
           }
           if (ink) failures.push(`${name(style)}: ${ink} pixels in the quiet zone`)
-          // And the caption really is there, below.
-          let captionInk = 0
-          for (let y = art.width * k; y < image.height; y++)
-            for (let x = 0; x < image.width; x++) if (!isWhite(image, x, y)) captionInk++
-          expect(captionInk, name(style)).toBeGreaterThan(50)
+          // There is a band for the caption below the quiet zone.
+          expect(image.height, name(style)).toBeGreaterThan(art.width * k)
         }
+        // The caption's letters start below the quiet zone. Checked on the layout as well as on the
+        // pixels above, because a machine with no fonts installed (the CI runner) draws no letters.
+        // Text centred on a line rises less than 0.6 of its size above it.
+        expect(art.label).toBeDefined()
+        expect(art.label!.y - art.label!.size * 0.6, name(style)).toBeGreaterThanOrEqual(art.width)
+        expect(art.label!.y + art.label!.size * 0.6, name(style)).toBeLessThanOrEqual(art.height)
       }
     }
     expect(failures).toEqual([])
   }, 120_000)
 
-  it('knows where the alignment patterns are in every code size', () => {
+  it('knows where the alignment patterns are, checked against real codes of many sizes', () => {
     const sizes = new Set<number>()
     for (let length = 1; length <= 1200; length += 23) {
       for (const level of ['M', 'Q', 'H'] as const) {
@@ -330,8 +410,9 @@ describe('what a reader relies on', () => {
     expect(alignmentCentres(25)).toEqual([6, 18])
     expect(alignmentCentres(45)).toEqual([6, 22, 38])
     expect(alignmentCentres(49)).toEqual([6, 24, 42])
+    expect(alignmentCentres(109)).toEqual([6, 30, 54, 78, 102])
     expect(alignmentCentres(161)).toEqual([6, 24, 50, 76, 102, 128, 154])
-  })
+  }, 30_000)
 
   it('marks the fixed structure of a code: eyes, timing lines and the dark module', () => {
     for (const value of [...LINKS, 'a']) {
@@ -358,7 +439,7 @@ describe('what a reader relies on', () => {
 })
 
 describe('the robot in the middle', () => {
-  it('never touches the structure of the code, in any code size', () => {
+  it('touches none of the structure of the code in any size, except a whole alignment pattern near the middle of larger ones', () => {
     for (let n = 21; n <= 177; n += 4) {
       const zone = planLogo(n)
       if (!zone) {

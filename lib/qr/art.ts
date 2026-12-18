@@ -11,8 +11,9 @@
  * needs is kept exactly:
  *   - every module, data or structure, has its standard value at its centre;
  *   - the corner eyes and the alignment squares are drawn solid;
- *   - the centre mark never touches the code's structure, except an alignment
- *     square that sits dead centre, which it covers whole;
+ *   - the centre mark never touches the code's structure, with one stated
+ *     exception: in larger codes it may hide an alignment square near the
+ *     middle, always the whole square, never part of one (see planLogo);
  *   - four clear modules all round, with the caption outside them.
  * tests/qr.test.ts checks each of these on rendered pixels and decodes every
  * combination; a shape that breaks one fails CI.
@@ -659,11 +660,14 @@ function drawStyled(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): 
       const rule = layer.evenOdd ? 'evenodd' : 'nonzero'
       if (layer.clipped) {
         ctx.save()
-        ctx.beginPath()
-        ctx.rect(art.margin, art.margin, art.modules, art.modules)
-        ctx.clip()
-        ctx.fill(path, rule)
-        ctx.restore()
+        try {
+          const edge = new Path2D()
+          edge.rect(art.margin, art.margin, art.modules, art.modules)
+          ctx.clip(edge)
+          ctx.fill(path, rule)
+        } finally {
+          ctx.restore()
+        }
       } else {
         ctx.fill(path, rule)
       }
@@ -704,23 +708,46 @@ function drawPlain(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): v
   }
 }
 
-/** True when the middle of the top-left eye, dark in every look, came out dark. */
-function eyeWasDrawn(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): boolean {
-  const at = Math.floor(((art.margin + 3.5) * pixels) / art.width)
-  const [red, green, blue, alpha] = ctx.getImageData(at, at, 1, 1).data
-  return alpha > 200 && red + green + blue < 600
+/**
+ * True when the styled drawing really is on the canvas: the middle of the
+ * top-left eye and a handful of dark data modules came out dark. Each is dark
+ * at its centre in every look.
+ */
+function wasDrawn(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): boolean {
+  const darkAt = (row: number, column: number) => {
+    const x = Math.floor(((art.margin + column + 0.5) * pixels) / art.width)
+    const y = Math.floor(((art.margin + row + 0.5) * pixels) / art.width)
+    const [red, green, blue, alpha] = ctx.getImageData(x, y, 1, 1).data
+    return alpha > 200 && red + green + blue < 600
+  }
+  if (!darkAt(3, 3)) return false
+  const structure = functionModules(art.modules)
+  const zone = art.logo
+  let checked = 0
+  // Spread over the code: one dark data module from each of a few rows.
+  for (let r = 9; r < art.modules - 9 && checked < 5; r += Math.max(1, Math.floor(art.modules / 6))) {
+    for (let c = 9; c < art.modules; c++) {
+      const inZone = zone && r >= zone.start && r < zone.start + zone.size && c >= zone.start && c < zone.start + zone.size
+      if (!art.cells[r][c] || structure[r][c] || inZone) continue
+      if (!darkAt(r, c)) return false
+      checked++
+      break
+    }
+  }
+  return true
 }
 
 /**
  * Draws the art on a canvas context that is `pixels` wide. If the styled
- * drawing fails, or leaves the canvas empty (a browser without vector paths
- * on canvas), the code is drawn plain instead, so there is always a code that
- * scans. Returns which one was drawn.
+ * drawing fails, or leaves the eyes or the modules out (a browser without
+ * vector paths on canvas), the code is drawn plain instead, so there is always
+ * a code that scans. The context is left as it was found. Returns which one
+ * was drawn.
  */
 export function drawQrArt(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): 'styled' | 'plain' {
   try {
     drawStyled(ctx, art, pixels)
-    if (eyeWasDrawn(ctx, art, pixels)) return 'styled'
+    if (wasDrawn(ctx, art, pixels)) return 'styled'
   } catch {
     // Fall through to the plain code.
   }
