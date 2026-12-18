@@ -216,19 +216,18 @@ describe('as shown on screen', () => {
     //
     // The decoder used here has isolated blind spots: one clean image, eight pixels to a module,
     // read back in 81 of 90 framings and not in the other 9. A camera never sees one exact framing,
-    // so a code passes if it is read in any of three (the white around it varies), and first-framing
-    // misses are counted and kept under 2% so that a real problem, which fails nearly every code at
-    // a size, still fails here.
-    let shownCount = 0
-    let firstFramingMisses = 0
+    // so a code passes if it is read in any of three (the white around it varies). First-framing
+    // misses are counted for each size and screen density on its own and kept to 2 in 101, so that
+    // a real problem, which fails nearly every code at one size, still fails here.
+    const missesBySize: string[] = []
     for (const [moduleSize, margin] of [[2, 1], [3, 2]]) {
       for (const density of [1, 1.25, 1.5, 2, 2.625, 3]) {
+        let firstFramingMisses = 0
         for (const value of values) {
           const art = buildQrArt(value, CERTIFICATE_QR_STYLE, { margin })
           const { css, pixels } = crispQrSize(art, moduleSize, density)
           // The browser shows the canvas at this many device pixels, smoothing with a linear filter.
           const shown = Math.round(css * density)
-          shownCount++
           let seen = false
           for (const white of [4, 8, 12]) {
             if ((await canvasShownAt(art, pixels, shown, { white, kernel: 'linear' })) === value) {
@@ -239,10 +238,11 @@ describe('as shown on screen', () => {
           }
           if (!seen) failures.push(`${value}: ${moduleSize}px modules at density ${density}`)
         }
+        if (firstFramingMisses > 2) missesBySize.push(`${moduleSize}px modules at density ${density}: ${firstFramingMisses} of ${values.length}`)
       }
     }
     expect(failures).toEqual([])
-    expect(firstFramingMisses / shownCount).toBeLessThan(0.02)
+    expect(missesBySize).toEqual([])
   }, 180_000)
 
   it('sizes a small code in whole device pixels per module', () => {

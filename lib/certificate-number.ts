@@ -19,6 +19,39 @@ export function newCourseCertificateNumber(title: string, now: number = Date.now
   return `SABITEK-${courseAbbreviation(title)}-${now}`
 }
 
+interface InsertError {
+  code?: string
+  message?: string
+  details?: string | null
+}
+
+/** True for the one failure a fresh number cures: the number itself is already in use. */
+export function isCertificateNumberTaken(error: InsertError | null | undefined): boolean {
+  if (!error || error.code !== '23505') return false
+  const text = `${error.message ?? ''} ${error.details ?? ''}`
+  return text.includes('certificates_certificate_number_key') || text.includes('Key (certificate_number)')
+}
+
+/**
+ * Inserts a course certificate, giving it a number. The number ends in the
+ * millisecond, and titles that differ only by accents share a prefix, so two
+ * issued at the same instant can collide; the column is unique. When that
+ * happens the insert is tried again with the next millisecond, three times in
+ * all. Any other failure, such as a second certificate for the same learner
+ * and course, is returned as it is.
+ */
+export async function insertWithFreshNumber<R extends { error: InsertError | null }>(
+  title: string,
+  insert: (certificateNumber: string) => PromiseLike<R>,
+  now: () => number = Date.now
+): Promise<R> {
+  let result = await insert(newCourseCertificateNumber(title, now()))
+  for (let attempt = 1; attempt < 3 && isCertificateNumberTaken(result.error); attempt++) {
+    result = await insert(newCourseCertificateNumber(title, now() + attempt))
+  }
+  return result
+}
+
 /**
  * The certificate number from a page's address. Pages receive the address
  * segment still percent-encoded, so an older number with a letter outside

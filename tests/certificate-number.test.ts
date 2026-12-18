@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { certificateNumberFromParam, courseAbbreviation, newCourseCertificateNumber } from '@/lib/certificate-number'
+import {
+  certificateNumberFromParam,
+  courseAbbreviation,
+  insertWithFreshNumber,
+  isCertificateNumberTaken,
+  newCourseCertificateNumber,
+} from '@/lib/certificate-number'
 
 const source = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
 
@@ -36,7 +42,7 @@ describe('certificate numbers', () => {
   })
 
   it('is what the issuing route and the verify pages use', () => {
-    expect(source('app/api/certificates/issue/route.ts')).toContain('newCourseCertificateNumber(course.title,')
+    expect(source('app/api/certificates/issue/route.ts')).toContain('insertWithFreshNumber(course.title,')
     const page = source('app/verify/[certificateNumber]/page.tsx')
     expect(page).toContain('certificateNumberFromParam(resolvedParams.certificateNumber)')
     // The number is encoded for the API exactly once, from the decoded value.
@@ -51,18 +57,96 @@ describe('certificate numbers', () => {
     expect(certificateNumberFromParam('SABITEK-%2541I-1')).toBe('SABITEK-%41I-1')
   })
 
-  it('a number already taken is replaced by a fresh one instead of failing', () => {
-    const route = source('app/api/certificates/issue/route.ts')
-    expect(route).toMatch(/for \(let attempt = 0; attempt < 3; attempt\+\+\)/)
-    expect(route).toContain("certError?.code === '23505'")
-    expect(route).toContain('newCourseCertificateNumber(course.title, Date.now() + attempt)')
-    // Different instants give different numbers for the same title.
-    expect(newCourseCertificateNumber('École', 1)).toBe(newCourseCertificateNumber('Ecole', 1))
-    expect(newCourseCertificateNumber('École', 1)).not.toBe(newCourseCertificateNumber('Ecole', 2))
+  describe('issuing', () => {
+    const taken = {
+      code: '23505',
+      message: 'duplicate key value violates unique constraint "certificates_certificate_number_key"',
+      details: 'Key (certificate_number)=(SABITEK-AL-1) already exists.',
+    }
+    const alreadyHasOne = {
+      code: '23505',
+      message: 'duplicate key value violates unique constraint "certificates_user_id_course_id_key"',
+      details: 'Key (user_id, course_id)=(a, b) already exists.',
+    }
+    const other = { code: '23503', message: 'insert or update violates foreign key constraint' }
+
+    /** Runs the helper against a list of answers the database gives, in order. */
+    async function issue(answers: { data: unknown; error: typeof taken | typeof other | null }[]) {
+      const numbers: string[] = []
+      const result = await insertWithFreshNumber(
+        'AI Literacy',
+        async (number) => {
+          numbers.push(number)
+          return answers[numbers.length - 1]
+        },
+        () => 1000
+      )
+      return { numbers, result }
+    }
+
+    it('tells a taken number from every other failure', () => {
+      expect(isCertificateNumberTaken(taken)).toBe(true)
+      expect(isCertificateNumberTaken({ code: '23505', details: 'Key (certificate_number)=(X) already exists.' })).toBe(true)
+      expect(isCertificateNumberTaken(alreadyHasOne)).toBe(false)
+      expect(isCertificateNumberTaken(other)).toBe(false)
+      expect(isCertificateNumberTaken(null)).toBe(false)
+    })
+
+    it('inserts once when the number is free', async () => {
+      const { numbers, result } = await issue([{ data: { id: 1 }, error: null }])
+      expect(numbers).toEqual(['SABITEK-AL-1000'])
+      expect(result).toEqual({ data: { id: 1 }, error: null })
+    })
+
+    it('tries the next millisecond when the number is taken, and returns the insert that worked', async () => {
+      const { numbers, result } = await issue([
+        { data: null, error: taken },
+        { data: null, error: taken },
+        { data: { id: 3 }, error: null },
+      ])
+      expect(numbers).toEqual(['SABITEK-AL-1000', 'SABITEK-AL-1001', 'SABITEK-AL-1002'])
+      expect(result).toEqual({ data: { id: 3 }, error: null })
+    })
+
+    it('gives up after three tries and reports the failure', async () => {
+      const { numbers, result } = await issue([
+        { data: null, error: taken },
+        { data: null, error: taken },
+        { data: null, error: taken },
+        { data: { id: 4 }, error: null },
+      ])
+      expect(numbers).toHaveLength(3)
+      expect(result.error).toBe(taken)
+    })
+
+    it('does not retry a second certificate for the same learner and course, or any other failure', async () => {
+      for (const error of [alreadyHasOne, other]) {
+        const { numbers, result } = await issue([{ data: null, error }, { data: { id: 2 }, error: null }])
+        expect(numbers).toHaveLength(1)
+        expect(result.error).toBe(error)
+      }
+      // A taken number, then a different failure: the different failure is what comes back.
+      const { numbers, result } = await issue([{ data: null, error: taken }, { data: null, error: alreadyHasOne }])
+      expect(numbers).toHaveLength(2)
+      expect(result.error).toBe(alreadyHasOne)
+    })
+
+    it('is how the route issues', () => {
+      const route = source('app/api/certificates/issue/route.ts')
+      expect(route).toContain('await insertWithFreshNumber(course.title, (certificateNumber) =>')
+      expect(route).toContain('certificate_number: certificateNumber,')
+    })
+
+    it('titles that differ only by accents share a number in the same millisecond, not in the next', () => {
+      expect(newCourseCertificateNumber('École', 1)).toBe(newCourseCertificateNumber('Ecole', 1))
+      expect(newCourseCertificateNumber('École', 1)).not.toBe(newCourseCertificateNumber('Ecole', 2))
+    })
   })
 
   it('the certificate page builds its verify link in one place, encoded', () => {
     const page = source('app/certificates/[id]/page.tsx')
+    // On phones the code's column may grow to fit a wider code; the other two never push it out.
+    expect(page).toContain('grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1fr] sm:grid-cols-3')
     expect(page).toContain('/verify/${encodeURIComponent(certificate.certificate_number)}')
     expect(page).not.toMatch(/\/verify\/\$\{certificate\??\.certificate_number\}/)
   })

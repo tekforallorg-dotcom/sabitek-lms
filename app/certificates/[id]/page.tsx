@@ -601,8 +601,10 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
                 )}
                 <p className="mt-2 text-xs sm:text-xs text-gray-400">{formattedDate}</p>
 
-                {/* Bottom row */}
-                <div className="mt-7 sm:mt-9 grid grid-cols-3 items-end gap-2">
+                {/* Bottom row: three equal columns. On phones the third may grow to the width of its
+                    code (an older number with a letter outside ASCII makes a wider one), and the
+                    other two share what is left. */}
+                <div className="mt-7 sm:mt-9 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1fr] sm:grid-cols-3 items-end gap-2">
                   {/* Grade / Instructor */}
                   <div className="text-left">
                     {certificate.kind !== 'program' && certificate.grade_percentage != null ? (
