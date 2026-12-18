@@ -28,9 +28,25 @@ interface FunQrCanvasProps {
 }
 
 function watchDensity(onChange: () => void): () => void {
-  // Zooming the page, or moving the window to another screen, changes it.
+  // Zooming the page, or moving the window to another screen, changes it. The
+  // media query fires when the density stops being what it was; it is asked
+  // again each time, for the new value.
+  let query: MediaQueryList | null = null
+  const changed = () => {
+    listen()
+    onChange()
+  }
+  function listen() {
+    query?.removeEventListener('change', changed)
+    query = typeof window.matchMedia === 'function' ? window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`) : null
+    query?.addEventListener('change', changed)
+  }
+  listen()
   window.addEventListener('resize', onChange)
-  return () => window.removeEventListener('resize', onChange)
+  return () => {
+    query?.removeEventListener('change', changed)
+    window.removeEventListener('resize', onChange)
+  }
 }
 
 const readDensity = () => window.devicePixelRatio || 1
