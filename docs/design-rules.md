@@ -55,3 +55,8 @@ the lesson.
   game's content, not decoration.
 - **Certificate artwork and social preview images** are documents, not
   interface, and use their own inline styles.
+- **QR codes** are printed and photographed, so they are documents too. Their
+  shapes are free (dots, hearts, stars, a robot in the middle), but they keep
+  rule 1 and rule 3: flat colours from the five, dark on white. Every look is
+  decoded again in `tests/qr.test.ts`; add a shape or colour there before
+  offering it.
