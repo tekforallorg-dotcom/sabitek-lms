@@ -115,7 +115,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           .select('id, full_name, email, avatar_url')
           .in('id', userIds)
         
-        const usersMap = new Map((users || []).map(u => [u.id, u]))
+        // Email addresses are for the institution's staff. A learner who is
+        // only a member of the cohort sees names, not classmates' emails.
+        const usersMap = new Map(
+          (users || []).map(u => [u.id, membership ? u : { ...u, email: null }])
+        )
         const memberLinkMap = new Map((memberLinks || []).map(m => [m.id, m.user_id]))
         
         membersWithUsers = (members || []).map(m => ({

@@ -1,5 +1,6 @@
 -- Access fixes before the schools pilot (2026-12-18). Each gap below was
--- confirmed against the live database before this was written.
+-- confirmed against the live database before this was written, and the rules
+-- were run there as real roles in a rolled-back transaction.
 --
 -- 1. Lesson text and files could be read without enrolling, and locked
 --    lessons could be read early. "lessons_select_tenancy" let anyone who can
@@ -7,8 +8,9 @@
 --    API. For a public course that is every signed-in account. The lesson page
 --    checks enrolment and lesson order, but only in the server route and the
 --    browser. A lesson row is now readable by the course's instructor, a
---    platform super admin, or an enrolled learner for whom the lesson is open
---    (completed, or every lesson before it is done and its quiz passed).
+--    platform super admin, or an enrolled learner for whom the lesson is open:
+--    completed, or every lesson before it is done and its quiz passed, and the
+--    course is not locked behind an earlier course of the learner's program.
 --    Nothing in the app reads lessons for learners through this rule except
 --    the chat helper's lookup of the lesson being viewed; course and lesson
 --    pages are loaded by server routes.
@@ -24,11 +26,117 @@
 --    blanket read rule only added listing. Reading through the API is now
 --    limited to a person's own uploads. Uploading is limited to profile
 --    pictures (images only) for everyone and to course folders for people who
---    may author courses.
+--    may author courses. Renaming or moving a file is no longer allowed: the
+--    app never does it, and it was a way around the folder rule.
+--
+-- 4. Lesson material could be read around the lesson. Cached AI summaries
+--    ("lesson_ai_artifacts") were readable by every signed-in account, for
+--    every lesson. Nothing in the browser reads that table (the summary route
+--    does, with the service role), so the rule is removed. Answered lesson
+--    questions ("lesson_questions") were readable by every signed-in account
+--    across all courses; they are now for the people in the course: enrolled
+--    learners and the instructor. A person always sees their own questions.
+--
+-- 5. Any account could enrol itself in an institution's free course.
+--    can_self_enroll() let everyone into any free course, and the lesson page
+--    shows a course to whoever is enrolled. A free course that belongs to an
+--    institution is now open to that institution's people only: its active
+--    members, learners in a cohort whose program includes it, the course's
+--    instructor and platform super admins. Public free courses, purchases and
+--    cohort enrolment are unchanged.
+--
+-- 6. An institution that has not been approved could hand out standing.
+--    Anyone signed in can apply for an institution and is its admin while it
+--    waits for review. Until a platform admin approves it, an instructor
+--    membership of it no longer counts for authoring courses, and its invite
+--    links no longer open sign-up. (The server routes for team invites refuse
+--    an unapproved institution as well.)
 --
 -- Nothing here changes or removes data.
 
 -- 1. Lessons -------------------------------------------------------------------
+
+-- Program order, as the lesson loader decides it (lib/access/program-sequence.ts
+-- and lib/course-access.ts): only a course the learner reaches through cohort
+-- sponsorship (not free, not purchased) is sequenced; it is locked while it is
+-- unfinished and every program that covers it has an earlier required course
+-- the learner has not finished, unless the course opts out of sequencing.
+create or replace function public.is_course_program_locked(p_course uuid, p_user uuid)
+ returns boolean
+ language sql
+ stable
+ security definer
+ set search_path to ''
+as $function$
+  with covering as (
+    select pc.program_id, pc.position, pc.unlock_rules
+    from public.cohort_members cm
+    join public.cohorts co on co.id = cm.cohort_id
+    join public.program_courses pc on pc.program_id = co.program_id
+    where cm.user_id = p_user
+      and cm.status::text = 'active'
+      and pc.course_id = p_course
+  )
+  select
+    exists (
+      select 1 from public.courses c
+      where c.id = p_course
+        and not (coalesce(c.is_free, false) or coalesce(c.price, 0) = 0)
+    )
+    and not exists (
+      select 1 from public.course_purchases cp
+      where cp.course_id = p_course
+        and cp.user_id = p_user
+        and cp.status::text = 'successful'
+    )
+    and exists (
+      select 1
+      from public.cohort_members cm
+      join public.cohorts co on co.id = cm.cohort_id
+      join public.program_courses pc on pc.program_id = co.program_id
+      where cm.user_id = p_user
+        and cm.status::text in ('active', 'completed')
+        and co.status::text = 'active'
+        and pc.course_id = p_course
+    )
+    and exists (select 1 from covering)
+    -- The course itself is unfinished.
+    and exists (
+      select 1 from public.lessons l
+      where l.course_id = p_course
+        and not exists (
+          select 1 from public.user_progress up
+          where up.user_id = p_user
+            and up.lesson_id = l.id
+            and up.completed_at is not null
+        )
+    )
+    -- No covering program leaves it open.
+    and not exists (
+      select 1 from covering cv
+      where cv.unlock_rules -> 'sequential' = 'false'::jsonb
+         or not exists (
+           select 1
+           from public.program_courses earlier
+           where earlier.program_id = cv.program_id
+             and earlier.position < cv.position
+             and earlier.is_required is true
+             and exists (
+               select 1 from public.lessons l
+               where l.course_id = earlier.course_id
+                 and not exists (
+                   select 1 from public.user_progress up
+                   where up.user_id = p_user
+                     and up.lesson_id = l.id
+                     and up.completed_at is not null
+                 )
+             )
+         )
+    );
+$function$;
+
+revoke all on function public.is_course_program_locked(uuid, uuid) from public;
+grant execute on function public.is_course_program_locked(uuid, uuid) to authenticated, service_role;
 
 create or replace function public.can_open_lesson(p_lesson_id uuid, p_user uuid)
  returns boolean
@@ -64,6 +172,7 @@ as $function$
             )
             or public.is_lesson_unlocked(l.id, p_user)
           )
+          and not public.is_course_program_locked(c.id, p_user)
         )
       )
   );
@@ -116,3 +225,183 @@ create policy course_materials_insert_scoped on storage.objects
       )
     )
   );
+
+drop policy if exists "Instructors can update their materials" on storage.objects;
+
+-- 4. Lesson material around the lesson -----------------------------------------
+
+drop policy if exists lesson_artifacts_read on public.lesson_ai_artifacts;
+
+drop policy if exists lesson_questions_select on public.lesson_questions;
+
+create policy lesson_questions_select on public.lesson_questions
+  as permissive
+  for select
+  to authenticated
+  using (
+    user_id = (select auth.uid())
+    or (
+      answered_at is not null
+      and (
+        exists (
+          select 1 from public.course_enrollments ce
+          where ce.course_id = lesson_questions.course_id
+            and ce.user_id = (select auth.uid())
+        )
+        or exists (
+          select 1 from public.courses c
+          where c.id = lesson_questions.course_id
+            and c.instructor_id = (select auth.uid())
+        )
+      )
+    )
+  );
+
+-- 5. A free institution course is free for that institution's people ------------
+
+CREATE OR REPLACE FUNCTION public.can_self_enroll(p_course uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select
+    exists (
+      select 1 from courses c
+      where c.id = p_course
+        and (coalesce(c.is_free, false) or coalesce(c.price, 0) = 0)
+        and (
+          c.institution_id is null
+          or c.instructor_id = (select auth.uid())
+          or exists (
+            select 1 from users u
+            where u.id = (select auth.uid()) and u.is_super_admin = true
+          )
+          or exists (
+            select 1 from institution_members im
+            where im.institution_id = c.institution_id
+              and im.user_id = (select auth.uid())
+              and im.status = 'active'
+          )
+          or exists (
+            select 1
+            from cohort_members cm
+            join cohorts co on co.id = cm.cohort_id
+            join program_courses pc on pc.program_id = co.program_id
+            where cm.user_id = (select auth.uid())
+              and cm.status in ('active', 'completed')
+              and pc.course_id = c.id
+          )
+        )
+    )
+    or exists (
+      select 1 from course_purchases cp
+      where cp.course_id = p_course
+        and cp.user_id = (select auth.uid())
+        and cp.status = 'successful'
+    )
+    or exists (
+      select 1
+      from cohort_members cm
+      join cohorts co on co.id = cm.cohort_id
+      join program_courses pc on pc.program_id = co.program_id
+      where cm.user_id = (select auth.uid())
+        and cm.status in ('active', 'completed')
+        and co.status = 'active'
+        and pc.course_id = p_course
+    );
+$function$
+;
+
+-- 6. Only an approved institution hands out standing -----------------------------
+
+create or replace function public.can_author_courses(p_user_id uuid)
+ returns boolean
+ language sql
+ stable
+ security definer
+ set search_path to ''
+as $function$
+  select exists (
+           select 1 from public.users u
+           where u.id = p_user_id
+             and (u.role = 'instructor'::public.user_role or u.is_super_admin is true)
+         )
+      or exists (
+           select 1
+           from public.institution_members m
+           join public.institutions i on i.id = m.institution_id
+           where m.user_id = p_user_id
+             and m.status::text = 'active'
+             and m.role::text = 'instructor'
+             and i.status::text = 'approved'
+         );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.enforce_signup_gate()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_public_open boolean;
+  v_token text;
+begin
+  -- Created by the server with the service role.
+  if new.raw_app_meta_data->>'provisioned_by' = 'server' then
+    return new;
+  end if;
+
+  -- Public sign-up switched on by a platform admin.
+  select (ps.value = 'true'::jsonb)
+    into v_public_open
+    from platform_settings ps
+   where ps.key = 'public_signup_enabled';
+
+  if coalesce(v_public_open, false) then
+    return new;
+  end if;
+
+  -- A valid invite from an institution a platform admin has approved.
+  v_token := nullif(new.raw_user_meta_data->>'invite_token', '');
+
+  if v_token is not null and (
+       exists (
+         select 1
+         from cohort_invites ci
+         join cohorts co on co.id = ci.cohort_id
+         join programs p on p.id = co.program_id
+         join institutions i on i.id = p.institution_id
+         where ci.token = v_token
+           and ci.status::text = 'ACTIVE'
+           and (ci.expires_at is null or ci.expires_at > now())
+           and (ci.max_uses is null or ci.use_count < ci.max_uses)
+           and i.status::text = 'approved'
+       )
+       or exists (
+         select 1
+         from institution_invites ii
+         join institutions i on i.id = ii.institution_id
+         where ii.token = v_token
+           and ii.status::text = 'ACTIVE'
+           and (ii.expires_at is null or ii.expires_at > now())
+           and (ii.max_uses is null or ii.use_count < ii.max_uses)
+           and i.status::text = 'approved'
+       )
+     ) then
+    -- Checked; do not keep the token in the account's metadata.
+    new.raw_user_meta_data := new.raw_user_meta_data - 'invite_token';
+    -- An invite link makes a learner. Staff roles are given by the server
+    -- (team invites) or by a platform admin, never chosen by the person
+    -- signing up.
+    new.raw_user_meta_data := new.raw_user_meta_data || jsonb_build_object('role', 'learner');
+    return new;
+  end if;
+
+  raise exception 'Sign up is by invite only'
+    using errcode = 'P0001',
+          hint = 'Use a valid invite link, or ask a platform admin to enable public sign-up.';
+end;
+$function$
+;

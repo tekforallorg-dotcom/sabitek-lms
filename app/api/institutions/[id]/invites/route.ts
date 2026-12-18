@@ -90,11 +90,17 @@ export async function POST(
 
     const { data: institution } = await supabaseAdmin
       .from('institutions')
-      .select('name')
+      .select('name, status')
       .eq('id', institutionId)
       .single()
 
     if (!institution) return ApiErrors.notFound('Institution not found')
+    // Anyone signed in can apply for an institution and is its admin while it
+    // waits for review. A team invite creates accounts and can make someone
+    // an instructor, so it needs an institution a platform admin has approved.
+    if (institution.status !== 'approved') {
+      return ApiErrors.forbidden('This institution is still waiting for approval. Team invites open once it is approved.')
+    }
 
     const token = randomBytes(24).toString('base64url')
     const expiresAt = expires_in_days

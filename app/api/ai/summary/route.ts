@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
     if (!(await canDoCourseWork(auth.user.id, lesson.course_id))) {
       return NextResponse.json({ error: 'Enrol in this course to use this' }, { status: 403 })
     }
-    if (await isLessonLocked(auth.user.id, lessonId)) {
+    if (await isLessonLocked(auth.user.id, lessonId, lesson.course_id)) {
       return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
 

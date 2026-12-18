@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
 import { getSanitizedLessonQuiz } from '@/lib/quizzes/sanitize'
 import { isLessonLocked } from '@/lib/access/lesson-open'
+import { canDoCourseWork } from '@/lib/access/course-entitlement'
 
 /**
  * Sanitized quiz delivery: learners get questions WITHOUT correct answers
@@ -37,10 +38,15 @@ export async function GET(request: NextRequest) {
     const { quiz, quizLessonIds } = await getSanitizedLessonQuiz(courseId, lessonId)
 
     // Which lessons carry a quiz is part of the outline. The questions are
-    // not: they belong to a lesson the learner has reached.
-    const locked = quiz ? await isLessonLocked(userData.user.id, lessonId) : false
+    // not: they are for someone who is enrolled (or the instructor) and has
+    // reached the lesson. `quiz` is only set when the lesson belongs to this
+    // course, so the course checked here is the lesson's own.
+    const withheld =
+      !!quiz &&
+      (!(await canDoCourseWork(userData.user.id, courseId)) ||
+        (await isLessonLocked(userData.user.id, lessonId, courseId)))
 
-    return NextResponse.json({ quiz: locked ? null : quiz, quizLessonIds })
+    return NextResponse.json({ quiz: withheld ? null : quiz, quizLessonIds })
   } catch (error) {
     console.error('for-lesson quiz error:', error)
     return NextResponse.json({ error: 'Failed to load quiz' }, { status: 500 })

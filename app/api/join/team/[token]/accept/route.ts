@@ -25,12 +25,18 @@ export async function POST(
 
     const { data: invite } = await supabaseAdmin
       .from('institution_invites')
-      .select('*, institution:institutions(name)')
+      .select('*, institution:institutions(name, status)')
       .eq('token', inviteToken)
       .single()
 
     if (!invite) return ApiErrors.notFound('Invite not found')
     if (invite.status !== 'ACTIVE') return ApiErrors.conflict('This invite is no longer active')
+    // An invite only works for an institution a platform admin has approved:
+    // accepting it can create an account and make someone an instructor.
+    const invitingInstitution = Array.isArray(invite.institution) ? invite.institution[0] : invite.institution
+    if (invitingInstitution?.status !== 'approved') {
+      return ApiErrors.conflict('This institution is not approved yet, so its invites are not open')
+    }
     if (invite.expires_at && new Date(invite.expires_at) < new Date()) {
       return ApiErrors.conflict('This invite has expired')
     }

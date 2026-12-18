@@ -671,7 +671,7 @@ export async function POST(request: NextRequest) {
           lesson && lesson.course_id && userContext?.userId
             ? (await canAccessCourseContent(userContext.userId, lesson.course_id)) &&
               (await canDoCourseWork(userContext.userId, lesson.course_id)) &&
-              !(await isLessonLocked(userContext.userId, lesson.id))
+              !(await isLessonLocked(userContext.userId, lesson.id, lesson.course_id))
             : false
         if (lesson && allowed) {
           lessonRow = { id: lesson.id, title: lesson.title }

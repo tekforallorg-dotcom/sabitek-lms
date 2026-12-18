@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
     // Grading returns the correct answers and explanations, and a pass counts
     // towards unlocking and the certificate. A quiz is only graded for a
     // lesson the learner has reached.
-    if (await isLessonLocked(userId, lessonId)) {
+    if (await isLessonLocked(userId, lessonId, courseId)) {
       return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
 
