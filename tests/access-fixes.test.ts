@@ -486,9 +486,13 @@ describe('joining a cohort from its landing page', () => {
     expect(read('app/api/cohorts/[id]/join/route.ts')).toContain(
       ".in('status', ['active', 'invited', 'pending_approval'])"
     )
-    // Checked before the application is written.
-    expect(route.indexOf("needsApproval ? ['active', 'invited', 'pending_approval']")).toBeLessThan(
+    // Checked before a new application is written, and before someone who
+    // left or was removed applies again.
+    expect(route.indexOf('if (await cohortIsFull()) return full')).toBeLessThan(
       route.indexOf('const { error: applyError }')
+    )
+    expect(route).toMatch(
+      /if \(existing\.status !== 'invited' && \(await cohortIsFull\(\)\)\) return full\s+await supabaseAdmin\s+\.from\('cohort_members'\)\s+\.update\(\{ status: 'pending_approval'/
     )
   })
 

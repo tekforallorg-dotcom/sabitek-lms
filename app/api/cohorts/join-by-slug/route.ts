@@ -79,6 +79,20 @@ export async function POST(request: NextRequest) {
       message: 'Application sent. You will be notified once it is reviewed.',
     }
 
+    // Where applications are reviewed, people already invited or waiting hold
+    // a seat too (as in /api/cohorts/[id]/join), so the last seat is not
+    // promised to two applicants.
+    const cohortIsFull = async () => {
+      if (!cohort.seat_limit) return false
+      const { count } = await supabaseAdmin
+        .from('cohort_members')
+        .select('id', { count: 'exact', head: true })
+        .eq('cohort_id', cohort.id)
+        .in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])
+      return (count ?? 0) >= cohort.seat_limit
+    }
+    const full = NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
+
     if (existing) {
       // A finished member stays finished; rejoining must not reset them.
       if (existing.status === 'active' || existing.status === 'completed') {
@@ -90,6 +104,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(applied)
       }
       if (needsApproval) {
+        // Someone who left or was removed applies again for a new seat. An
+        // invited member already holds theirs.
+        if (existing.status !== 'invited' && (await cohortIsFull())) return full
         await supabaseAdmin
           .from('cohort_members')
           .update({ status: 'pending_approval', applied_at: new Date().toISOString() })
@@ -105,19 +122,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Seat limit
-    if (cohort.seat_limit) {
-      const { count } = await supabaseAdmin
-        .from('cohort_members')
-        .select('id', { count: 'exact', head: true })
-        .eq('cohort_id', cohort.id)
-        // Where applications are reviewed, people already waiting hold a seat
-        // too (as in /api/cohorts/[id]/join), so two applicants cannot both be
-        // approved into the last one.
-        .in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])
-      if ((count ?? 0) >= cohort.seat_limit) {
-        return NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
-      }
-    }
+    if (await cohortIsFull()) return full
 
     if (needsApproval) {
       const { error: applyError } = await supabaseAdmin.from('cohort_members').insert({
