@@ -1242,7 +1242,7 @@ function CohortDetailPageContent() {
                           return (
                             <QrStudio
                               value={selected.join_url}
-                              fileName={`cohort-invite-${selected.token.slice(0, 8)}`}
+                              fileName={`cohort-invite-${selected.id.slice(0, 8)}`}
                               labelText="Scan to join"
                               title={`QR code for the invite link to ${cohort?.name || 'this cohort'}`}
                             />

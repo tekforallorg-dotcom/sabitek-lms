@@ -7,11 +7,13 @@ interface FunQrCanvasProps {
   /** The link the code opens. */
   value: string
   look: QrStyle
-  /** Width on screen, in CSS pixels. */
+  /** Width on screen, in CSS pixels. With `fluid`, the code fills its parent instead and this only sets how finely it is drawn. */
   size: number
-  /** Width of the drawing itself. Defaults to three times the screen size so it stays sharp when saved or printed. */
+  /** Fill the parent's width (the parent decides the size, for example with responsive classes). */
+  fluid?: boolean
+  /** Width of the drawing itself. Defaults to three times the screen size so it stays sharp on dense screens. */
   pixels?: number
-  /** Quiet zone in modules (4 unless the code sits on its own white card). */
+  /** Quiet zone in modules (4 unless the code is only a thumbnail). */
   margin?: number
   /** Caption drawn under the code when the look asks for one. */
   labelText?: string
@@ -21,13 +23,16 @@ interface FunQrCanvasProps {
 }
 
 /**
- * A styled QR code drawn on a canvas. The canvas is what "Download PNG" and
- * the certificate PDF read, so it is drawn larger than it is shown.
+ * A styled QR code drawn on a canvas, larger than it is shown so it stays
+ * sharp. If the styled drawing is not possible in this browser the code is
+ * drawn plain (see drawQrArt), and if the link cannot be made into a code at
+ * all the reader is told so instead of being shown an empty box.
  */
 export default function FunQrCanvas({
   value,
   look,
   size,
+  fluid = false,
   pixels,
   margin,
   labelText,
@@ -56,7 +61,15 @@ export default function FunQrCanvas({
     drawQrArt(ctx, art, width)
   }, [art, width, height])
 
-  if (!art) return null
+  if (!value) return null
+
+  if (!art) {
+    return title ? (
+      <p role="alert" className="text-xs text-gray-600">
+        This link is too long for a QR code.
+      </p>
+    ) : null
+  }
 
   return (
     <canvas
@@ -67,7 +80,7 @@ export default function FunQrCanvas({
       aria-label={title || undefined}
       aria-hidden={title ? undefined : true}
       className={className}
-      style={{ width: size, maxWidth: '100%', height: 'auto' }}
+      style={{ width: fluid ? '100%' : size, maxWidth: '100%', height: 'auto', display: 'block' }}
     />
   )
 }

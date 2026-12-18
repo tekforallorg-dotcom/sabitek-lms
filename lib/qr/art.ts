@@ -7,16 +7,20 @@
  * tests, which rasterise every style and decode it again).
  *
  * A QR code is printed and photographed, so it is a document, not interface:
- * shapes are free, but every colour is flat and dark on white. The reader only
- * needs each module to be dark at its centre and the three corner "eyes" to
- * keep their 1:1:3:1:1 rings, which is what every shape here preserves.
- * tests/qr.test.ts decodes every combination; a shape that stops decoding
- * fails CI.
+ * shapes are free, but every colour is flat and dark on white. What a reader
+ * needs is kept exactly:
+ *   - every module, data or structure, has its standard value at its centre;
+ *   - the corner eyes and the alignment squares are drawn solid;
+ *   - the centre mark never touches the code's structure, except an alignment
+ *     square that sits dead centre, which it covers whole;
+ *   - four clear modules all round, with the caption outside them.
+ * tests/qr.test.ts checks each of these on rendered pixels and decodes every
+ * combination; a shape that breaks one fails CI.
  */
 import qrcode from 'qrcode-generator'
 
 export const QR_SHAPES = ['square', 'rounded', 'dots', 'bars', 'diamond', 'star', 'heart'] as const
-export const QR_EYES = ['square', 'rounded', 'circle', 'leaf'] as const
+export const QR_EYES = ['square', 'rounded', 'cut', 'leaf'] as const
 export const QR_COLORS = ['ink', 'brand', 'red', 'blue', 'green', 'amber'] as const
 
 export type QrShape = (typeof QR_SHAPES)[number]
@@ -59,7 +63,7 @@ export const QR_SHAPE_NAMES: Record<QrShape, string> = {
 export const QR_EYE_NAMES: Record<QrEyes, string> = {
   square: 'Square',
   rounded: 'Rounded',
-  circle: 'Round',
+  cut: 'Cut',
   leaf: 'Leaf',
 }
 
@@ -67,23 +71,17 @@ export const QR_PRESETS: { id: string; name: string; style: QrStyle }[] = [
   { id: 'classic', name: 'Classic', style: { shape: 'square', eyes: 'square', color: 'ink', logo: false, label: false } },
   { id: 'smooth', name: 'Smooth', style: { shape: 'rounded', eyes: 'rounded', color: 'brand', logo: false, label: false } },
   { id: 'sabi', name: 'Sabi', style: { shape: 'rounded', eyes: 'rounded', color: 'red', logo: true, label: false } },
-  { id: 'bubbles', name: 'Bubbles', style: { shape: 'dots', eyes: 'circle', color: 'blue', logo: false, label: false } },
-  { id: 'rain', name: 'Rain', style: { shape: 'bars', eyes: 'rounded', color: 'green', logo: false, label: false } },
-  { id: 'diamonds', name: 'Diamonds', style: { shape: 'diamond', eyes: 'leaf', color: 'amber', logo: false, label: false } },
-  { id: 'stars', name: 'Stars', style: { shape: 'star', eyes: 'circle', color: 'brand', logo: false, label: false } },
+  { id: 'bubbles', name: 'Bubbles', style: { shape: 'dots', eyes: 'rounded', color: 'blue', logo: false, label: false } },
+  { id: 'rain', name: 'Rain', style: { shape: 'bars', eyes: 'leaf', color: 'green', logo: false, label: false } },
+  { id: 'diamonds', name: 'Gems', style: { shape: 'diamond', eyes: 'cut', color: 'amber', logo: false, label: false } },
+  { id: 'stars', name: 'Stars', style: { shape: 'star', eyes: 'cut', color: 'brand', logo: false, label: false } },
   { id: 'hearts', name: 'Hearts', style: { shape: 'heart', eyes: 'leaf', color: 'red', logo: false, label: false } },
 ]
 
 export const DEFAULT_QR_STYLE: QrStyle = QR_PRESETS[1].style
 
-/** The certificate carries a credential, so its code stays sober. */
-export const CERTIFICATE_QR_STYLE: QrStyle = {
-  shape: 'rounded',
-  eyes: 'rounded',
-  color: 'ink',
-  logo: false,
-  label: false,
-}
+/** The certificate carries a credential and its code is small, so it stays the plain standard code. */
+export const CERTIFICATE_QR_STYLE: QrStyle = QR_PRESETS[0].style
 
 /** Reads a style saved in the browser (or anything else untrusted). */
 export function parseQrStyle(raw: unknown): QrStyle | null {
@@ -126,6 +124,8 @@ export interface QrLayer {
   d: string
   fill: string
   evenOdd?: boolean
+  /** Cut off at the edge of the code, so no shape reaches into the quiet zone. */
+  clipped?: boolean
 }
 
 export interface QrArt {
@@ -138,6 +138,10 @@ export interface QrArt {
   /** Modules per side, without the quiet zone. */
   modules: number
   margin: number
+  /** The code as plain dark and light modules, [row][column]: what is drawn if the styled drawing cannot be. */
+  cells: boolean[][]
+  /** The square cleared for the centre mark, in modules, when there is one. */
+  logo: LogoZone | null
 }
 
 export interface QrArtOptions {
@@ -148,18 +152,27 @@ export interface QrArtOptions {
 
 // ── The code itself ────────────────────────────────────────────────────────────
 
-const utf8 = qrcode.stringToBytesFuncs?.['UTF-8']
-
 const matrixCache = new Map<string, boolean[][]>()
 
-/** Dark and light modules, [row][column]. A centre mark needs the highest error correction. */
-export function qrMatrix(value: string, level: 'M' | 'H'): boolean[][] {
+/**
+ * The text as UTF-8, one character per byte. The library's own conversion
+ * keeps only the low byte of each character, which breaks any link with a
+ * letter outside ASCII (a certificate number built from "Ọrọ" for one).
+ */
+function utf8ByteString(value: string): string {
+  const bytes = new TextEncoder().encode(value)
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i])
+  return out
+}
+
+/** Dark and light modules, [row][column], at error correction level M (15%), Q (25%) or H (30%). */
+export function qrMatrix(value: string, level: 'M' | 'Q' | 'H'): boolean[][] {
   const key = level + value
   const hit = matrixCache.get(key)
   if (hit) return hit
-  if (utf8) qrcode.stringToBytes = utf8
   const qr = qrcode(0, level)
-  qr.addData(value, 'Byte')
+  qr.addData(utf8ByteString(value), 'Byte')
   qr.make()
   const n = qr.getModuleCount()
   const rows: boolean[][] = []
@@ -189,6 +202,119 @@ export function alignmentCentres(n: number): number[] {
   return result
 }
 
+/** Centres [row, column] of the alignment patterns a code really has (none under the corner eyes). */
+export function alignmentPatterns(n: number): [number, number][] {
+  const centres = alignmentCentres(n)
+  const out: [number, number][] = []
+  for (const r of centres) {
+    for (const c of centres) {
+      if ((r === 6 && c === 6) || (r === 6 && c === n - 7) || (r === n - 7 && c === 6)) continue
+      out.push([r, c])
+    }
+  }
+  return out
+}
+
+/**
+ * True where a module belongs to the code's fixed structure and not to its
+ * data: eyes and their separators, format and version information, the timing
+ * lines, the alignment patterns and the dark module.
+ */
+export function functionModules(n: number): boolean[][] {
+  const mask = Array.from({ length: n }, () => new Array<boolean>(n).fill(false))
+  const set = (r: number, c: number) => {
+    if (r >= 0 && c >= 0 && r < n && c < n) mask[r][c] = true
+  }
+  for (let i = 0; i < 8; i++) {
+    for (let j = 0; j < 8; j++) {
+      set(i, j)
+      set(i, n - 1 - j)
+      set(n - 1 - i, j)
+    }
+  }
+  for (let i = 0; i < 9; i++) {
+    set(8, i)
+    set(i, 8)
+  }
+  for (let i = 0; i < 8; i++) {
+    set(8, n - 1 - i)
+    set(n - 1 - i, 8)
+  }
+  for (let i = 0; i < n; i++) {
+    set(6, i)
+    set(i, 6)
+  }
+  for (const [r, c] of alignmentPatterns(n)) {
+    for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) set(r + dr, c + dc)
+  }
+  if (n >= 45) {
+    for (let i = 0; i < 6; i++) {
+      for (let j = 0; j < 3; j++) {
+        set(i, n - 11 + j)
+        set(n - 11 + j, i)
+      }
+    }
+  }
+  return mask
+}
+
+export interface LogoZone {
+  /** First row and column of the cleared square. */
+  start: number
+  /** Its side, in modules (odd, so it is centred exactly). */
+  size: number
+  /** Alignment patterns hidden under it, each of them whole. */
+  covered: number
+}
+
+/**
+ * Where the centre mark may go: a centred square, up to about a quarter of the
+ * code, that touches none of the code's structure. The one thing it may hide
+ * is an alignment pattern near the middle, and then all of it, never a part
+ * (readers take their bearings from the ones that remain, above all the one
+ * by the corner without an eye). Of the squares that fit, the one hiding the
+ * fewest patterns wins, then the largest. Returns null for a code too small
+ * to carry a mark.
+ */
+export function planLogo(n: number): LogoZone | null {
+  const mask = functionModules(n)
+  const patterns = alignmentPatterns(n)
+  let best: LogoZone | null = null
+  for (let size = 2 * Math.floor(n * 0.13) + 1; size >= 7; size -= 2) {
+    const start = (n - size) / 2
+    const end = start + size - 1
+    const within = (v: number) => v >= start && v <= end
+    // Patterns wholly inside the square; any other structure inside it rules the square out.
+    const whole = patterns.filter(([r, c]) => within(r - 2) && within(r + 2) && within(c - 2) && within(c + 2))
+    const inWhole = (r: number, c: number) => whole.some(([pr, pc]) => Math.abs(r - pr) <= 2 && Math.abs(c - pc) <= 2)
+    let clear = true
+    for (let r = start; r <= end && clear; r++) {
+      for (let c = start; c <= end; c++) {
+        if (mask[r][c] && !inWhole(r, c)) {
+          clear = false
+          break
+        }
+      }
+    }
+    if (clear && (!best || whole.length < best.covered)) best = { start, size, covered: whole.length }
+  }
+  return best
+}
+
+/**
+ * The code for a look with a centre mark. The mark hides data, so the code
+ * needs strong error correction: H, or Q when that gives a code where the mark
+ * hides no alignment pattern (and a smaller code too).
+ */
+function matrixForLogo(value: string): boolean[][] {
+  const high = qrMatrix(value, 'H')
+  const highPlan = planLogo(high.length)
+  if (highPlan && highPlan.covered === 0) return high
+  const quarter = qrMatrix(value, 'Q')
+  const quarterPlan = planLogo(quarter.length)
+  return quarterPlan && quarterPlan.covered === 0 ? quarter : high
+}
+
 // ── Path helpers (module units) ────────────────────────────────────────────────
 
 const f = (v: number) => String(Math.round(v * 1000) / 1000)
@@ -212,6 +338,20 @@ function roundRect(x: number, y: number, w: number, h: number, tl: number, tr: n
     arc(tl, x + tl, y) +
     'Z'
   )
+}
+
+/** Rectangle with its four corners cut off by `cut` along each side. */
+function cutRect(x: number, y: number, w: number, h: number, cut: number): string {
+  return polygon([
+    [x + cut, y],
+    [x + w - cut, y],
+    [x + w, y + cut],
+    [x + w, y + h - cut],
+    [x + w - cut, y + h],
+    [x + cut, y + h],
+    [x, y + h - cut],
+    [x, y + cut],
+  ])
 }
 
 function circle(cx: number, cy: number, r: number): string {
@@ -332,18 +472,24 @@ type Corner = 'tl' | 'tr' | 'bl'
 /**
  * One finder pattern: a 7x7 ring, a light 5x5 gap and a 3x3 centre, drawn as
  * three nested outlines filled with the even-odd rule.
+ *
+ * Corners are rounded or cut only as far as leaves every one of the 49
+ * modules with its standard value at its centre: a radius above about 1.7
+ * modules, or a cut above 1, would turn a corner module light. So there is no
+ * circular eye; a round centre in a rounded ring was tried and read back less
+ * reliably than these.
  */
 function eyePath(kind: QrEyes, x: number, y: number, corner: Corner): string {
   if (kind === 'square') {
     return rect(x, y, 7, 7) + rect(x + 1, y + 1, 5, 5) + rect(x + 2, y + 2, 3, 3)
   }
-  if (kind === 'circle') {
-    return circle(x + 3.5, y + 3.5, 3.5) + circle(x + 3.5, y + 3.5, 2.5) + circle(x + 3.5, y + 3.5, 1.5)
+  if (kind === 'cut') {
+    return cutRect(x, y, 7, 7, 0.9) + cutRect(x + 1, y + 1, 5, 5, 0.7) + cutRect(x + 2, y + 2, 3, 3, 0.7)
   }
   if (kind === 'rounded') {
     return (
-      roundRect(x, y, 7, 7, 2.2, 2.2, 2.2, 2.2) +
-      roundRect(x + 1, y + 1, 5, 5, 1.3, 1.3, 1.3, 1.3) +
+      roundRect(x, y, 7, 7, 1.5, 1.5, 1.5, 1.5) +
+      roundRect(x + 1, y + 1, 5, 5, 1.2, 1.2, 1.2, 1.2) +
       roundRect(x + 2, y + 2, 3, 3, 0.9, 0.9, 0.9, 0.9)
     )
   }
@@ -353,9 +499,9 @@ function eyePath(kind: QrEyes, x: number, y: number, corner: Corner): string {
     return tl as [number, number, number, number]
   }
   return (
-    roundRect(x, y, 7, 7, ...radii(3)) +
-    roundRect(x + 1, y + 1, 5, 5, ...radii(2)) +
-    roundRect(x + 2, y + 2, 3, 3, ...radii(1.2))
+    roundRect(x, y, 7, 7, ...radii(1.5)) +
+    roundRect(x + 1, y + 1, 5, 5, ...radii(1.2)) +
+    roundRect(x + 2, y + 2, 3, 3, ...radii(1))
   )
 }
 
@@ -364,11 +510,11 @@ function alignmentPath(kind: QrEyes, cx: number, cy: number): string {
   if (kind === 'square') {
     return rect(cx - 2.5, cy - 2.5, 5, 5) + rect(cx - 1.5, cy - 1.5, 3, 3) + rect(cx - 0.5, cy - 0.5, 1, 1)
   }
-  if (kind === 'circle') {
-    return circle(cx, cy, 2.5) + circle(cx, cy, 1.5) + circle(cx, cy, 0.55)
+  if (kind === 'cut') {
+    return cutRect(cx - 2.5, cy - 2.5, 5, 5, 0.8) + cutRect(cx - 1.5, cy - 1.5, 3, 3, 0.5) + rect(cx - 0.5, cy - 0.5, 1, 1)
   }
   return (
-    roundRect(cx - 2.5, cy - 2.5, 5, 5, 1.4, 1.4, 1.4, 1.4) +
+    roundRect(cx - 2.5, cy - 2.5, 5, 5, 1.2, 1.2, 1.2, 1.2) +
     roundRect(cx - 1.5, cy - 1.5, 3, 3, 0.7, 0.7, 0.7, 0.7) +
     roundRect(cx - 0.5, cy - 0.5, 1, 1, 0.3, 0.3, 0.3, 0.3)
   )
@@ -392,41 +538,31 @@ function robotHead(x: number, y: number, size: number): { dark: string; light: s
   return { dark, light }
 }
 
-/** Side of the square cleared for the centre mark: odd, about a quarter of the code. */
-export function logoZone(n: number): number {
-  return 2 * Math.floor(n * 0.13) + 1
-}
-
 // ── Putting it together ───────────────────────────────────────────────────────
 
 export function buildQrArt(value: string, style: QrStyle, options: QrArtOptions = {}): QrArt {
   const margin = options.margin ?? 4
-  const matrix = qrMatrix(value, style.logo ? 'H' : 'M')
-  const n = matrix.length
   const palette = QR_PALETTE[style.color]
+
+  let matrix = qrMatrix(value, 'M')
+  let logo: LogoZone | null = null
+  if (style.logo) {
+    const strong = matrixForLogo(value)
+    logo = planLogo(strong.length)
+    // A code too small for a mark is drawn without one.
+    if (logo) matrix = strong
+  }
+  const n = matrix.length
 
   const inEye = (r: number, c: number) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7)
 
-  const zone = style.logo ? logoZone(n) : 0
-  const zoneStart = (n - zone) / 2
+  const zone = logo ? logo.size : 0
+  const zoneStart = logo ? logo.start : 0
   const inLogo = (r: number, c: number) =>
     zone > 0 && r >= zoneStart && r < zoneStart + zone && c >= zoneStart && c < zoneStart + zone
 
-  // Alignment patterns that are whole: not under an eye, not under the mark.
-  const centres = alignmentCentres(n)
-  const alignments: [number, number][] = []
-  for (const r of centres) {
-    for (const c of centres) {
-      const corners: [number, number][] = [
-        [r - 2, c - 2],
-        [r - 2, c + 2],
-        [r + 2, c - 2],
-        [r + 2, c + 2],
-      ]
-      if (corners.some(([cr, cc]) => inEye(cr, cc) || inLogo(cr, cc))) continue
-      alignments.push([r, c])
-    }
-  }
+  // Every alignment pattern is drawn solid, except one hidden whole by the mark.
+  const alignments = alignmentPatterns(n).filter(([r, c]) => !inLogo(r, c))
   const inAlignment = (r: number, c: number) =>
     alignments.some(([ar, ac]) => Math.abs(r - ar) <= 2 && Math.abs(c - ac) <= 2)
 
@@ -440,7 +576,9 @@ export function buildQrArt(value: string, style: QrStyle, options: QrArtOptions 
     !inLogo(r, c) &&
     !inAlignment(r, c)
 
-  const layers: QrLayer[] = [{ d: modulePath(style.shape, dark, n, margin, margin), fill: palette.modules }]
+  const layers: QrLayer[] = [
+    { d: modulePath(style.shape, dark, n, margin, margin), fill: palette.modules, clipped: true },
+  ]
 
   layers.push({
     d:
@@ -459,22 +597,17 @@ export function buildQrArt(value: string, style: QrStyle, options: QrArtOptions 
   }
 
   const width = n + margin * 2
+  const base = { width, background: '#ffffff', layers, modules: n, margin, cells: matrix, logo }
   const labelText = style.label ? options.labelText?.trim() : ''
-  if (!labelText) {
-    return { width, height: width, background: '#ffffff', layers, modules: n, margin }
-  }
+  if (!labelText) return { ...base, height: width }
 
-  // The caption sits in a band under the code, inside the same white card.
+  // The caption sits in a band under the code and its whole quiet zone.
   const size = width * 0.075
-  const band = width * 0.13
+  const band = width * 0.12
   return {
-    width,
-    height: width - margin * 0.5 + band,
-    background: '#ffffff',
-    layers,
-    label: { text: labelText, x: width / 2, y: width - margin * 0.5 + band * 0.42, size, fill: palette.eyes },
-    modules: n,
-    margin,
+    ...base,
+    height: width + band,
+    label: { text: labelText, x: width / 2, y: width + band * 0.42, size, fill: palette.eyes },
   }
 }
 
@@ -485,15 +618,20 @@ const escapeXml = (s: string) =>
 
 /** The art as a standalone SVG file, `pixels` wide. */
 export function qrArtToSvg(art: QrArt, pixels: number): string {
-  const height = Math.round((pixels * art.height) / art.width)
+  // Not rounded: a rounded height would stretch the drawing a hair and smear its edges.
+  const height = f((pixels * art.height) / art.width)
   const paths = art.layers
-    .map((layer) => `<path d="${layer.d}" fill="${layer.fill}"${layer.evenOdd ? ' fill-rule="evenodd"' : ''}/>`)
+    .map(
+      (layer) =>
+        `<path d="${layer.d}" fill="${layer.fill}"${layer.evenOdd ? ' fill-rule="evenodd"' : ''}${layer.clipped ? ' clip-path="url(#qr-symbol)"' : ''}/>`
+    )
     .join('')
   const label = art.label
     ? `<text x="${f(art.label.x)}" y="${f(art.label.y)}" font-family='${QR_FONT}' font-size="${f(art.label.size)}" font-weight="500" text-anchor="middle" dominant-baseline="middle" fill="${art.label.fill}">${escapeXml(art.label.text)}</text>`
     : ''
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(art.width)} ${f(art.height)}" width="${pixels}" height="${height}">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(art.width)} ${f(art.height)}" preserveAspectRatio="xMinYMin meet" width="${pixels}" height="${height}">` +
+    `<defs><clipPath id="qr-symbol"><rect x="${f(art.margin)}" y="${f(art.margin)}" width="${art.modules}" height="${art.modules}"/></clipPath></defs>` +
     `<rect width="${f(art.width)}" height="${f(art.height)}" fill="${art.background}"/>` +
     paths +
     label +
@@ -506,25 +644,107 @@ export function qrArtHeight(art: QrArt, pixels: number): number {
   return Math.round((pixels * art.height) / art.width)
 }
 
-/** Draws the art on a canvas context that is `pixels` wide. */
-export function drawQrArt(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): void {
+function drawStyled(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): void {
   const scale = pixels / art.width
   ctx.save()
-  ctx.setTransform(1, 0, 0, 1, 0, 0)
-  ctx.clearRect(0, 0, pixels, qrArtHeight(art, pixels))
-  ctx.scale(scale, scale)
-  ctx.fillStyle = art.background
-  ctx.fillRect(0, 0, art.width, art.height)
-  for (const layer of art.layers) {
-    ctx.fillStyle = layer.fill
-    ctx.fill(new Path2D(layer.d), layer.evenOdd ? 'evenodd' : 'nonzero')
+  try {
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, pixels, qrArtHeight(art, pixels))
+    ctx.scale(scale, scale)
+    ctx.fillStyle = art.background
+    ctx.fillRect(0, 0, art.width, art.height)
+    for (const layer of art.layers) {
+      ctx.fillStyle = layer.fill
+      const path = new Path2D(layer.d)
+      const rule = layer.evenOdd ? 'evenodd' : 'nonzero'
+      if (layer.clipped) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(art.margin, art.margin, art.modules, art.modules)
+        ctx.clip()
+        ctx.fill(path, rule)
+        ctx.restore()
+      } else {
+        ctx.fill(path, rule)
+      }
+    }
+    if (art.label) {
+      ctx.fillStyle = art.label.fill
+      ctx.font = `500 ${art.label.size}px ${QR_FONT}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(art.label.text, art.label.x, art.label.y, art.width - art.margin)
+    }
+  } finally {
+    ctx.restore()
   }
-  if (art.label) {
-    ctx.fillStyle = art.label.fill
-    ctx.font = `500 ${art.label.size}px ${QR_FONT}`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(art.label.text, art.label.x, art.label.y, art.width - art.margin)
+}
+
+/** The same code as plain dark squares on whole pixels, with nothing a browser could fail to draw. */
+function drawPlain(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): void {
+  const cell = pixels / art.width
+  ctx.save()
+  try {
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, pixels, qrArtHeight(art, pixels))
+    ctx.fillStyle = INK
+    for (let r = 0; r < art.modules; r++) {
+      for (let c = 0; c < art.modules; c++) {
+        if (!art.cells[r][c]) continue
+        const x0 = Math.round((art.margin + c) * cell)
+        const y0 = Math.round((art.margin + r) * cell)
+        const x1 = Math.round((art.margin + c + 1) * cell)
+        const y1 = Math.round((art.margin + r + 1) * cell)
+        ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+      }
+    }
+  } finally {
+    ctx.restore()
   }
-  ctx.restore()
+}
+
+/** True when the middle of the top-left eye, dark in every look, came out dark. */
+function eyeWasDrawn(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): boolean {
+  const at = Math.floor(((art.margin + 3.5) * pixels) / art.width)
+  const [red, green, blue, alpha] = ctx.getImageData(at, at, 1, 1).data
+  return alpha > 200 && red + green + blue < 600
+}
+
+/**
+ * Draws the art on a canvas context that is `pixels` wide. If the styled
+ * drawing fails, or leaves the canvas empty (a browser without vector paths
+ * on canvas), the code is drawn plain instead, so there is always a code that
+ * scans. Returns which one was drawn.
+ */
+export function drawQrArt(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): 'styled' | 'plain' {
+  try {
+    drawStyled(ctx, art, pixels)
+    if (eyeWasDrawn(ctx, art, pixels)) return 'styled'
+  } catch {
+    // Fall through to the plain code.
+  }
+  drawPlain(ctx, art, pixels)
+  return 'plain'
+}
+
+/**
+ * The code as a PNG data address, drawn off screen (browser only). Used where
+ * a file is being made, such as the certificate PDF, so the result does not
+ * depend on how large the code happens to be shown on the page.
+ */
+export function qrPngDataUrl(value: string, style: QrStyle, pixels: number, options: QrArtOptions = {}): string | null {
+  if (typeof document === 'undefined' || !value) return null
+  try {
+    const art = buildQrArt(value, style, options)
+    const canvas = document.createElement('canvas')
+    canvas.width = pixels
+    canvas.height = qrArtHeight(art, pixels)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    drawQrArt(ctx, art, pixels)
+    return canvas.toDataURL('image/png')
+  } catch {
+    return null
+  }
 }

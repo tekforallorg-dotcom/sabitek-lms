@@ -7,7 +7,7 @@ import { supabase } from '@/lib/supabase'
 import { fetchPublicProfiles } from '@/lib/public-profiles'
 import { authFetch } from '@/lib/auth-fetch'
 import FunQrCanvas from '@/components/qr/FunQrCanvas'
-import { CERTIFICATE_QR_STYLE } from '@/lib/qr/art'
+import { CERTIFICATE_QR_STYLE, qrPngDataUrl } from '@/lib/qr/art'
 import type { jsPDF } from 'jspdf'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
@@ -173,7 +173,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     year: 'numeric'
   }).toUpperCase()
   const verifyUrl = certificate
-    ? `${typeof window !== 'undefined' ? window.location.origin : 'https://sabitek.app'}/verify/${certificate.certificate_number}`
+    ? `${typeof window !== 'undefined' ? window.location.origin : 'https://sabitek.app'}/verify/${encodeURIComponent(certificate.certificate_number)}`
     : ''
 
   // ============================================================
@@ -348,13 +348,13 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     pdf.setFont('courier', 'normal')
     pdf.text(certificate!.certificate_number, certNumX, footerY + 15, { align: 'center' })
 
-    // QR Code
-    const qrCanvas = document.querySelector('#qr-code-canvas canvas') as HTMLCanvasElement
-    if (qrCanvas) {
+    // QR code: drawn for the file itself, with its four clear modules, just
+    // under the footer line (it used to touch the line with no clear space).
+    const qrData = qrPngDataUrl(verifyUrl, CERTIFICATE_QR_STYLE, 600, { margin: 4 })
+    if (qrData) {
       const qrX = centerX + 30
       const qrSize = 20
-      const qrData = qrCanvas.toDataURL('image/png')
-      pdf.addImage(qrData, 'PNG', qrX - qrSize/2, footerY - 8, qrSize, qrSize)
+      pdf.addImage(qrData, 'PNG', qrX - qrSize/2, footerY - 7, qrSize, qrSize)
 
       // "Scan to verify" label
       pdf.setFont('helvetica', 'normal')
@@ -639,13 +639,13 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 
                   {/* QR */}
                   <div className="flex flex-col items-end" id="qr-code-canvas">
-                    <div className="p-1 bg-white border border-gray-200 rounded-lg">
+                    <div className="bg-white border border-gray-200 rounded-lg overflow-hidden w-16 sm:w-20">
                       <FunQrCanvas
                         value={verifyUrl}
                         look={CERTIFICATE_QR_STYLE}
-                        size={52}
-                        pixels={416}
-                        margin={1}
+                        size={80}
+                        fluid
+                        pixels={480}
                         title="QR code that opens this certificate's verification page"
                       />
                     </div>

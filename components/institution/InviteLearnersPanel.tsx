@@ -443,7 +443,7 @@ export default function InviteLearnersPanel({
               <div className="w-full md:w-80 flex-shrink-0">
                 <QrStudio
                   value={selectedInvite.join_url}
-                  fileName={`cohort-invite-${selectedInvite.token.slice(0, 8)}`}
+                  fileName={`cohort-invite-${selectedInvite.id.slice(0, 8)}`}
                   labelText="Scan to join"
                   title="QR code for this invite link"
                 />

@@ -112,7 +112,7 @@ export default function QrStudio({ value, fileName, labelText = 'Scan to join', 
 
       <div>
         <p className="text-sm font-medium text-gray-700 mb-2">Pick a look</p>
-        <div className="grid grid-cols-4 gap-2">
+        <div role="group" aria-label="Pick a look" className="grid grid-cols-4 gap-2">
           {QR_PRESETS.map((preset) => {
             // A preset sets the shapes and colour; the caption stays as chosen.
             const target = { ...preset.style, label: look.label }
@@ -123,12 +123,12 @@ export default function QrStudio({ value, fileName, labelText = 'Scan to join', 
                 type="button"
                 aria-pressed={on}
                 onClick={() => choose(target)}
-                className={`flex flex-col items-center gap-1 p-2 rounded-xl border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 ${
+                className={`flex flex-col items-center gap-1 min-w-0 p-1 sm:p-2 rounded-xl border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 ${
                   on ? 'border-red-600 bg-red-50' : 'border-gray-200 bg-white hover:bg-gray-50'
                 }`}
               >
                 <FunQrCanvas value={value} look={preset.style} size={52} pixels={208} margin={1} title="" />
-                <span className={`text-xs ${on ? 'text-red-700' : 'text-gray-600'}`}>{preset.name}</span>
+                <span className={`max-w-full truncate text-xs ${on ? 'text-red-700' : 'text-gray-600'}`}>{preset.name}</span>
               </button>
             )
           })}
@@ -166,8 +166,8 @@ export default function QrStudio({ value, fileName, labelText = 'Scan to join', 
         </summary>
         <div className="px-4 pb-4 space-y-4">
           <div>
-            <p className="text-xs text-gray-500 mb-2">Shape</p>
-            <div className="flex flex-wrap gap-2">
+            <p className="text-xs text-gray-600 mb-2">Shape</p>
+            <div role="group" aria-label="Shape" className="flex flex-wrap gap-2">
               {QR_SHAPES.map((shape) => (
                 <button
                   key={shape}
@@ -182,8 +182,8 @@ export default function QrStudio({ value, fileName, labelText = 'Scan to join', 
             </div>
           </div>
           <div>
-            <p className="text-xs text-gray-500 mb-2">Corners</p>
-            <div className="flex flex-wrap gap-2">
+            <p className="text-xs text-gray-600 mb-2">Corners</p>
+            <div role="group" aria-label="Corners" className="flex flex-wrap gap-2">
               {QR_EYES.map((eyes) => (
                 <button
                   key={eyes}
@@ -198,8 +198,8 @@ export default function QrStudio({ value, fileName, labelText = 'Scan to join', 
             </div>
           </div>
           <div>
-            <p className="text-xs text-gray-500 mb-2">Colour</p>
-            <div className="flex flex-wrap gap-2">
+            <p className="text-xs text-gray-600 mb-2">Colour</p>
+            <div role="group" aria-label="Colour" className="flex flex-wrap gap-2">
               {QR_COLORS.map((color) => (
                 <button
                   key={color}
@@ -220,7 +220,7 @@ export default function QrStudio({ value, fileName, labelText = 'Scan to join', 
         </div>
       </details>
 
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button type="button" onClick={downloadPng} className="flex-1 h-11 bg-red-600 hover:bg-red-700 text-white">
           <Download className="w-4 h-4 mr-2" aria-hidden="true" />
           Download PNG
