@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Sabitek database schema snapshot (public schema + storage.objects policies)
 -- =============================================================================
--- GENERATED on 2026-12-17 (after the pilot role lockdown migration) from the live project by generate_snapshot.sql.
+-- GENERATED on 2026-12-18 (after the pilot access fixes) from the live project by generate_snapshot.sql.
 -- Do not edit by hand; re-run the generator after schema changes.
 --
 -- Why this exists: most of this schema was created by hand in the SQL editor
@@ -2785,10 +2785,13 @@ AS $function$
              and (u.role = 'instructor'::public.user_role or u.is_super_admin is true)
          )
       or exists (
-           select 1 from public.institution_members m
+           select 1
+           from public.institution_members m
+           join public.institutions i on i.id = m.institution_id
            where m.user_id = p_user_id
              and m.status::text = 'active'
              and m.role::text = 'instructor'
+             and i.status::text = 'approved'
          );
 $function$
 ;
@@ -2880,6 +2883,46 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.can_open_lesson(p_lesson_id uuid, p_user uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+  select exists (
+    select 1
+    from public.lessons l
+    join public.courses c on c.id = l.course_id
+    where l.id = p_lesson_id
+      and (
+        c.instructor_id = p_user
+        or exists (
+          select 1 from public.users u
+          where u.id = p_user and u.is_super_admin is true
+        )
+        or (
+          public.can_read_course(c.id, p_user)
+          and exists (
+            select 1 from public.course_enrollments ce
+            where ce.course_id = c.id and ce.user_id = p_user
+          )
+          and (
+            -- A finished lesson stays open for review, as on the lesson page.
+            exists (
+              select 1 from public.user_progress up
+              where up.user_id = p_user
+                and up.lesson_id = l.id
+                and up.completed_at is not null
+            )
+            or public.is_lesson_unlocked(l.id, p_user)
+          )
+          and not public.is_course_program_locked(c.id, p_user)
+        )
+      )
+  );
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.can_read_course(p_course uuid, p_user uuid)
  RETURNS boolean
  LANGUAGE sql
@@ -2930,6 +2973,29 @@ AS $function$
       select 1 from courses c
       where c.id = p_course
         and (coalesce(c.is_free, false) or coalesce(c.price, 0) = 0)
+        and (
+          c.institution_id is null
+          or c.instructor_id = (select auth.uid())
+          or exists (
+            select 1 from users u
+            where u.id = (select auth.uid()) and u.is_super_admin = true
+          )
+          or exists (
+            select 1 from institution_members im
+            where im.institution_id = c.institution_id
+              and im.user_id = (select auth.uid())
+              and im.status = 'active'
+          )
+          or exists (
+            select 1
+            from cohort_members cm
+            join cohorts co on co.id = cm.cohort_id
+            join program_courses pc on pc.program_id = co.program_id
+            where cm.user_id = (select auth.uid())
+              and cm.status in ('active', 'completed')
+              and pc.course_id = c.id
+          )
+        )
     )
     or exists (
       select 1 from course_purchases cp
@@ -2947,6 +3013,41 @@ AS $function$
         and co.status = 'active'
         and pc.course_id = p_course
     );
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.can_sponsor_course(p_program uuid, p_course uuid, p_user uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+  select exists (
+    select 1
+    from public.programs p
+    join public.institutions i on i.id = p.institution_id
+    join public.courses c on c.id = p_course
+    where p.id = p_program
+      and (
+        c.institution_id = p.institution_id
+        or (
+          c.institution_id is null
+          and c.status::text = 'published'
+          -- A paid course is sponsored by an institution a platform admin has
+          -- approved, never by one that is still waiting for review.
+          and (
+            coalesce(c.is_free, false)
+            or coalesce(c.price, 0) = 0
+            or i.status::text = 'approved'
+          )
+        )
+        or c.instructor_id = p_user
+        or exists (
+          select 1 from public.users u
+          where u.id = p_user and u.is_super_admin is true
+        )
+      )
+  );
 $function$
 ;
 
@@ -3028,6 +3129,22 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.cohorts_keep_program()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if current_user in ('authenticated', 'anon')
+     and new.program_id is distinct from old.program_id then
+    raise exception 'A cohort cannot be moved to another program'
+      using errcode = '42501';
+  end if;
+  return new;
+end
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.course_enrollments_keep_identity()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -3069,25 +3186,31 @@ begin
     return new;
   end if;
 
-  -- A valid invite.
+  -- A valid invite from an institution a platform admin has approved.
   v_token := nullif(new.raw_user_meta_data->>'invite_token', '');
 
   if v_token is not null and (
        exists (
          select 1
          from cohort_invites ci
+         join cohorts co on co.id = ci.cohort_id
+         join programs p on p.id = co.program_id
+         join institutions i on i.id = p.institution_id
          where ci.token = v_token
            and ci.status::text = 'ACTIVE'
            and (ci.expires_at is null or ci.expires_at > now())
            and (ci.max_uses is null or ci.use_count < ci.max_uses)
+           and i.status::text = 'approved'
        )
        or exists (
          select 1
          from institution_invites ii
+         join institutions i on i.id = ii.institution_id
          where ii.token = v_token
            and ii.status::text = 'ACTIVE'
            and (ii.expires_at is null or ii.expires_at > now())
            and (ii.max_uses is null or ii.use_count < ii.max_uses)
+           and i.status::text = 'approved'
        )
      ) then
     -- Checked; do not keep the token in the account's metadata.
@@ -3399,6 +3522,44 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.institutions_keep_review_fields()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  -- Server routes (service role) and database owners are trusted. Requests
+  -- made with a person's own token, or with no token, are not.
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    if new.status::text <> 'pending'
+       or new.verified_at is not null
+       or new.reviewed_by is not null
+       or new.review_notes is not null
+       or new.rejection_reason is not null then
+      raise exception 'An institution is approved by a platform admin'
+        using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if new.status is distinct from old.status
+     or new.verified_at is distinct from old.verified_at
+     or new.reviewed_by is distinct from old.reviewed_by
+     or new.review_notes is distinct from old.review_notes
+     or new.rejection_reason is distinct from old.rejection_reason
+     or new.created_by is distinct from old.created_by then
+    raise exception 'An institution is approved by a platform admin'
+      using errcode = '42501';
+  end if;
+  return new;
+end
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.instructor_can_view_user(p_user uuid)
  RETURNS boolean
  LANGUAGE sql
@@ -3451,6 +3612,80 @@ BEGIN
     AND status IN ('active', 'completed')
   );
 END;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.is_course_program_locked(p_course uuid, p_user uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+  with covering as (
+    select pc.program_id, pc.position, pc.unlock_rules
+    from public.cohort_members cm
+    join public.cohorts co on co.id = cm.cohort_id
+    join public.program_courses pc on pc.program_id = co.program_id
+    where cm.user_id = p_user
+      and cm.status::text = 'active'
+      and pc.course_id = p_course
+  )
+  select
+    exists (
+      select 1 from public.courses c
+      where c.id = p_course
+        and not (coalesce(c.is_free, false) or coalesce(c.price, 0) = 0)
+    )
+    and not exists (
+      select 1 from public.course_purchases cp
+      where cp.course_id = p_course
+        and cp.user_id = p_user
+        and cp.status::text = 'successful'
+    )
+    and exists (
+      select 1
+      from public.cohort_members cm
+      join public.cohorts co on co.id = cm.cohort_id
+      join public.program_courses pc on pc.program_id = co.program_id
+      where cm.user_id = p_user
+        and cm.status::text in ('active', 'completed')
+        and co.status::text = 'active'
+        and pc.course_id = p_course
+    )
+    and exists (select 1 from covering)
+    -- The course itself is unfinished.
+    and exists (
+      select 1 from public.lessons l
+      where l.course_id = p_course
+        and not exists (
+          select 1 from public.user_progress up
+          where up.user_id = p_user
+            and up.lesson_id = l.id
+            and up.completed_at is not null
+        )
+    )
+    -- No covering program leaves it open.
+    and not exists (
+      select 1 from covering cv
+      where cv.unlock_rules -> 'sequential' = 'false'::jsonb
+         or not exists (
+           select 1
+           from public.program_courses earlier
+           where earlier.program_id = cv.program_id
+             and earlier.position < cv.position
+             and earlier.is_required is true
+             and exists (
+               select 1 from public.lessons l
+               where l.course_id = earlier.course_id
+                 and not exists (
+                   select 1 from public.user_progress up
+                   where up.user_id = p_user
+                     and up.lesson_id = l.id
+                     and up.completed_at is not null
+                 )
+             )
+         )
+    );
 $function$
 ;
 
@@ -3567,6 +3802,33 @@ BEGIN
   NEW.updated_at := NOW();
   RETURN NEW;
 END;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.program_courses_check_sponsorship()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+
+  -- Reordering or changing "required" on a row that is already there is fine.
+  if tg_op = 'UPDATE'
+     and new.course_id is not distinct from old.course_id
+     and new.program_id is not distinct from old.program_id then
+    return new;
+  end if;
+
+  if not public.can_sponsor_course(new.program_id, new.course_id, (select auth.uid())) then
+    raise exception 'This course cannot be added to this program'
+      using errcode = '42501',
+            hint = 'Add your institution''s own courses or published public courses.';
+  end if;
+  return new;
+end
 $function$
 ;
 
@@ -3987,6 +4249,8 @@ CREATE TRIGGER cohort_invites_exhaust_check BEFORE UPDATE OF use_count ON public
 
 CREATE TRIGGER update_cohort_members_updated_at BEFORE UPDATE ON public.cohort_members FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
+CREATE TRIGGER cohorts_keep_program BEFORE UPDATE ON public.cohorts FOR EACH ROW EXECUTE FUNCTION cohorts_keep_program();
+
 CREATE TRIGGER update_cohorts_updated_at BEFORE UPDATE ON public.cohorts FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER trigger_community_offers_updated_at BEFORE UPDATE ON public.community_offers FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
@@ -3999,6 +4263,8 @@ CREATE TRIGGER trg_inst_apps_updated_at BEFORE UPDATE ON public.institution_appl
 
 CREATE TRIGGER update_institution_members_updated_at BEFORE UPDATE ON public.institution_members FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
+CREATE TRIGGER institutions_keep_review_fields BEFORE INSERT OR UPDATE ON public.institutions FOR EACH ROW EXECUTE FUNCTION institutions_keep_review_fields();
+
 CREATE TRIGGER update_institutions_updated_at BEFORE UPDATE ON public.institutions FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER update_instructor_profiles_updated_at BEFORE UPDATE ON public.instructor_profiles FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
@@ -4010,6 +4276,8 @@ CREATE TRIGGER trigger_update_thread_on_message AFTER INSERT ON public.messages 
 CREATE TRIGGER set_modules_updated_at BEFORE UPDATE ON public.modules FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER trg_platform_settings_updated_at BEFORE UPDATE ON public.platform_settings FOR EACH ROW EXECUTE FUNCTION platform_settings_touch_updated_at();
+
+CREATE TRIGGER program_courses_check_sponsorship BEFORE INSERT OR UPDATE ON public.program_courses FOR EACH ROW EXECUTE FUNCTION program_courses_check_sponsorship();
 
 CREATE TRIGGER update_programs_updated_at BEFORE UPDATE ON public.programs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
@@ -4575,9 +4843,6 @@ create policy "Platform admins can view all memberships" on public.institution_m
    FROM users
   WHERE ((users.id = auth.uid()) AND ((users.is_super_admin = true) OR (users.platform_role IS NOT NULL))))));
 
-create policy "Users can accept own invitations" on public.institution_members as permissive for update to public
-  using (((user_id = auth.uid()) AND (status = 'invited'::institution_member_status)));
-
 create policy "Users can view own memberships" on public.institution_members as permissive for select to public
   using ((user_id = auth.uid()));
 
@@ -4667,9 +4932,6 @@ create policy "Users can update own milestones" on public.learning_milestones as
 create policy "Users can view own milestones" on public.learning_milestones as permissive for select to public
   using ((auth.uid() = user_id));
 
-create policy lesson_artifacts_read on public.lesson_ai_artifacts as permissive for select to authenticated
-  using (true);
-
 create policy "Users can create their own notes" on public.lesson_notes as permissive for insert to public
   with check ((auth.uid() = user_id));
 
@@ -4704,10 +4966,14 @@ create policy lesson_questions_ask on public.lesson_questions as permissive for 
   with check (((user_id = auth.uid()) AND ((char_length(question) >= 5) AND (char_length(question) <= 1000)) AND (answer IS NULL)));
 
 create policy lesson_questions_select on public.lesson_questions as permissive for select to authenticated
-  using (((user_id = auth.uid()) OR (answered_at IS NOT NULL)));
+  using (((user_id = ( SELECT auth.uid() AS uid)) OR ((answered_at IS NOT NULL) AND ((EXISTS ( SELECT 1
+   FROM course_enrollments ce
+  WHERE ((ce.course_id = lesson_questions.course_id) AND (ce.user_id = ( SELECT auth.uid() AS uid))))) OR (EXISTS ( SELECT 1
+   FROM courses c
+  WHERE ((c.id = lesson_questions.course_id) AND (c.instructor_id = ( SELECT auth.uid() AS uid)))))))));
 
-create policy lessons_select_tenancy on public.lessons as permissive for select to authenticated
-  using (can_read_course(course_id, auth.uid()));
+create policy lessons_select_can_open on public.lessons as permissive for select to authenticated
+  using (can_open_lesson(id, ( SELECT auth.uid() AS uid)));
 
 create policy lessons_write_course_owner on public.lessons as permissive for all to authenticated
   using ((EXISTS ( SELECT 1
@@ -5294,17 +5560,8 @@ create policy xp_history_write_own on public.xp_history as permissive for all to
 create policy "Allow authenticated users to upload thumbnails 16wdpfd_0" on storage.objects as permissive for insert to public
   with check (((bucket_id = 'course-thumbnails'::text) AND (auth.role() = 'authenticated'::text)));
 
-create policy "Anyone can view course materials" on storage.objects as permissive for select to public
-  using ((bucket_id = 'course-materials'::text));
-
 create policy "Instructors can delete their materials" on storage.objects as permissive for delete to public
   using (((bucket_id = 'course-materials'::text) AND (auth.uid() = owner)));
-
-create policy "Instructors can update their materials" on storage.objects as permissive for update to public
-  using (((bucket_id = 'course-materials'::text) AND (auth.uid() = owner)));
-
-create policy "Instructors can upload course materials" on storage.objects as permissive for insert to public
-  with check (((bucket_id = 'course-materials'::text) AND (auth.role() = 'authenticated'::text)));
 
 create policy "Public avatar access" on storage.objects as permissive for select to public
   using ((bucket_id = 'avatars'::text));
@@ -5327,6 +5584,12 @@ create policy avatars_insert_signed_in on storage.objects as permissive for inse
 create policy avatars_update_own on storage.objects as permissive for update to authenticated
   using (((bucket_id = 'avatars'::text) AND (owner = ( SELECT auth.uid() AS uid))))
   with check (((bucket_id = 'avatars'::text) AND (owner = ( SELECT auth.uid() AS uid))));
+
+create policy course_materials_insert_scoped on storage.objects as permissive for insert to authenticated
+  with check (((bucket_id = 'course-materials'::text) AND ((((storage.foldername(name))[1] = 'avatars'::text) AND (lower(storage.extension(name)) = ANY (ARRAY['jpg'::text, 'jpeg'::text, 'png'::text, 'gif'::text, 'webp'::text]))) OR (((storage.foldername(name))[1] = ANY (ARRAY['course-covers'::text, 'lesson-images'::text, 'pdfs'::text, 'presentations'::text])) AND can_author_courses(( SELECT auth.uid() AS uid))))));
+
+create policy course_materials_select_own on storage.objects as permissive for select to authenticated
+  using (((bucket_id = 'course-materials'::text) AND (owner = ( SELECT auth.uid() AS uid))));
 
 -- anon on public.advisor_ai_cache: delete, insert, references, select, trigger, truncate, update
 
@@ -5728,9 +5991,13 @@ create policy avatars_update_own on storage.objects as permissive for update to 
 
 -- security definer can_manage_program(p_user_id uuid, p_program_id uuid) executable by: anon, authenticated, service_role
 
+-- security definer can_open_lesson(p_lesson_id uuid, p_user uuid) executable by: authenticated, service_role
+
 -- security definer can_read_course(p_course uuid, p_user uuid) executable by: anon, authenticated, service_role
 
 -- security definer can_self_enroll(p_course uuid) executable by: authenticated, service_role
+
+-- security definer can_sponsor_course(p_program uuid, p_course uuid, p_user uuid) executable by: authenticated, service_role
 
 -- security definer check_course_completion(p_user_id uuid, p_course_id uuid) executable by: service_role
 
@@ -5751,6 +6018,8 @@ create policy avatars_update_own on storage.objects as permissive for update to 
 -- security definer is_blocked(user_a uuid, user_b uuid) executable by: anon, authenticated, service_role
 
 -- security definer is_cohort_member(p_user_id uuid, p_cohort_id uuid) executable by: anon, authenticated, service_role
+
+-- security definer is_course_program_locked(p_course uuid, p_user uuid) executable by: authenticated, service_role
 
 -- security definer is_institution_admin(p_institution_id uuid, p_user_id uuid) executable by: anon, authenticated, service_role
 

@@ -5493,6 +5493,10 @@ export type Database = {
         Returns: boolean
       }
       can_self_enroll: { Args: { p_course: string }; Returns: boolean }
+      can_sponsor_course: {
+        Args: { p_course: string; p_program: string; p_user: string }
+        Returns: boolean
+      }
       check_course_completion: {
         Args: { p_course_id: string; p_user_id: string }
         Returns: {
@@ -5531,6 +5535,10 @@ export type Database = {
       is_blocked: { Args: { user_a: string; user_b: string }; Returns: boolean }
       is_cohort_member: {
         Args: { p_cohort_id: string; p_user_id: string }
+        Returns: boolean
+      }
+      is_course_program_locked: {
+        Args: { p_course: string; p_user: string }
         Returns: boolean
       }
       is_institution_admin: {
