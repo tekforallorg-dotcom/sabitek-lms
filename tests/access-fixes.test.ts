@@ -136,6 +136,11 @@ describe('a locked lesson stays locked on the server', () => {
     expect(route).toMatch(
       /const lessonLocked =\s*!isInstructor && \(programLock\.locked \|\| !!lockMap\.get\(currentLesson\.id\)\?\.locked\)/
     )
+    // One lesson is opened, and it is matched by id: a second lesson sharing
+    // the slug does not travel with its body.
+    expect(route).toContain('const opened = (lessonsRes.data || []).find((l) => l.slug === lessonSlug)')
+    expect(route).toContain('canView && l.id === opened.id ? l : stripLessonBody(l)')
+    expect(route).not.toContain('l.slug === lessonSlug ? l : stripLessonBody(l)')
     expect(route).toMatch(
       /if \(lessonLocked\) \{\s*const lockedId = currentLesson\.id\s*lessons = lessons\.map\(\(l\) => \(l\.id === lockedId \? stripLessonBody\(l\) : l\)\)\s*\}/
     )
@@ -345,6 +350,7 @@ describe('an institution that has not been approved', () => {
     // Only requests made with a person's token (or none) are checked.
     expect(fn).toContain("if current_user not in ('authenticated', 'anon') then")
     expect(fn).toMatch(/if tg_op = 'INSERT' then\s+if new\.status::text <> 'pending'/)
+    expect(fn).toMatch(/or new\.review_notes is not null\s+or new\.rejection_reason is not null then/)
     for (const field of ['status', 'verified_at', 'reviewed_by', 'review_notes', 'rejection_reason', 'created_by']) {
       expect(fn, field).toContain(`new.${field} is distinct from old.${field}`)
     }
@@ -393,12 +399,15 @@ describe('adding a course to a program', () => {
     migration.indexOf('revoke all on function public.can_sponsor_course')
   )
 
-  it("takes the institution's own courses, free public ones, or the adder's own", () => {
+  it("takes the institution's own courses, published public ones, or the adder's own", () => {
     expect(rule).toMatch(/security definer\s+set search_path to ''/)
     expect(rule).toContain('c.institution_id = p.institution_id')
+    expect(rule).toMatch(/c\.institution_id is null\s+and c\.status::text = 'published'/)
+    // A paid course only for an institution that has been approved.
     expect(rule).toMatch(
-      /c\.institution_id is null\s+and c\.status::text = 'published'\s+and \(coalesce\(c\.is_free, false\) or coalesce\(c\.price, 0\) = 0\)/
+      /coalesce\(c\.is_free, false\)\s+or coalesce\(c\.price, 0\) = 0\s+or i\.status::text = 'approved'/
     )
+    expect(rule).toContain('join public.institutions i on i.id = p.institution_id')
     expect(rule).toContain('or c.instructor_id = p_user')
     expect(rule).toContain('u.is_super_admin is true')
   })
@@ -415,11 +424,22 @@ describe('adding a course to a program', () => {
     )
   })
 
+  it('a cohort cannot be moved to another program through the data API', () => {
+    const fn = migration.slice(migration.indexOf('create or replace function public.cohorts_keep_program'))
+    expect(fn).toMatch(
+      /if current_user in \('authenticated', 'anon'\)\s+and new\.program_id is distinct from old\.program_id then\s+raise exception/
+    )
+    expect(fn).toMatch(/create trigger cohorts_keep_program\s+before update on public\.cohorts/)
+    // The cohort edit screen saves through a server route.
+    expect(read('app/api/cohorts/[id]/route.ts')).toContain("from '@/lib/supabase-admin'")
+  })
+
   it('the server route applies the same rule before it writes', () => {
     const route = read('app/api/programs/[id]/courses/route.ts')
     expect(route).toContain("const ownCourse = course.institution_id === program.institution_id")
+    expect(route).toContain('const freeCourse = course.is_free === true || !course.price')
     expect(route).toMatch(
-      /const openCourse =\s*!course\.institution_id &&\s*course\.status === 'published' &&\s*\(course\.is_free === true \|\| !course\.price\)/
+      /const openCourse =\s*!course\.institution_id &&\s*course\.status === 'published' &&\s*\(freeCourse \|\| owner\?\.status === 'approved'\)/
     )
     expect(route).toContain('if (!ownCourse && !openCourse && course.instructor_id !== user.id) {')
     expect(route).toMatch(/if \(!profile\?\.is_super_admin\) \{\s*return ApiErrors\.forbidden\(/)
@@ -452,6 +472,14 @@ describe('joining a cohort from its landing page', () => {
     expect(route.indexOf("existing.status === 'pending_approval'")).toBeLessThan(
       route.indexOf("// Re-activate invited/withdrawn members")
     )
+  })
+
+  it('staff can approve or reject the application', () => {
+    // cohort_members has four links to users; the embed has to name one, or
+    // the approval request is refused by the data API.
+    const review = read('app/api/cohorts/[id]/members/[memberId]/route.ts')
+    expect(review).not.toContain('user:users(')
+    expect(review.match(/user:users!cohort_members_user_id_fkey\(/g)).toHaveLength(4)
   })
 
   it('the page tells an applicant they applied instead of welcoming them in', () => {
@@ -636,6 +664,8 @@ describe('the rollback restores each rule', () => {
     expect(rollback).toContain('drop function if exists public.institutions_keep_review_fields();')
     expect(rollback).toContain('drop trigger if exists program_courses_check_sponsorship on public.program_courses;')
     expect(rollback).toContain('drop function if exists public.can_sponsor_course(uuid, uuid, uuid);')
+    expect(rollback).toContain('drop trigger if exists cohorts_keep_program on public.cohorts;')
+    expect(rollback).toContain('drop function if exists public.cohorts_keep_program();')
     expect(rollback.indexOf('drop function if exists public.program_courses_check_sponsorship')).toBeLessThan(
       rollback.indexOf('drop function if exists public.can_sponsor_course')
     )

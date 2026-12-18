@@ -165,13 +165,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     // A cohort of this program gets every course in it, so a program takes on
     // only courses it has a right to: its institution's own, a public,
-    // published, free course, or one added by its own instructor or a
-    // platform admin. Same rule as can_sponsor_course() in the database.
+    // published course (a paid one only when the institution is approved), or
+    // one added by its own instructor or a platform admin. Same rule as
+    // can_sponsor_course() in the database.
+    const { data: owner } = await supabaseAdmin
+      .from('institutions')
+      .select('status')
+      .eq('id', program.institution_id)
+      .maybeSingle()
     const ownCourse = course.institution_id === program.institution_id
+    const freeCourse = course.is_free === true || !course.price
     const openCourse =
       !course.institution_id &&
       course.status === 'published' &&
-      (course.is_free === true || !course.price)
+      (freeCourse || owner?.status === 'approved')
     if (!ownCourse && !openCourse && course.instructor_id !== user.id) {
       const { data: profile } = await supabaseAdmin
         .from('users')
@@ -180,7 +187,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         .maybeSingle()
       if (!profile?.is_super_admin) {
         return ApiErrors.forbidden(
-          "Add your institution's own courses or free public courses. A paid or private course is added by its instructor or a platform admin."
+          "This course cannot be added to this program. Add your institution's own courses or published public courses."
         )
       }
     }

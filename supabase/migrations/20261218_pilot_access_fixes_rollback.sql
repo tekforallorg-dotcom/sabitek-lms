@@ -185,3 +185,5 @@ drop function if exists public.institutions_keep_review_fields();
 drop trigger if exists program_courses_check_sponsorship on public.program_courses;
 drop function if exists public.program_courses_check_sponsorship();
 drop function if exists public.can_sponsor_course(uuid, uuid, uuid);
+drop trigger if exists cohorts_keep_program on public.cohorts;
+drop function if exists public.cohorts_keep_program();

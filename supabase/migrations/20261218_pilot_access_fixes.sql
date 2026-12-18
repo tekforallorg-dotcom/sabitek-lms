@@ -63,10 +63,14 @@
 -- 8. A program manager could attach any course to their program: another
 --    institution's private course, someone's draft, or a paid course. A cohort
 --    of that program then gets the course. A course can now be attached
---    through the data API only if it belongs to the program's institution, is
---    a public, published, free course, or the person attaching it is its
---    instructor or a platform super admin. (The server route applies the same
---    rule.) Courses already attached are not touched.
+--    through the data API only if it belongs to the program's institution, or
+--    is a public, published course (a paid one only for an approved
+--    institution, as approved institutions do today), or the person attaching
+--    it is its instructor or a platform super admin. (The server route applies
+--    the same rule.) Courses already attached are not touched. For the same
+--    reason a cohort can no longer be moved to another program through the
+--    data API: the rule on cohorts checks who manages the cohort, not where it
+--    is moved to, and its members get the courses of whatever program it is in.
 --
 -- Nothing here changes or removes data.
 
@@ -439,7 +443,9 @@ begin
   if tg_op = 'INSERT' then
     if new.status::text <> 'pending'
        or new.verified_at is not null
-       or new.reviewed_by is not null then
+       or new.reviewed_by is not null
+       or new.review_notes is not null
+       or new.rejection_reason is not null then
       raise exception 'An institution is approved by a platform admin'
         using errcode = '42501';
     end if;
@@ -476,6 +482,7 @@ as $function$
   select exists (
     select 1
     from public.programs p
+    join public.institutions i on i.id = p.institution_id
     join public.courses c on c.id = p_course
     where p.id = p_program
       and (
@@ -483,7 +490,13 @@ as $function$
         or (
           c.institution_id is null
           and c.status::text = 'published'
-          and (coalesce(c.is_free, false) or coalesce(c.price, 0) = 0)
+          -- A paid course is sponsored by an institution a platform admin has
+          -- approved, never by one that is still waiting for review.
+          and (
+            coalesce(c.is_free, false)
+            or coalesce(c.price, 0) = 0
+            or i.status::text = 'approved'
+          )
         )
         or c.instructor_id = p_user
         or exists (
@@ -517,7 +530,7 @@ begin
   if not public.can_sponsor_course(new.program_id, new.course_id, (select auth.uid())) then
     raise exception 'This course cannot be added to this program'
       using errcode = '42501',
-            hint = 'Add your institution''s own courses or free public courses. A paid or private course is added by its instructor or a platform admin.';
+            hint = 'Add your institution''s own courses or published public courses.';
   end if;
   return new;
 end
@@ -527,3 +540,23 @@ drop trigger if exists program_courses_check_sponsorship on public.program_cours
 create trigger program_courses_check_sponsorship
   before insert or update on public.program_courses
   for each row execute function public.program_courses_check_sponsorship();
+
+create or replace function public.cohorts_keep_program()
+ returns trigger
+ language plpgsql
+ set search_path to ''
+as $function$
+begin
+  if current_user in ('authenticated', 'anon')
+     and new.program_id is distinct from old.program_id then
+    raise exception 'A cohort cannot be moved to another program'
+      using errcode = '42501';
+  end if;
+  return new;
+end
+$function$;
+
+drop trigger if exists cohorts_keep_program on public.cohorts;
+create trigger cohorts_keep_program
+  before update on public.cohorts
+  for each row execute function public.cohorts_keep_program();

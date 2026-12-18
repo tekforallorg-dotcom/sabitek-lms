@@ -88,13 +88,18 @@ export async function GET(request: NextRequest) {
     // only. Sending every lesson's text and files made opening one lesson as
     // heavy as downloading the whole course, and put lessons that are still
     // locked into the browser.
-    let lessons = (lessonsRes.data || []).map((l) =>
-      canView && l.slug === lessonSlug ? l : stripLessonBody(l)
-    )
-    const currentLesson = lessons.find((l) => l.slug === lessonSlug)
-    if (!currentLesson) {
+    // The lesson being opened is the first one with this slug, which is also
+    // the one the page picks. It is matched by id from here on: slugs are not
+    // unique within a course, and a second lesson sharing the slug must not
+    // ride along with its body.
+    const opened = (lessonsRes.data || []).find((l) => l.slug === lessonSlug)
+    if (!opened) {
       return NextResponse.json({ error: 'Lesson not found', code: 'lesson_not_found' }, { status: 404 })
     }
+    let lessons = (lessonsRes.data || []).map((l) =>
+      canView && l.id === opened.id ? l : stripLessonBody(l)
+    )
+    const currentLesson = opened
 
     const lessonIds = lessons.map((l) => l.id)
 

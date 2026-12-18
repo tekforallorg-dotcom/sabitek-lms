@@ -62,7 +62,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .from('cohort_members')
       .select(`
         *,
-        user:users(id, full_name, email, avatar_url)
+        user:users!cohort_members_user_id_fkey(id, full_name, email, avatar_url)
       `)
       .eq('id', memberId)
       .eq('cohort_id', cohortId)
@@ -164,7 +164,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           .eq('id', memberId)
           .select(`
             *,
-            user:users(id, full_name, email, avatar_url)
+            user:users!cohort_members_user_id_fkey(id, full_name, email, avatar_url)
           `)
           .single()
 
@@ -207,7 +207,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           .eq('id', memberId)
           .select(`
             *,
-            user:users(id, full_name, email, avatar_url)
+            user:users!cohort_members_user_id_fkey(id, full_name, email, avatar_url)
           `)
           .single()
 
@@ -248,7 +248,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           .eq('id', memberId)
           .select(`
             *,
-            user:users(id, full_name, email, avatar_url)
+            user:users!cohort_members_user_id_fkey(id, full_name, email, avatar_url)
           `)
           .single()
 
