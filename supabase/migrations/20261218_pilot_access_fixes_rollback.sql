@@ -176,3 +176,12 @@ begin
 end;
 $function$
 ;
+
+-- 7. An institution's admin can change its review fields again
+drop trigger if exists institutions_keep_review_fields on public.institutions;
+drop function if exists public.institutions_keep_review_fields();
+
+-- 8. A program manager can attach any course again
+drop trigger if exists program_courses_check_sponsorship on public.program_courses;
+drop function if exists public.program_courses_check_sponsorship();
+drop function if exists public.can_sponsor_course(uuid, uuid, uuid);

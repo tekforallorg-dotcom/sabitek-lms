@@ -56,7 +56,7 @@ export async function resolveSignupGate(
     const { data, error } = await admin
       .from('cohort_invites')
       .select(
-        'id, status, expires_at, max_uses, use_count, cohort:cohorts!inner(name, program:programs!inner(name, institution:institutions!inner(name)))'
+        'id, status, expires_at, max_uses, use_count, cohort:cohorts!inner(name, program:programs!inner(name, institution:institutions!inner(name, status)))'
       )
       .eq('token', inviteToken)
       .maybeSingle()
@@ -74,8 +74,14 @@ export async function resolveSignupGate(
       use_count: number
       cohort: {
         name: string
-        program: { name: string; institution: { name: string } }
+        program: { name: string; institution: { name: string; status: string } }
       }
+    }
+
+    // Same rule as the database gate: an invite opens sign-up only when its
+    // institution has been approved.
+    if (row.cohort.program.institution.status !== 'approved') {
+      return { allowed: false, reason: 'invite_invalid' }
     }
 
     if (row.status === 'REVOKED') {
@@ -129,7 +135,7 @@ async function resolveTeamInvite(
   try {
     const { data, error } = await admin
       .from('institution_invites')
-      .select('status, expires_at, max_uses, use_count, role, institution:institutions!inner(name)')
+      .select('status, expires_at, max_uses, use_count, role, institution:institutions!inner(name, status)')
       .eq('token', inviteToken)
       .maybeSingle()
 
@@ -143,7 +149,11 @@ async function resolveTeamInvite(
       max_uses: number | null
       use_count: number
       role: string
-      institution: { name: string }
+      institution: { name: string; status: string }
+    }
+
+    if (row.institution.status !== 'approved') {
+      return { allowed: false, reason: 'invite_invalid' }
     }
 
     if (row.status === 'REVOKED') {

@@ -43,6 +43,13 @@ export async function POST(
     if (invite.max_uses !== null && invite.use_count >= invite.max_uses) {
       return ApiErrors.conflict('This invite has been fully used')
     }
+    // An invite sent to one address is for the account with that address,
+    // not for whoever ends up holding the link. Registering checks the same.
+    if (invite.email && (user.email || '').toLowerCase() !== String(invite.email).toLowerCase()) {
+      return ApiErrors.forbidden(
+        'This invite was sent to a different email address. Sign in with that address to accept it.'
+      )
+    }
 
     // Existing membership: activate/upgrade instead of duplicating.
     const { data: existing } = await supabaseAdmin

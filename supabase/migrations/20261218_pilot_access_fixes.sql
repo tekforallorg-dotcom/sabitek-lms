@@ -52,6 +52,22 @@
 --    links no longer open sign-up. (The server routes for team invites refuse
 --    an unapproved institution as well.)
 --
+-- 7. An institution's admin could approve it. "Institution admins can update
+--    their institution" lets them update the whole row through the data API,
+--    status included, and the insert rule let anyone create a row that was
+--    already approved. Approval is what item 6 relies on. Review fields
+--    (status, verified_at, reviewed_by, review notes, rejection reason,
+--    creator) can now be set only by the server; every screen that changes an
+--    institution already goes through a server route.
+--
+-- 8. A program manager could attach any course to their program: another
+--    institution's private course, someone's draft, or a paid course. A cohort
+--    of that program then gets the course. A course can now be attached
+--    through the data API only if it belongs to the program's institution, is
+--    a public, published, free course, or the person attaching it is its
+--    instructor or a platform super admin. (The server route applies the same
+--    rule.) Courses already attached are not touched.
+--
 -- Nothing here changes or removes data.
 
 -- 1. Lessons -------------------------------------------------------------------
@@ -405,3 +421,109 @@ begin
 end;
 $function$
 ;
+
+-- 7. Review fields of an institution are set by the server ------------------------
+
+create or replace function public.institutions_keep_review_fields()
+ returns trigger
+ language plpgsql
+ set search_path to ''
+as $function$
+begin
+  -- Server routes (service role) and database owners are trusted. Requests
+  -- made with a person's own token, or with no token, are not.
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    if new.status::text <> 'pending'
+       or new.verified_at is not null
+       or new.reviewed_by is not null then
+      raise exception 'An institution is approved by a platform admin'
+        using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if new.status is distinct from old.status
+     or new.verified_at is distinct from old.verified_at
+     or new.reviewed_by is distinct from old.reviewed_by
+     or new.review_notes is distinct from old.review_notes
+     or new.rejection_reason is distinct from old.rejection_reason
+     or new.created_by is distinct from old.created_by then
+    raise exception 'An institution is approved by a platform admin'
+      using errcode = '42501';
+  end if;
+  return new;
+end
+$function$;
+
+drop trigger if exists institutions_keep_review_fields on public.institutions;
+create trigger institutions_keep_review_fields
+  before insert or update on public.institutions
+  for each row execute function public.institutions_keep_review_fields();
+
+-- 8. Which courses a program may take on ------------------------------------------
+
+create or replace function public.can_sponsor_course(p_program uuid, p_course uuid, p_user uuid)
+ returns boolean
+ language sql
+ stable
+ security definer
+ set search_path to ''
+as $function$
+  select exists (
+    select 1
+    from public.programs p
+    join public.courses c on c.id = p_course
+    where p.id = p_program
+      and (
+        c.institution_id = p.institution_id
+        or (
+          c.institution_id is null
+          and c.status::text = 'published'
+          and (coalesce(c.is_free, false) or coalesce(c.price, 0) = 0)
+        )
+        or c.instructor_id = p_user
+        or exists (
+          select 1 from public.users u
+          where u.id = p_user and u.is_super_admin is true
+        )
+      )
+  );
+$function$;
+
+revoke all on function public.can_sponsor_course(uuid, uuid, uuid) from public;
+grant execute on function public.can_sponsor_course(uuid, uuid, uuid) to authenticated, service_role;
+
+create or replace function public.program_courses_check_sponsorship()
+ returns trigger
+ language plpgsql
+ set search_path to ''
+as $function$
+begin
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+
+  -- Reordering or changing "required" on a row that is already there is fine.
+  if tg_op = 'UPDATE'
+     and new.course_id is not distinct from old.course_id
+     and new.program_id is not distinct from old.program_id then
+    return new;
+  end if;
+
+  if not public.can_sponsor_course(new.program_id, new.course_id, (select auth.uid())) then
+    raise exception 'This course cannot be added to this program'
+      using errcode = '42501',
+            hint = 'Add your institution''s own courses or free public courses. A paid or private course is added by its instructor or a platform admin.';
+  end if;
+  return new;
+end
+$function$;
+
+drop trigger if exists program_courses_check_sponsorship on public.program_courses;
+create trigger program_courses_check_sponsorship
+  before insert or update on public.program_courses
+  for each row execute function public.program_courses_check_sponsorship();

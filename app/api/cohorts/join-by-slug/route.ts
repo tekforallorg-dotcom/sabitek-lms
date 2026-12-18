@@ -71,9 +71,28 @@ export async function POST(request: NextRequest) {
       .eq('cohort_id', cohort.id)
       .eq('user_id', userId)
       .maybeSingle()
+    // A cohort that reviews applications: this link applies, it does not admit.
+    const needsApproval = cohort.enrollment_mode === 'approval_required'
+    const applied = {
+      joined: false,
+      pending: true,
+      message: 'Application sent. You will be notified once it is reviewed.',
+    }
+
     if (existing) {
-      if (existing.status === 'active') {
+      // A finished member stays finished; rejoining must not reset them.
+      if (existing.status === 'active' || existing.status === 'completed') {
         return NextResponse.json({ joined: true, already_member: true })
+      }
+      if (existing.status === 'pending_approval') {
+        return NextResponse.json(applied)
+      }
+      if (needsApproval) {
+        await supabaseAdmin
+          .from('cohort_members')
+          .update({ status: 'pending_approval', applied_at: new Date().toISOString() })
+          .eq('id', existing.id)
+        return NextResponse.json(applied)
       }
       // Re-activate invited/withdrawn members joining via the public link
       await supabaseAdmin
@@ -93,6 +112,21 @@ export async function POST(request: NextRequest) {
       if ((count ?? 0) >= cohort.seat_limit) {
         return NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
       }
+    }
+
+    if (needsApproval) {
+      const { error: applyError } = await supabaseAdmin.from('cohort_members').insert({
+        cohort_id: cohort.id,
+        user_id: userId,
+        status: 'pending_approval',
+        applied_at: new Date().toISOString(),
+        sponsorship: cohort.default_sponsorship ?? undefined,
+      })
+      if (applyError) {
+        console.error('cohort application insert failed:', applyError)
+        return NextResponse.json({ error: 'Could not apply. Please try again.' }, { status: 500 })
+      }
+      return NextResponse.json(applied)
     }
 
     const { error: insertError } = await supabaseAdmin.from('cohort_members').insert({

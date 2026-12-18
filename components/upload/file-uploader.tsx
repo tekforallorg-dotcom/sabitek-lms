@@ -6,6 +6,15 @@ import { Upload, X, File } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
 import { unguessableName } from '@/lib/upload-name'
 
+const EXTENSION_FOR_TYPE: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+}
+
 interface FileUploaderProps {
   label: string
   accept: string
@@ -47,7 +56,11 @@ export default function FileUploader({
 
       // The bucket serves a file to anyone who has its exact address, so the
       // name is the only thing standing between a course file and a stranger.
-      const fileExt = (file.name.split('.').pop() || 'bin').toLowerCase()
+      // The upload rule checks the extension, so it follows the file's real
+      // type where that is known (a JPEG saved as ".jfif", or with no
+      // extension at all, is still stored as ".jpg").
+      const nameExt = file.name.includes('.') ? (file.name.split('.').pop() || '').toLowerCase() : ''
+      const fileExt = EXTENSION_FOR_TYPE[file.type] || nameExt || 'bin'
       const uniqueFileName = `${unguessableName()}.${fileExt}`
       const filePath = `${folder}/${uniqueFileName}`
       

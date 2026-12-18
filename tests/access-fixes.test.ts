@@ -337,6 +337,31 @@ describe('an institution that has not been approved', () => {
     )
   })
 
+  it('cannot be approved by its own admin, or created already approved', () => {
+    const fn = migration.slice(
+      migration.indexOf('create or replace function public.institutions_keep_review_fields'),
+      migration.indexOf('-- 8. Which courses a program may take on')
+    )
+    // Only requests made with a person's token (or none) are checked.
+    expect(fn).toContain("if current_user not in ('authenticated', 'anon') then")
+    expect(fn).toMatch(/if tg_op = 'INSERT' then\s+if new\.status::text <> 'pending'/)
+    for (const field of ['status', 'verified_at', 'reviewed_by', 'review_notes', 'rejection_reason', 'created_by']) {
+      expect(fn, field).toContain(`new.${field} is distinct from old.${field}`)
+    }
+    expect(fn).toMatch(
+      /create trigger institutions_keep_review_fields\s+before insert or update on public\.institutions\s+for each row/
+    )
+    // Approval and settings both go through server routes.
+    expect(read('app/api/admin/institutions/[id]/approve/route.ts')).toContain("from '@/lib/supabase-admin'")
+    expect(read('app/api/institutions/[id]/route.ts')).toContain("from '@/lib/supabase-admin'")
+  })
+
+  it('the sign-up page agrees with the database about its invites', () => {
+    const gating = read('lib/auth-gating.ts')
+    expect(gating).toContain("if (row.cohort.program.institution.status !== 'approved') {")
+    expect(gating).toContain("if (row.institution.status !== 'approved') {")
+  })
+
   it('its instructor membership does not count for authoring courses', () => {
     const fn = migration.slice(
       migration.indexOf('create or replace function public.can_author_courses'),
@@ -359,6 +384,94 @@ describe('an institution that has not been approved', () => {
     expect(gate).toContain("if new.raw_app_meta_data->>'provisioned_by' = 'server' then")
     expect(gate).toContain("jsonb_build_object('role', 'learner')")
     expect(gate).toContain("raise exception 'Sign up is by invite only'")
+  })
+})
+
+describe('adding a course to a program', () => {
+  const rule = migration.slice(
+    migration.indexOf('create or replace function public.can_sponsor_course'),
+    migration.indexOf('revoke all on function public.can_sponsor_course')
+  )
+
+  it("takes the institution's own courses, free public ones, or the adder's own", () => {
+    expect(rule).toMatch(/security definer\s+set search_path to ''/)
+    expect(rule).toContain('c.institution_id = p.institution_id')
+    expect(rule).toMatch(
+      /c\.institution_id is null\s+and c\.status::text = 'published'\s+and \(coalesce\(c\.is_free, false\) or coalesce\(c\.price, 0\) = 0\)/
+    )
+    expect(rule).toContain('or c.instructor_id = p_user')
+    expect(rule).toContain('u.is_super_admin is true')
+  })
+
+  it('is checked for writes through the data API, and leaves reordering alone', () => {
+    const trigger = migration.slice(migration.indexOf('create or replace function public.program_courses_check_sponsorship'))
+    expect(trigger).toContain("if current_user not in ('authenticated', 'anon') then")
+    expect(trigger).toMatch(
+      /if tg_op = 'UPDATE'\s+and new\.course_id is not distinct from old\.course_id\s+and new\.program_id is not distinct from old\.program_id then\s+return new;/
+    )
+    expect(trigger).toContain('if not public.can_sponsor_course(new.program_id, new.course_id, (select auth.uid())) then')
+    expect(trigger).toMatch(
+      /create trigger program_courses_check_sponsorship\s+before insert or update on public\.program_courses/
+    )
+  })
+
+  it('the server route applies the same rule before it writes', () => {
+    const route = read('app/api/programs/[id]/courses/route.ts')
+    expect(route).toContain("const ownCourse = course.institution_id === program.institution_id")
+    expect(route).toMatch(
+      /const openCourse =\s*!course\.institution_id &&\s*course\.status === 'published' &&\s*\(course\.is_free === true \|\| !course\.price\)/
+    )
+    expect(route).toContain('if (!ownCourse && !openCourse && course.instructor_id !== user.id) {')
+    expect(route).toMatch(/if \(!profile\?\.is_super_admin\) \{\s*return ApiErrors\.forbidden\(/)
+    expect(route.indexOf('if (!ownCourse && !openCourse')).toBeLessThan(route.indexOf('.insert({'))
+    // The other attach route only ever takes the institution's own courses.
+    expect(read('app/api/institutions/[id]/courses/route.ts')).toContain(
+      "from('courses').select('id').eq('id', course_id).eq('institution_id', institutionId)"
+    )
+  })
+})
+
+describe('joining a cohort from its landing page', () => {
+  const route = read('app/api/cohorts/join-by-slug/route.ts')
+
+  it('a cohort that reviews applications gets an application, not a member', () => {
+    expect(route).toContain("const needsApproval = cohort.enrollment_mode === 'approval_required'")
+    const apply = route.indexOf("status: 'pending_approval',\n        applied_at")
+    const admit = route.lastIndexOf("status: 'active',")
+    expect(apply).toBeGreaterThan(-1)
+    expect(apply).toBeLessThan(admit)
+    expect(route).toMatch(/if \(needsApproval\) \{\s*const \{ error: applyError \}/)
+  })
+
+  it('does not admit someone whose application is pending, or reset a finished member', () => {
+    expect(route).toMatch(
+      /if \(existing\.status === 'active' \|\| existing\.status === 'completed'\) \{\s*return NextResponse\.json\(\{ joined: true, already_member: true \}\)/
+    )
+    expect(route).toMatch(/if \(existing\.status === 'pending_approval'\) \{\s*return NextResponse\.json\(applied\)/)
+    // Both come before the line that re-activates a returning member.
+    expect(route.indexOf("existing.status === 'pending_approval'")).toBeLessThan(
+      route.indexOf("// Re-activate invited/withdrawn members")
+    )
+  })
+
+  it('the page tells an applicant they applied instead of welcoming them in', () => {
+    const page = read('app/c/[cohortSlug]/page.tsx')
+    expect(page).toMatch(/if \(payload\.pending\) \{[\s\S]{0,260}return\s*\}\s*setJoined\(true\)/)
+  })
+})
+
+describe('an emailed team invite', () => {
+  it('is accepted only by the account with that email address', () => {
+    const accept = read('app/api/join/team/[token]/accept/route.ts')
+    const check = accept.indexOf(
+      "if (invite.email && (user.email || '').toLowerCase() !== String(invite.email).toLowerCase()) {"
+    )
+    expect(check).toBeGreaterThan(-1)
+    expect(check).toBeLessThan(accept.indexOf(".from('institution_members')"))
+    // Registering already refused a different address.
+    expect(read('app/api/join/team/[token]/register/route.ts')).toContain(
+      "return ApiErrors.badRequest('This invite was sent to a different email address')"
+    )
   })
 })
 
@@ -518,8 +631,16 @@ describe('the rollback restores each rule', () => {
     expect(rollback.indexOf('drop function if exists public.can_open_lesson')).toBeLessThan(
       rollback.indexOf('drop function if exists public.is_course_program_locked')
     )
+    // The two guards added on institutions and program courses are removed.
+    expect(rollback).toContain('drop trigger if exists institutions_keep_review_fields on public.institutions;')
+    expect(rollback).toContain('drop function if exists public.institutions_keep_review_fields();')
+    expect(rollback).toContain('drop trigger if exists program_courses_check_sponsorship on public.program_courses;')
+    expect(rollback).toContain('drop function if exists public.can_sponsor_course(uuid, uuid, uuid);')
+    expect(rollback.indexOf('drop function if exists public.program_courses_check_sponsorship')).toBeLessThan(
+      rollback.indexOf('drop function if exists public.can_sponsor_course')
+    )
     // The previous author rule and sign-up gate, without the approval check.
-    const oldRules = rollback.slice(rollback.indexOf('-- 6.'))
+    const oldRules = rollback.slice(rollback.indexOf('-- 6.'), rollback.indexOf('-- 7.'))
     expect(oldRules).toContain('CREATE OR REPLACE FUNCTION public.can_author_courses(p_user_id uuid)')
     expect(oldRules).toContain('CREATE OR REPLACE FUNCTION public.enforce_signup_gate()')
     expect(oldRules).not.toContain("'approved'")
