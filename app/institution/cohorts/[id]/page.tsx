@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, Suspense } from 'react'
 import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import { QRCodeCanvas } from 'qrcode.react'
+import QrStudio from '@/components/qr/QrStudio'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
@@ -205,7 +205,6 @@ function CohortDetailPageContent() {
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null)
   const [revokingId, setRevokingId] = useState<string | null>(null)
   const [selectedQrInviteId, setSelectedQrInviteId] = useState<string | null>(null)
-  const qrContainerRef = useRef<HTMLDivElement>(null)
 
   // ── CSV bulk invite state ──
   const [csvEmails, setCsvEmails] = useState<string[]>([])
@@ -489,19 +488,6 @@ function CohortDetailPageContent() {
         finally { setRevokingId(null) }
       }
     )
-  }
-
-  const handleDownloadQR = () => {
-    const canvas = qrContainerRef.current?.querySelector('canvas') as HTMLCanvasElement | null
-    if (!canvas) return
-    const selected = invites.find((inv) => inv.id === selectedQrInviteId)
-    const tail = selected ? selected.token.slice(0, 8) : 'invite'
-    const link = document.createElement('a')
-    link.href = canvas.toDataURL('image/png')
-    link.download = `cohort-invite-${tail}.png`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
   }
 
   /* ── CSV Bulk Invite handlers ── */
@@ -1245,9 +1231,6 @@ function CohortDetailPageContent() {
                                   </Button>
                                 </div>
                               </div>
-                              <Button onClick={handleDownloadQR} className={`w-full ${primaryBtn}`}>
-                                <Download className="w-4 h-4 mr-2" />Download PNG
-                              </Button>
                             </>
                           )
                         })()}
@@ -1257,12 +1240,15 @@ function CohortDetailPageContent() {
                           const selected = invites.find((inv) => inv.id === selectedQrInviteId) || invites[0]
                           if (!selected) return null
                           return (
-                            <div ref={qrContainerRef} className="bg-white border border-gray-200 rounded-xl p-4 sm:p-6">
-                              <QRCodeCanvas value={selected.join_url} size={240} level="M" includeMargin={false} bgColor="#ffffff" fgColor="#111827" />
-                            </div>
+                            <QrStudio
+                              value={selected.join_url}
+                              fileName={`cohort-invite-${selected.id.slice(0, 8)}`}
+                              labelText="Scan to join"
+                              title={`QR code for the invite link to ${cohort?.name || 'this cohort'}`}
+                            />
                           )
                         })()}
-                        <p className="text-xs text-gray-500 mt-3 text-center">Scan with a phone camera to open the join page.</p>
+                        <p className="text-xs text-gray-500 mt-3 text-center">Scan with a phone camera to open the join page. Print it, or drop it into slides.</p>
                       </div>
                     </div>
                   )}

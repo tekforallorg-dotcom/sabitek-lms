@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { QRCodeCanvas } from 'qrcode.react'
+import { useEffect, useState } from 'react'
+import QrStudio from '@/components/qr/QrStudio'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,7 +12,6 @@ import {
   AlertCircle,
   Loader2,
   Trash2,
-  Download,
   Sparkles,
   Clock,
   Users,
@@ -70,7 +69,6 @@ export default function InviteLearnersPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [revoking, setRevoking] = useState<string | null>(null)
   const [selectedInviteId, setSelectedInviteId] = useState<string | null>(null)
-  const qrWrapRef = useRef<HTMLDivElement>(null)
 
   const isArchived = cohortStatus === 'archived'
 
@@ -192,26 +190,6 @@ export default function InviteLearnersPanel({
       setError(e instanceof Error ? e.message : 'Failed to revoke invite')
     } finally {
       setRevoking(null)
-    }
-  }
-
-  const handleDownloadQR = (invite: Invite) => {
-    const canvas = qrWrapRef.current?.querySelector('canvas')
-    if (!canvas) {
-      setError('QR code is not ready yet — please try again.')
-      return
-    }
-    try {
-      const url = canvas.toDataURL('image/png')
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `cohort-invite-${invite.token.slice(0, 8)}.png`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-    } catch (e) {
-      console.error('[InviteLearnersPanel] handleDownloadQR error:', e)
-      setError('Could not download the QR image.')
     }
   }
 
@@ -461,29 +439,14 @@ export default function InviteLearnersPanel({
             </div>
           ) : (
             <div className="flex flex-col md:flex-row gap-6">
-              {/* QR canvas */}
-              <div className="flex-shrink-0 flex flex-col items-center">
-                <div
-                  ref={qrWrapRef}
-                  className="p-4 bg-white border-2 border-gray-100 rounded-xl"
-                >
-                  <QRCodeCanvas
-                    value={selectedInvite.join_url}
-                    size={208}
-                    level="M"
-                    bgColor="#ffffff"
-                    fgColor="#111827"
-                  />
-                </div>
-                <Button
-                  onClick={() => handleDownloadQR(selectedInvite)}
-                  variant="outline"
-                  size="sm"
-                  className="mt-3"
-                >
-                  <Download className="w-4 h-4 mr-2" />
-                  Download PNG
-                </Button>
+              {/* QR code, with a choice of looks */}
+              <div className="w-full md:w-80 flex-shrink-0">
+                <QrStudio
+                  value={selectedInvite.join_url}
+                  fileName={`cohort-invite-${selectedInvite.id.slice(0, 8)}`}
+                  labelText="Scan to join"
+                  title="QR code for this invite link"
+                />
               </div>
 
               {/* Meta + selector */}

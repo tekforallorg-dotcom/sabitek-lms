@@ -6,7 +6,8 @@ import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { fetchPublicProfiles } from '@/lib/public-profiles'
 import { authFetch } from '@/lib/auth-fetch'
-import { QRCodeCanvas } from 'qrcode.react'
+import FunQrCanvas from '@/components/qr/FunQrCanvas'
+import { CERTIFICATE_QR_STYLE, qrPngDataUrl } from '@/lib/qr/art'
 import type { jsPDF } from 'jspdf'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
@@ -172,7 +173,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     year: 'numeric'
   }).toUpperCase()
   const verifyUrl = certificate
-    ? `${typeof window !== 'undefined' ? window.location.origin : 'https://sabitek.app'}/verify/${certificate.certificate_number}`
+    ? `${typeof window !== 'undefined' ? window.location.origin : 'https://sabitek.app'}/verify/${encodeURIComponent(certificate.certificate_number)}`
     : ''
 
   // ============================================================
@@ -347,13 +348,13 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     pdf.setFont('courier', 'normal')
     pdf.text(certificate!.certificate_number, certNumX, footerY + 15, { align: 'center' })
 
-    // QR Code
-    const qrCanvas = document.querySelector('#qr-code-canvas canvas') as HTMLCanvasElement
-    if (qrCanvas) {
+    // QR code: drawn for the file itself, with its four clear modules, just
+    // under the footer line (it used to touch the line with no clear space).
+    const qrData = qrPngDataUrl(verifyUrl, CERTIFICATE_QR_STYLE, 600, { margin: 4 })
+    if (qrData) {
       const qrX = centerX + 30
       const qrSize = 20
-      const qrData = qrCanvas.toDataURL('image/png')
-      pdf.addImage(qrData, 'PNG', qrX - qrSize/2, footerY - 8, qrSize, qrSize)
+      pdf.addImage(qrData, 'PNG', qrX - qrSize/2, footerY - 7, qrSize, qrSize)
 
       // "Scan to verify" label
       pdf.setFont('helvetica', 'normal')
@@ -453,7 +454,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
   }
 
   const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/verify/${certificate?.certificate_number}`
+    const shareUrl = verifyUrl
     if (navigator.share) {
       try {
         await navigator.share({ title: `Certificate - ${certificate?.course?.title || certificate?.program?.name || 'Sabitek'}`, url: shareUrl })
@@ -464,7 +465,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
   }
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(`${window.location.origin}/verify/${certificate?.certificate_number}`)
+    navigator.clipboard.writeText(verifyUrl)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -600,8 +601,10 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
                 )}
                 <p className="mt-2 text-xs sm:text-xs text-gray-400">{formattedDate}</p>
 
-                {/* Bottom row */}
-                <div className="mt-7 sm:mt-9 grid grid-cols-3 items-end gap-2">
+                {/* Bottom row: three equal columns. On phones the third may grow to the width of its
+                    code (an older number with a letter outside ASCII makes a wider one), and the
+                    other two share what is left. */}
+                <div className="mt-7 sm:mt-9 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1fr] sm:grid-cols-3 items-end gap-2">
                   {/* Grade / Instructor */}
                   <div className="text-left">
                     {certificate.kind !== 'program' && certificate.grade_percentage != null ? (
@@ -638,8 +641,28 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 
                   {/* QR */}
                   <div className="flex flex-col items-end" id="qr-code-canvas">
-                    <div className="p-1 bg-white border border-gray-200 rounded-lg">
-                      <QRCodeCanvas value={verifyUrl} size={52} level="M" includeMargin={false} bgColor="#ffffff" fgColor="#111111" />
+                    {/* A small code is sized in whole pixels per module (see crispQrSize): two per module
+                        on phones (about 70 px, which fits the column of a 320 px screen), three from
+                        there up (about 111 px). The PDF draws its own, larger. */}
+                    <div className="sm:hidden bg-white">
+                      <FunQrCanvas
+                        value={verifyUrl}
+                        look={CERTIFICATE_QR_STYLE}
+                        size={70}
+                        moduleSize={2}
+                        margin={1}
+                        title="QR code that opens this certificate's verification page"
+                      />
+                    </div>
+                    <div className="hidden sm:block bg-white border border-gray-200 rounded-lg overflow-hidden">
+                      <FunQrCanvas
+                        value={verifyUrl}
+                        look={CERTIFICATE_QR_STYLE}
+                        size={111}
+                        moduleSize={3}
+                        margin={2}
+                        title="QR code that opens this certificate's verification page"
+                      />
                     </div>
                     <p className="mt-1 text-[8px] sm:text-xs text-gray-400">Scan to verify</p>
                   </div>
@@ -690,7 +713,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
                       {copied ? <CheckCircle className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copied ? 'Copied!' : 'Copy'}
                     </button>
-                    <Link href={`/verify/${certificate.certificate_number}`} target="_blank" className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-full text-xs font-medium ring-1 ring-green-600/50 flex items-center gap-1 transition-all">
+                    <Link href={`/verify/${encodeURIComponent(certificate.certificate_number)}`} target="_blank" className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-full text-xs font-medium ring-1 ring-green-600/50 flex items-center gap-1 transition-all">
                       <ExternalLink className="w-3 h-3" /> View
                     </Link>
                   </div>

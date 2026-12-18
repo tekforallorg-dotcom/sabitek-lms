@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { insertWithFreshNumber } from '@/lib/certificate-number'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
 
@@ -126,27 +127,22 @@ export async function POST(request: NextRequest) {
   }
 
   // Issue.
-  const courseAbbrev = course.title
-    .split(' ')
-    .map((word: string) => word[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 5)
-  const certificateNumber = `SABITEK-${courseAbbrev}-${Date.now()}`
   const now = new Date().toISOString()
 
-  const { data: newCert, error: certError } = await supabaseAdmin
-    .from('certificates')
-    .insert({
-      user_id: user.id,
-      course_id: course.id,
-      certificate_number: certificateNumber,
-      grade_percentage: avgScore,
-      issued_at: now,
-      completion_date: now,
-    })
-    .select()
-    .single()
+  const { data: newCert, error: certError } = await insertWithFreshNumber(course.title, (certificateNumber) =>
+    supabaseAdmin
+      .from('certificates')
+      .insert({
+        user_id: user.id,
+        course_id: course.id,
+        certificate_number: certificateNumber,
+        grade_percentage: avgScore,
+        issued_at: now,
+        completion_date: now,
+      })
+      .select()
+      .single()
+  )
 
   if (certError) {
     console.error('Certificate issuance error:', certError)
