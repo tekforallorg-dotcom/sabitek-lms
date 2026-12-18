@@ -639,15 +639,26 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 
                   {/* QR */}
                   <div className="flex flex-col items-end" id="qr-code-canvas">
-                    {/* 80 px on phones (which draw at least two device pixels for each), 112 px from there up.
-                        box-content keeps the border outside those widths. */}
-                    <div className="box-content bg-white border border-gray-200 rounded-lg overflow-hidden w-20 sm:w-28">
+                    {/* A small code is sized in whole pixels per module (see crispQrSize): two per module
+                        on phones (about 70 px, which fits the column of a 320 px screen), three from
+                        there up (about 111 px). The PDF draws its own, larger. */}
+                    <div className="sm:hidden bg-white">
                       <FunQrCanvas
                         value={verifyUrl}
                         look={CERTIFICATE_QR_STYLE}
-                        size={112}
-                        fluid
-                        pixels={560}
+                        size={70}
+                        moduleSize={2}
+                        margin={1}
+                        title="QR code that opens this certificate's verification page"
+                      />
+                    </div>
+                    <div className="hidden sm:block bg-white border border-gray-200 rounded-lg overflow-hidden">
+                      <FunQrCanvas
+                        value={verifyUrl}
+                        look={CERTIFICATE_QR_STYLE}
+                        size={111}
+                        moduleSize={3}
+                        margin={2}
                         title="QR code that opens this certificate's verification page"
                       />
                     </div>

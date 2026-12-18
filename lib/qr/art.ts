@@ -640,6 +640,20 @@ export function qrArtToSvg(art: QrArt, pixels: number): string {
   )
 }
 
+/**
+ * Sizes for a small code shown at `moduleSize` CSS pixels per module on a
+ * screen with `density` device pixels per CSS pixel: its width on screen, and
+ * the width to draw it at so every module is a whole number of device pixels.
+ *
+ * A small code scaled by an arbitrary amount is unreliable: at about one and a
+ * half pixels per module, whether it reads back depends on where the module
+ * edges fall between pixels (62 pixels wide can work where 64 does not).
+ */
+export function crispQrSize(art: QrArt, moduleSize: number, density: number): { css: number; pixels: number } {
+  const perModule = Math.max(1, Math.round(moduleSize * (density > 0 ? density : 1)))
+  return { css: art.width * moduleSize, pixels: art.width * perModule }
+}
+
 /** Height in pixels of a drawing that is `pixels` wide. */
 export function qrArtHeight(art: QrArt, pixels: number): number {
   return Math.round((pixels * art.height) / art.width)
@@ -650,6 +664,8 @@ function drawStyled(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): 
   ctx.save()
   try {
     ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
     ctx.clearRect(0, 0, pixels, qrArtHeight(art, pixels))
     ctx.scale(scale, scale)
     ctx.fillStyle = art.background
@@ -690,6 +706,8 @@ function drawPlain(ctx: CanvasRenderingContext2D, art: QrArt, pixels: number): v
   ctx.save()
   try {
     ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, pixels, qrArtHeight(art, pixels))
     ctx.fillStyle = INK

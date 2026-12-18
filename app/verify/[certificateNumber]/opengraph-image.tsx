@@ -1,5 +1,4 @@
 import { ImageResponse } from 'next/og'
-import { certificateNumberFromParam } from '@/lib/certificate-number'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 export const size = { width: 1200, height: 630 }
@@ -15,7 +14,7 @@ export default async function OgImage({
 }: {
   params: Promise<{ certificateNumber: string }>
 }) {
-  const certificateNumber = certificateNumberFromParam((await params).certificateNumber)
+  const { certificateNumber } = await params
 
   let name = 'A Sabitek learner'
   let achievement = 'Verified achievement'

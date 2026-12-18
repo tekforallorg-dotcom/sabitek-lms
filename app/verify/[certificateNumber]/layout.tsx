@@ -1,5 +1,4 @@
 import type { Metadata } from 'next'
-import { certificateNumberFromParam } from '@/lib/certificate-number'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 /**
@@ -14,7 +13,7 @@ export async function generateMetadata({
 }: {
   params: Promise<{ certificateNumber: string }>
 }): Promise<Metadata> {
-  const certificateNumber = certificateNumberFromParam((await params).certificateNumber)
+  const { certificateNumber } = await params
   let title = 'Certificate verification | Sabitek'
   let description = 'Verify the authenticity of a Sabitek certificate.'
 

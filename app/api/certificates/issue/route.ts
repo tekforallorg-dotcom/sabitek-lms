@@ -127,21 +127,33 @@ export async function POST(request: NextRequest) {
   }
 
   // Issue.
-  const certificateNumber = newCourseCertificateNumber(course.title)
   const now = new Date().toISOString()
 
-  const { data: newCert, error: certError } = await supabaseAdmin
-    .from('certificates')
-    .insert({
-      user_id: user.id,
-      course_id: course.id,
-      certificate_number: certificateNumber,
-      grade_percentage: avgScore,
-      issued_at: now,
-      completion_date: now,
-    })
-    .select()
-    .single()
+  // The number ends in the millisecond, and titles that differ only by accents
+  // share a prefix, so two issued at the same instant can collide. The column
+  // is unique: try again with the next millisecond instead of failing.
+  let certificateNumber = ''
+  let newCert = null
+  let certError = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    certificateNumber = newCourseCertificateNumber(course.title, Date.now() + attempt)
+    const result = await supabaseAdmin
+      .from('certificates')
+      .insert({
+        user_id: user.id,
+        course_id: course.id,
+        certificate_number: certificateNumber,
+        grade_percentage: avgScore,
+        issued_at: now,
+        completion_date: now,
+      })
+      .select()
+      .single()
+    newCert = result.data
+    certError = result.error
+    const numberTaken = certError?.code === '23505' && /certificate_number/.test(`${certError.message} ${certError.details ?? ''}`)
+    if (!numberTaken) break
+  }
 
   if (certError) {
     console.error('Certificate issuance error:', certError)

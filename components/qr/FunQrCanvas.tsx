@@ -1,19 +1,24 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
-import { buildQrArt, drawQrArt, qrArtHeight, type QrArt, type QrStyle } from '@/lib/qr/art'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { buildQrArt, crispQrSize, drawQrArt, qrArtHeight, type QrArt, type QrStyle } from '@/lib/qr/art'
 
 interface FunQrCanvasProps {
   /** The link the code opens. */
   value: string
   look: QrStyle
-  /** Width on screen, in CSS pixels. With `fluid`, the code fills its parent instead and this only sets how finely it is drawn. */
+  /** Width on screen, in CSS pixels. Ignored when `moduleSize` is given. */
   size: number
-  /** Fill the parent's width (the parent decides the size, for example with responsive classes). */
-  fluid?: boolean
+  /**
+   * For a small code: CSS pixels per module. The code is then exactly that
+   * many pixels per module wide and drawn so each module is a whole number of
+   * device pixels. A small code scaled by an arbitrary amount reads back or
+   * not depending on where module edges fall between pixels.
+   */
+  moduleSize?: number
   /** Width of the drawing itself. Defaults to three times the screen size so it stays sharp on dense screens. */
   pixels?: number
-  /** Quiet zone in modules (4 unless the code is only a thumbnail). */
+  /** Quiet zone in modules (4 unless the code sits on a white card of its own). */
   margin?: number
   /** Caption drawn under the code when the look asks for one. */
   labelText?: string
@@ -21,6 +26,15 @@ interface FunQrCanvasProps {
   title?: string
   className?: string
 }
+
+function watchDensity(onChange: () => void): () => void {
+  // Zooming the page, or moving the window to another screen, changes it.
+  window.addEventListener('resize', onChange)
+  return () => window.removeEventListener('resize', onChange)
+}
+
+const readDensity = () => window.devicePixelRatio || 1
+const serverDensity = () => 1
 
 /**
  * A styled QR code drawn on a canvas, larger than it is shown so it stays
@@ -32,7 +46,7 @@ export default function FunQrCanvas({
   value,
   look,
   size,
-  fluid = false,
+  moduleSize,
   pixels,
   margin,
   labelText,
@@ -40,6 +54,7 @@ export default function FunQrCanvas({
   className,
 }: FunQrCanvasProps) {
   const ref = useRef<HTMLCanvasElement>(null)
+  const density = useSyncExternalStore(watchDensity, readDensity, serverDensity)
   const { shape, eyes, color, logo, label } = look
 
   const art = useMemo<QrArt | null>(() => {
@@ -52,7 +67,9 @@ export default function FunQrCanvas({
     }
   }, [value, shape, eyes, color, logo, label, margin, labelText])
 
-  const width = pixels ?? Math.max(size * 3, 256)
+  const crisp = art && moduleSize ? crispQrSize(art, moduleSize, density) : null
+  const shown = crisp ? crisp.css : size
+  const width = crisp ? crisp.pixels : (pixels ?? Math.max(size * 3, 256))
   const height = art ? qrArtHeight(art, width) : width
 
   useEffect(() => {
@@ -80,7 +97,7 @@ export default function FunQrCanvas({
       aria-label={title || undefined}
       aria-hidden={title ? undefined : true}
       className={className}
-      style={{ width: fluid ? '100%' : size, maxWidth: '100%', height: 'auto', display: 'block' }}
+      style={{ width: shown, maxWidth: crisp ? undefined : '100%', height: 'auto', display: 'block' }}
     />
   )
 }

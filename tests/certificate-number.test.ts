@@ -36,15 +36,29 @@ describe('certificate numbers', () => {
   })
 
   it('is what the issuing route and the verify pages use', () => {
-    expect(source('app/api/certificates/issue/route.ts')).toContain('newCourseCertificateNumber(course.title)')
+    expect(source('app/api/certificates/issue/route.ts')).toContain('newCourseCertificateNumber(course.title,')
     const page = source('app/verify/[certificateNumber]/page.tsx')
     expect(page).toContain('certificateNumberFromParam(resolvedParams.certificateNumber)')
     // The number is encoded for the API exactly once, from the decoded value.
     expect(page).toContain('`/api/verify/${encodeURIComponent(certificateNumber)}`')
     expect(page).not.toContain('encodeURIComponent(resolvedParams.certificateNumber)')
+    // The page title and the preview image receive the number already decoded, so they must not
+    // decode it again: "%2541I" in an address is the number "%41I", not "AI".
     for (const path of ['app/verify/[certificateNumber]/layout.tsx', 'app/verify/[certificateNumber]/opengraph-image.tsx']) {
-      expect(source(path)).toContain('certificateNumberFromParam((await params).certificateNumber)')
+      expect(source(path)).not.toContain('certificateNumberFromParam')
+      expect(source(path)).not.toContain('decodeURIComponent')
     }
+    expect(certificateNumberFromParam('SABITEK-%2541I-1')).toBe('SABITEK-%41I-1')
+  })
+
+  it('a number already taken is replaced by a fresh one instead of failing', () => {
+    const route = source('app/api/certificates/issue/route.ts')
+    expect(route).toMatch(/for \(let attempt = 0; attempt < 3; attempt\+\+\)/)
+    expect(route).toContain("certError?.code === '23505'")
+    expect(route).toContain('newCourseCertificateNumber(course.title, Date.now() + attempt)')
+    // Different instants give different numbers for the same title.
+    expect(newCourseCertificateNumber('École', 1)).toBe(newCourseCertificateNumber('Ecole', 1))
+    expect(newCourseCertificateNumber('École', 1)).not.toBe(newCourseCertificateNumber('Ecole', 2))
   })
 
   it('the certificate page builds its verify link in one place, encoded', () => {

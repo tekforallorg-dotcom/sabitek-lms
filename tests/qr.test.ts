@@ -12,6 +12,7 @@ import {
   alignmentCentres,
   alignmentPatterns,
   buildQrArt,
+  crispQrSize,
   drawQrArt,
   functionModules,
   parseQrStyle,
@@ -87,12 +88,18 @@ function canvasPixels(art: QrArt, pixels: number): { image: Pixels; drew: 'style
 }
 
 /** The real canvas drawing, scaled down to the width it is shown at, on a white page. */
-async function canvasShownAt(art: QrArt, drawn: number, shownAt: number): Promise<string | null> {
+async function canvasShownAt(
+  art: QrArt,
+  drawn: number,
+  shownAt: number,
+  frame: { white?: number; kernel?: 'lanczos3' | 'linear' } = {}
+): Promise<string | null> {
   const { image, drew } = canvasPixels(art, drawn)
   if (drew !== 'styled') return null
+  const white = frame.white ?? 4
   const shown = sharp(Buffer.from(image.data.buffer), { raw: { width: image.width, height: image.height, channels: 4 } })
-    .resize({ width: shownAt })
-    .extend({ top: 4, bottom: 4, left: 4, right: 4, background: '#ffffff' })
+    .resize({ width: shownAt, kernel: frame.kernel ?? 'lanczos3' })
+    .extend({ top: white, bottom: white, left: white, right: white, background: '#ffffff' })
   return read(await pixelsOf(shown))
 }
 
@@ -195,22 +202,64 @@ describe('as shown on screen', () => {
     expect(failures).toEqual([])
   }, 240_000)
 
-  it('the certificate code decodes at the sizes it is shown, for many certificate numbers', async () => {
+  it('the certificate code decodes as shown, on every kind of screen, for many certificate numbers', async () => {
     const failures: string[] = []
-    // A short abbreviation, the longest one, and an older number with a letter outside ASCII.
-    for (const letters of ['AI', 'ABCDE', '%E1%BB%8CA']) {
-      for (let i = 0; i < 34; i++) {
-        const value = `https://www.sabitek.app/verify/SABITEK-${letters}-${1760000000000 + i * 7919333}`
-        const art = buildQrArt(value, CERTIFICATE_QR_STYLE)
-        // The canvas is drawn 560 pixels wide. It is shown 112 pixels wide on a desktop screen, and
-        // 80 CSS pixels wide on a phone, which draws at least two device pixels for each (160).
-        for (const shownAt of [112, 160]) {
-          if ((await canvasShownAt(art, 560, shownAt)) !== value) failures.push(`${value} at ${shownAt}`)
+    const values: string[] = []
+    // A short abbreviation, the longest, the fallback, and an older number with a letter outside ASCII.
+    for (const letters of ['AI', 'ABCDE', 'COURSE', '%E1%BB%8CA']) {
+      for (let i = 0; i < 25; i++) values.push(`https://www.sabitek.app/verify/SABITEK-${letters}-${1760000000000 + i * 7919333}`)
+    }
+    // One that failed when the code was simply scaled to 112 pixels.
+    values.push('https://www.sabitek.app/verify/SABITEK-%E1%BB%8CA-1760451401981')
+
+    // As on the certificate page: two CSS pixels per module on phones, three from the `sm` width up.
+    //
+    // The decoder used here has isolated blind spots: one clean image, eight pixels to a module,
+    // read back in 81 of 90 framings and not in the other 9. A camera never sees one exact framing,
+    // so a code passes if it is read in any of three (the white around it varies), and first-framing
+    // misses are counted and kept under 2% so that a real problem, which fails nearly every code at
+    // a size, still fails here.
+    let shownCount = 0
+    let firstFramingMisses = 0
+    for (const [moduleSize, margin] of [[2, 1], [3, 2]]) {
+      for (const density of [1, 1.25, 1.5, 2, 2.625, 3]) {
+        for (const value of values) {
+          const art = buildQrArt(value, CERTIFICATE_QR_STYLE, { margin })
+          const { css, pixels } = crispQrSize(art, moduleSize, density)
+          // The browser shows the canvas at this many device pixels, smoothing with a linear filter.
+          const shown = Math.round(css * density)
+          shownCount++
+          let seen = false
+          for (const white of [4, 8, 12]) {
+            if ((await canvasShownAt(art, pixels, shown, { white, kernel: 'linear' })) === value) {
+              seen = true
+              break
+            }
+            if (white === 4) firstFramingMisses++
+          }
+          if (!seen) failures.push(`${value}: ${moduleSize}px modules at density ${density}`)
         }
       }
     }
     expect(failures).toEqual([])
-  }, 60_000)
+    expect(firstFramingMisses / shownCount).toBeLessThan(0.02)
+  }, 180_000)
+
+  it('sizes a small code in whole device pixels per module', () => {
+    const art = buildQrArt(CERTIFICATE, CERTIFICATE_QR_STYLE, { margin: 1 })
+    expect(art.width).toBe(35)
+    // Two CSS pixels per module: 70 pixels wide, which fits a column of a 320-pixel screen.
+    expect(crispQrSize(art, 2, 1)).toEqual({ css: 70, pixels: 70 })
+    expect(crispQrSize(art, 2, 2)).toEqual({ css: 70, pixels: 140 })
+    expect(crispQrSize(art, 2, 2.625)).toEqual({ css: 70, pixels: 175 })
+    expect(crispQrSize(art, 3, 1.5)).toEqual({ css: 105, pixels: 175 })
+    // Never less than one pixel per module, whatever the browser reports.
+    expect(crispQrSize(art, 2, 0)).toEqual({ css: 70, pixels: 70 })
+    for (const density of [1, 1.1, 1.25, 1.5, 1.75, 2, 2.625, 3, 3.5]) {
+      const { pixels } = crispQrSize(art, 2, density)
+      expect(pixels % art.width).toBe(0)
+    }
+  })
 
   it('the certificate PDF gets its own image, with the quiet zone, that decodes', async () => {
     // The helper asks the page for a canvas; give it a real one.
@@ -228,7 +277,8 @@ describe('as shown on screen', () => {
         for (const [x, y] of [[i, band], [band, i], [i, 599 - band], [599 - band, i]]) expect(isWhite(image, x, y)).toBe(true)
       }
     }
-    // Outside a browser, and for an empty link, there is no image.
+    // An empty link has no image, and neither does anything outside a browser.
+    expect(qrPngDataUrl('', CERTIFICATE_QR_STYLE, 600)).toBeNull()
     vi.stubGlobal('document', undefined)
     expect(qrPngDataUrl(INVITE, CERTIFICATE_QR_STYLE, 600)).toBeNull()
   })
@@ -288,37 +338,77 @@ describe('the canvas drawing the browser uses', () => {
     expect(read(image)).toBe(INVITE)
   })
 
-  it('falls back when the modules are left out, and leaves the canvas as it found it', () => {
-    for (const failAt of [1, 2, 3]) {
-      const art = artOf(INVITE, { ...QR_PRESETS[6].style, logo: true, label: true })
+  describe('when part of the drawing fails', () => {
+    const look: QrStyle = { ...QR_PRESETS[6].style, logo: true, label: true }
+
+    /** Draws with the page's own state set first, and one `fill` call made to misbehave. */
+    function drawWith(misbehave: (call: number) => 'skip' | 'throw' | null) {
+      const art = artOf(INVITE, look)
       const canvas = createCanvas(480, qrArtHeight(art, 480))
       const ctx = canvas.getContext('2d')
-      // The page's own drawing state, which the QR code must not disturb.
+      // A state the page saved earlier, then the state it is drawing with now.
+      ctx.setTransform(3, 0, 0, 3, 1, 1)
+      ctx.save()
       ctx.setTransform(2, 0, 0, 2, 5, 7)
-      ctx.globalAlpha = 0.5
       const fill = ctx.fill.bind(ctx) as (...args: unknown[]) => void
       let calls = 0
       ;(ctx as unknown as { fill: (...args: unknown[]) => void }).fill = (...args) => {
-        calls++
-        // 1: the modules silently not drawn. 2 and 3: a later layer throwing.
-        if (calls === failAt) {
-          if (failAt === 1) return
-          throw new Error('this browser cannot fill that')
-        }
+        const what = misbehave(++calls)
+        if (what === 'throw') throw new Error('this browser cannot fill that')
+        if (what === 'skip') return
         fill(...args)
       }
       const drew = drawQrArt(ctx as unknown as CanvasRenderingContext2D, art, 480)
-      expect(drew, `fill ${failAt}`).toBe('plain')
-      const matrix = ctx.getTransform()
-      expect([matrix.a, matrix.d, matrix.e, matrix.f]).toEqual([2, 2, 5, 7])
-      expect(ctx.globalAlpha).toBeCloseTo(0.5, 1)
-      // One restore too many, or too few, would show here: the state saved before is the one that comes back.
-      ctx.save()
+      // The state the page was drawing with is back...
+      const now = ctx.getTransform()
+      const current = [now.a, now.d, now.e, now.f]
+      // ...and exactly one saved state is under it: the page's own.
       ctx.restore()
-      expect(ctx.getTransform().a).toBe(2)
+      const under = ctx.getTransform()
+      const saved = [under.a, under.d, under.e, under.f]
+      const { data } = ctx.getImageData(0, 0, 480, canvas.height)
+      const decoded = read({ data: new Uint8ClampedArray(data), width: 480, height: canvas.height })
+      return { drew, current, saved, decoded, calls }
+    }
+
+    it('draws styled when nothing fails (the control for the cases below)', () => {
+      const result = drawWith(() => null)
+      expect(result.drew).toBe('styled')
+      expect(result.decoded).toBe(INVITE)
+      // Modules, eyes, and the two layers of the robot.
+      expect(result.calls).toBe(4)
+      expect(result.current).toEqual([2, 2, 5, 7])
+      expect(result.saved).toEqual([3, 3, 1, 1])
+    })
+
+    it('falls back to the plain code when a browser silently leaves the modules out', () => {
+      const result = drawWith((call) => (call === 1 ? 'skip' : null))
+      expect(result.drew).toBe('plain')
+      expect(result.decoded).toBe(INVITE)
+      expect(result.current).toEqual([2, 2, 5, 7])
+      expect(result.saved).toEqual([3, 3, 1, 1])
+    })
+
+    it('falls back and leaves the canvas as it found it when any layer throws, the clipped one included', () => {
+      for (const failing of [1, 2, 3, 4]) {
+        const result = drawWith((call) => (call === failing ? 'throw' : null))
+        expect(result.drew, `layer ${failing}`).toBe('plain')
+        expect(result.decoded, `layer ${failing}`).toBe(INVITE)
+        expect(result.current, `layer ${failing}`).toEqual([2, 2, 5, 7])
+        expect(result.saved, `layer ${failing}`).toEqual([3, 3, 1, 1])
+      }
+    })
+
+    it('draws at full strength whatever the page had set', () => {
+      const art = artOf(INVITE, look)
+      const canvas = createCanvas(480, qrArtHeight(art, 480))
+      const ctx = canvas.getContext('2d')
+      ctx.globalAlpha = 0.3
+      expect(drawQrArt(ctx as unknown as CanvasRenderingContext2D, art, 480)).toBe('styled')
+      expect(ctx.globalAlpha).toBeCloseTo(0.3, 1)
       const { data } = ctx.getImageData(0, 0, 480, canvas.height)
       expect(read({ data: new Uint8ClampedArray(data), width: 480, height: canvas.height })).toBe(INVITE)
-    }
+    })
   })
 })
 
