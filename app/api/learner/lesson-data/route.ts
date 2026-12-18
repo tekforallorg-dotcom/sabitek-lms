@@ -6,6 +6,7 @@ import { getSanitizedLessonQuiz } from '@/lib/quizzes/sanitize'
 import { checkCourseAccess } from '@/lib/course-access'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
 import { stripLessonBody } from '@/lib/access/lesson-payload'
+import { buildLessonSequence, computeLockMap } from '@/lib/lesson-gating'
 
 /**
  * GET /api/learner/lesson-data?courseSlug=&lessonSlug=
@@ -87,7 +88,7 @@ export async function GET(request: NextRequest) {
     // only. Sending every lesson's text and files made opening one lesson as
     // heavy as downloading the whole course, and put lessons that are still
     // locked into the browser.
-    const lessons = (lessonsRes.data || []).map((l) =>
+    let lessons = (lessonsRes.data || []).map((l) =>
       canView && l.slug === lessonSlug ? l : stripLessonBody(l)
     )
     const currentLesson = lessons.find((l) => l.slug === lessonSlug)
@@ -118,6 +119,31 @@ export async function GET(request: NextRequest) {
         : Promise.resolve({ locked: false, blocking: null } as Awaited<ReturnType<typeof getProgramLockForCourse>>),
     ])
 
+    // The locks the lesson page draws are enforced here as well. The page
+    // works them out from this payload and sends a learner away from a locked
+    // lesson, but by then the lesson's text, files and quiz had already been
+    // delivered. Same inputs and the same function as the page, so the two
+    // cannot disagree: a lesson is open once it is completed, or once every
+    // lesson before it is completed and its quiz passed. A course still locked
+    // behind an earlier course in the learner's program counts as locked too.
+    // Instructors are never locked.
+    const completedIds = new Set((progressRes.data || []).map((p) => p.lesson_id))
+    const passedQuizIds = new Set(
+      (attemptsRes.data || []).filter((a) => a.passed).map((a) => a.lesson_id)
+    )
+    const lockMap = computeLockMap(
+      buildLessonSequence(lessons, modulesRes.data || []),
+      completedIds,
+      new Set(quizData.quizLessonIds),
+      passedQuizIds
+    )
+    const lessonLocked =
+      !isInstructor && (programLock.locked || !!lockMap.get(currentLesson.id)?.locked)
+    if (lessonLocked) {
+      const lockedId = currentLesson.id
+      lessons = lessons.map((l) => (l.id === lockedId ? stripLessonBody(l) : l))
+    }
+
     const notesData = notesRes.data
     const noteText = notesData
       ? notesData.notes || notesData.content || ''
@@ -137,7 +163,7 @@ export async function GET(request: NextRequest) {
       modules: modulesRes.data || [],
       completedLessonIds: (progressRes.data || []).map((p) => p.lesson_id),
       notes: notesData ? { id: notesData.id, content: noteText } : null,
-      quiz: canView ? quizData.quiz : null,
+      quiz: canView && !lessonLocked ? quizData.quiz : null,
       quizLessonIds: quizData.quizLessonIds,
       attempts: attemptsRes.data || [],
       programLock: programLock.locked

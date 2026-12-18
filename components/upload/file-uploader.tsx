@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase'
 import { Upload, X, File } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
+import { unguessableName } from '@/lib/upload-name'
 
 interface FileUploaderProps {
   label: string
@@ -44,8 +45,10 @@ export default function FileUploader({
         throw new Error('File size must be less than 50MB.')
       }
 
-      const fileExt = file.name.split('.').pop()
-      const uniqueFileName = `${Math.random()}.${fileExt}`
+      // The bucket serves a file to anyone who has its exact address, so the
+      // name is the only thing standing between a course file and a stranger.
+      const fileExt = (file.name.split('.').pop() || 'bin').toLowerCase()
+      const uniqueFileName = `${unguessableName()}.${fileExt}`
       const filePath = `${folder}/${uniqueFileName}`
       
       console.log('Uploading to:', filePath)

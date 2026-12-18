@@ -5484,6 +5484,10 @@ export type Database = {
         Args: { p_program_id: string; p_user_id: string }
         Returns: boolean
       }
+      can_open_lesson: {
+        Args: { p_lesson_id: string; p_user: string }
+        Returns: boolean
+      }
       can_read_course: {
         Args: { p_course: string; p_user: string }
         Returns: boolean

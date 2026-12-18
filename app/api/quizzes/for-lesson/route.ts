@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
 import { getSanitizedLessonQuiz } from '@/lib/quizzes/sanitize'
+import { isLessonLocked } from '@/lib/access/lesson-open'
 
 /**
  * Sanitized quiz delivery: learners get questions WITHOUT correct answers
@@ -35,7 +36,11 @@ export async function GET(request: NextRequest) {
 
     const { quiz, quizLessonIds } = await getSanitizedLessonQuiz(courseId, lessonId)
 
-    return NextResponse.json({ quiz, quizLessonIds })
+    // Which lessons carry a quiz is part of the outline. The questions are
+    // not: they belong to a lesson the learner has reached.
+    const locked = quiz ? await isLessonLocked(userData.user.id, lessonId) : false
+
+    return NextResponse.json({ quiz: locked ? null : quiz, quizLessonIds })
   } catch (error) {
     console.error('for-lesson quiz error:', error)
     return NextResponse.json({ error: 'Failed to load quiz' }, { status: 500 })
