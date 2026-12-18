@@ -99,6 +99,13 @@ describe('certificate numbers', () => {
     })
 
     it('tries the next millisecond when the number is taken, and returns the insert that worked', async () => {
+      const once = await issue([
+        { data: null, error: taken },
+        { data: { id: 2 }, error: null },
+      ])
+      expect(once.numbers).toEqual(['SABITEK-AL-1000', 'SABITEK-AL-1001'])
+      expect(once.result).toEqual({ data: { id: 2 }, error: null })
+
       const { numbers, result } = await issue([
         { data: null, error: taken },
         { data: null, error: taken },
