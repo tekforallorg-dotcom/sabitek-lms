@@ -8,62 +8,8 @@ import {
   getProtectedArea,
 } from '@/lib/route-access'
 import { loadAreaFacts } from '@/lib/route-access.server'
-import {
-  rateLimit,
-  RATE_LIMIT_STRICT,
-  RATE_LIMIT_AI,
-  RATE_LIMIT_AUTH,
-  RATE_LIMIT_STANDARD,
-  type RateLimitConfig,
-} from '@/lib/rate-limit'
-
-/**
- * Get client identifier for rate limiting
- * Uses IP address, falls back to a generic key
- */
-function getClientIdentifier(request: NextRequest): string {
-  const forwardedFor = request.headers.get('x-forwarded-for')
-  const realIp = request.headers.get('x-real-ip')
-  const ip = forwardedFor?.split(',')[0]?.trim() || realIp || 'anonymous'
-  return ip
-}
-
-/**
- * Determine rate limit config based on path
- */
-function getRateLimitConfig(pathname: string): RateLimitConfig | null {
-  // Strict: Payment/billing endpoints
-  if (
-    pathname.startsWith('/api/billing') ||
-    pathname.startsWith('/api/wallet')
-  ) {
-    return RATE_LIMIT_STRICT
-  }
-
-  // Auth: Authentication endpoints
-  if (pathname.startsWith('/api/auth')) {
-    return RATE_LIMIT_AUTH
-  }
-
-  // AI: Expensive AI operations
-  if (
-    pathname.startsWith('/api/sabibot') ||
-    pathname.startsWith('/api/sabiquiz/generate') ||
-    pathname.startsWith('/api/sabiadvisor/recommend') ||
-    pathname.startsWith('/api/advisor') ||
-    pathname.startsWith('/api/ai')
-  ) {
-    return RATE_LIMIT_AI
-  }
-
-  // Standard: Other API routes
-  if (pathname.startsWith('/api/')) {
-    return RATE_LIMIT_STANDARD
-  }
-
-  // No rate limiting for non-API routes
-  return null
-}
+import { decideRequest } from '@/lib/request-identity'
+import { callers } from '@/lib/request-identity.server'
 
 /** Page prefixes that require a signed-in user. */
 const PROTECTED_PREFIXES = [
@@ -81,36 +27,34 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
 
   // ── API routes: rate limiting only (they auth via Bearer tokens) ──
-  const rateLimitConfig = getRateLimitConfig(pathname)
+  // A signed-in person is counted on their own; everyone else by address.
+  // See lib/request-identity.ts for why (a school shares one address).
+  const verdict = await decideRequest(pathname, request.method, request.headers, callers.resolve)
 
-  if (rateLimitConfig) {
-    const identifier = getClientIdentifier(request)
-    const key = `${identifier}:${pathname.split('/').slice(0, 4).join('/')}`
-
-    const result = rateLimit(key, rateLimitConfig)
-
-    if (!result.success) {
+  if (verdict) {
+    if (!verdict.allowed) {
+      const retryAfter = Math.max(1, Math.ceil((verdict.resetAt - Date.now()) / 1000))
       return NextResponse.json(
         {
           error: 'Too many requests',
-          retryAfter: Math.ceil((result.resetAt - Date.now()) / 1000),
+          retryAfter,
         },
         {
           status: 429,
           headers: {
-            'X-RateLimit-Limit': result.limit.toString(),
+            'X-RateLimit-Limit': verdict.limit.toString(),
             'X-RateLimit-Remaining': '0',
-            'X-RateLimit-Reset': result.resetAt.toString(),
-            'Retry-After': Math.ceil((result.resetAt - Date.now()) / 1000).toString(),
+            'X-RateLimit-Reset': verdict.resetAt.toString(),
+            'Retry-After': retryAfter.toString(),
           },
         }
       )
     }
 
     const response = NextResponse.next()
-    response.headers.set('X-RateLimit-Limit', result.limit.toString())
-    response.headers.set('X-RateLimit-Remaining', result.remaining.toString())
-    response.headers.set('X-RateLimit-Reset', result.resetAt.toString())
+    response.headers.set('X-RateLimit-Limit', verdict.limit.toString())
+    response.headers.set('X-RateLimit-Remaining', verdict.remaining.toString())
+    response.headers.set('X-RateLimit-Reset', verdict.resetAt.toString())
     response.headers.set('x-middleware-cache', 'no-cache')
 
     return response

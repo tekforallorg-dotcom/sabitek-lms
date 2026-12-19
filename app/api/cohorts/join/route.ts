@@ -5,14 +5,17 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { beginClassCodeCheck, CLASS_CODE_LOOKUP_DEADLINE_MS, type GuessOutcome } from '@/lib/request-identity'
 
 
 const joinByCodeSchema = z.object({
   access_code: z
     .string()
+    // Trim first: spaces alone are not a code.
+    .trim()
     .min(1, 'Access code is required')
     .max(32, 'Access code is too long')
-    .transform((v) => v.trim().toUpperCase()),
+    .transform((v) => v.toUpperCase()),
 })
 
 /**
@@ -34,22 +37,55 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const { access_code } = joinByCodeSchema.parse(body)
 
-    // Find cohort by access code
-    const { data: cohort, error: cohortError } = await supabaseAdmin
-      .from('cohorts')
-      .select(`
-        id,
-        name,
-        status,
-        enrollment_mode,
-        access_code,
-        seat_limit,
-        program_id
-      `)
-      .eq('access_code', access_code)
-      .single()
+    // Wrong codes are counted per address across every way of joining by code.
+    // The try takes its place before the lookup, so requests sent together
+    // cannot all slip under the limit.
+    const guess = beginClassCodeCheck(request.headers, access_code)
+    if (guess.verdict === 'refused') {
+      return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
+    }
+    if (guess.verdict === 'wrong') {
+      // Found wrong a moment ago from this address: the same answer, without asking the database again.
+      return ApiErrors.badRequest('Invalid access code. Please check and try again.')
+    }
 
-    if (cohortError || !cohort) {
+    // Find cohort by access code
+    let outcome: GuessOutcome = 'unknown'
+    let cohort
+    try {
+      const { data, error: cohortError } = await supabaseAdmin
+        .from('cohorts')
+        .select(`
+          id,
+          name,
+          status,
+          enrollment_mode,
+          access_code,
+          seat_limit,
+          program_id
+        `)
+        .eq('access_code', access_code)
+        // The lookup is cancelled before the place this try holds can run out.
+        .abortSignal(AbortSignal.timeout(CLASS_CODE_LOOKUP_DEADLINE_MS))
+        // No `limit(1)`: codes are not unique in the database, and picking one of
+        // two classes with the same code could put a pupil in the wrong school.
+        .maybeSingle()
+      if (cohortError) {
+        // The database could not answer, or more than one class has this code.
+        // Neither is a wrong code, and neither is counted as one.
+        console.error('POST /api/cohorts/join lookup error:', cohortError)
+        if (cohortError.code === 'PGRST116') {
+          return ApiErrors.conflict('This code is used by more than one class. Ask your teacher for a new code.')
+        }
+        return ApiErrors.internal('We could not check that code. Please try again.')
+      }
+      cohort = data
+      outcome = cohort ? 'right' : 'wrong'
+    } finally {
+      guess.settle(outcome)
+    }
+
+    if (!cohort) {
       return ApiErrors.badRequest('Invalid access code. Please check and try again.')
     }
 

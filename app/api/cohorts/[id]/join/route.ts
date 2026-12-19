@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { beginClassCodeCheck, normalizeClassCode } from '@/lib/request-identity'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
@@ -203,12 +204,23 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
       /* ─── ACCESS_CODE: validate code, create active row ─── */
       case 'access_code': {
-        if (!cohort.access_code) {
+        if (!cohort.access_code?.trim()) {
           return ApiErrors.badRequest('This cohort does not have an access code configured')
         }
+        if (!input.access_code.trim()) {
+          return ApiErrors.badRequest('Invalid access code')
+        }
 
-        // Validate code (case-insensitive comparison)
-        if (cohort.access_code.toLowerCase() !== input.access_code.toLowerCase()) {
+        // Validate code (case-insensitive comparison). Wrong codes are counted
+        // per address across every way of joining by code.
+        const guess = beginClassCodeCheck(request.headers, input.access_code, { scope: cohort.id })
+        if (guess.verdict === 'refused') {
+          return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
+        }
+        const rightCode =
+          guess.verdict === 'check' && normalizeClassCode(cohort.access_code) === normalizeClassCode(input.access_code)
+        if (guess.verdict === 'check') guess.settle(rightCode ? 'right' : 'wrong')
+        if (!rightCode) {
           return ApiErrors.badRequest('Invalid access code')
         }
 

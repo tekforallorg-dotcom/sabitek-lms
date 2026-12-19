@@ -20,11 +20,13 @@ export async function GET(
     return NextResponse.json({ error: 'invalid' }, { status: 400 })
   }
 
+  // The sign-up page asks this for every invite link, including class invites
+  // that are not team invites, so "not found" here is ordinary and not counted.
   const { data: invite } = await supabaseAdmin
     .from('institution_invites')
     .select('id, email, role, status, expires_at, max_uses, use_count, institution:institutions(name, slug, status)')
     .eq('token', token)
-    .single()
+    .maybeSingle()
 
   if (!invite) return NextResponse.json({ error: 'invalid' }, { status: 404 })
 
