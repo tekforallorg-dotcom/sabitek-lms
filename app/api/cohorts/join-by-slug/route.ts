@@ -58,11 +58,21 @@ export async function POST(request: NextRequest) {
     }
     if (cohort.enrollment_mode === 'access_code') {
       // Wrong codes are counted per address across every way of joining by code.
-      const guess = beginClassCodeCheck(request.headers, typeof access_code === 'string' ? access_code : '')
+      // Both sides must be real text before anything is compared. A class whose
+      // code was never saved must not be opened by sending a blank.
+      const configured = typeof cohort.access_code === 'string' ? cohort.access_code.trim() : ''
+      const typed = typeof access_code === 'string' ? access_code.trim() : ''
+      if (!configured) {
+        return NextResponse.json({ error: 'This class has no access code yet. Ask your teacher.' }, { status: 400 })
+      }
+      if (!typed) {
+        return NextResponse.json({ error: 'That access code is not correct' }, { status: 400 })
+      }
+      const guess = beginClassCodeCheck(request.headers, typed, { scope: cohort.id })
       if (!guess.allowed) {
         return NextResponse.json({ error: 'Too many wrong tries. Wait a minute and try again.' }, { status: 429 })
       }
-      const rightCode = !!access_code && access_code.trim().toUpperCase() === (cohort.access_code || '').toUpperCase()
+      const rightCode = typed.toUpperCase() === configured.toUpperCase()
       guess.settle(rightCode ? 'right' : 'wrong')
       if (!rightCode) {
         return NextResponse.json({ error: 'That access code is not correct' }, { status: 400 })

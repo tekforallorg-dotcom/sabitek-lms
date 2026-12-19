@@ -29,9 +29,8 @@
  * pupil's dashboard away whenever the sign-in service is slow.
  */
 import {
-  giveBack,
   rateLimit,
-  usedSoFar,
+  reserve,
   RATE_LIMIT_AI,
   RATE_LIMIT_AUTH,
   RATE_LIMIT_PERSON_READ,
@@ -44,8 +43,12 @@ import {
 export type Caller =
   /** A session the sign-in service confirmed. */
   | { kind: 'person'; key: string }
-  /** Nobody signed in, or a token the sign-in service refused. */
-  | { kind: 'address'; key: string }
+  /**
+   * Nobody signed in, or credentials that are definitely not a session
+   * (`presented`): a token the sign-in service refused, one long past its
+   * expiry, or text that is not a token at all.
+   */
+  | { kind: 'address'; key: string; presented?: boolean }
   /** A token that looks real but could not be checked right now. `retryAt` is when it is worth trying again. */
   | { kind: 'unverified'; key: string; retryAt?: number }
 
@@ -70,6 +73,9 @@ export const VERIFY_WAIT_MS = 2000
 /**
  * Our clock and the sign-in service's may differ by a little. A token is only
  * treated as expired without asking once it is this far past its expiry.
+ * Inside that minute the sign-in service's answer is what counts: if it still
+ * confirms the session, the caller is that person (and the handler asks the
+ * sign-in service again for itself).
  */
 const CLOCK_LEEWAY_MS = 60_000
 
@@ -202,7 +208,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     id: string,
     token: string,
     expiresAt: number,
-    budgetKey: string
+    giveBack: () => void
   ): Promise<string | null | undefined> {
     const check = deps
       .verifyToken(token)
@@ -210,7 +216,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
         (userId) => {
           remember(id, userId, expiresAt)
           // A confirmed session costs the address nothing.
-          if (userId) giveBack(budgetKey)
+          if (userId) giveBack()
           return userId
         },
         () => undefined
@@ -224,19 +230,23 @@ export function createCallerResolver(deps: CallerResolverDeps) {
   async function resolve(headers: Headers, scope = 'any'): Promise<Caller> {
     const address = addressOf(headers)
     const byAddress: Caller = { kind: 'address', key: `ip:${address}` }
+    // Signed out, but something was sent as credentials. A handler would spend a
+    // call to the sign-in service finding out it is worthless, so these requests
+    // do not get the large shared allowance for reads (see decideRequest).
+    const refused: Caller = { kind: 'address', key: `ip:${address}`, presented: true }
     const unverified: Caller = { kind: 'unverified', key: `ip:${address}` }
 
     const { token, ambiguous } = sessionTokenOf(headers)
     if (ambiguous) return unverified
-    if (!token) return byAddress
+    if (!token) return headers.get('authorization')?.trim() ? refused : byAddress
     const expiresAt = tokenExpiry(token)
     // A token well past its expiry is refused by every handler, so its sender is signed out.
-    if (expiresAt === null || expiresAt + CLOCK_LEEWAY_MS <= now()) return byAddress
+    if (expiresAt === null || expiresAt + CLOCK_LEEWAY_MS <= now()) return refused
 
     const id = await fingerprint(token)
     const known = remembered.get(id)
     if (known && known.until > now()) {
-      return known.userId ? { kind: 'person', key: `user:${known.userId}` } : byAddress
+      return known.userId ? { kind: 'person', key: `user:${known.userId}` } : refused
     }
 
     let pending = inFlight.get(id)
@@ -245,10 +255,9 @@ export function createCallerResolver(deps: CallerResolverDeps) {
       // Checking costs a call to the sign-in service, so an address gets a budget of
       // them for each kind of call. Refused tokens on one kind (a flood of invented
       // tokens at the AI endpoints, say) do not stop new sessions being checked on another.
-      const budgetKey = `verify:${scope}:${address}`
-      const budget = rateLimit(budgetKey, VERIFY_BUDGET)
+      const budget = reserve(`verify:${scope}:${address}`, VERIFY_BUDGET)
       if (!budget.success) return { ...unverified, retryAt: budget.resetAt }
-      pending = startCheck(id, token, expiresAt, budgetKey)
+      pending = startCheck(id, token, expiresAt, budget.giveBack)
     }
 
     // Wait a bounded time. The check itself keeps running and is shared by later requests.
@@ -257,8 +266,9 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     timer.cancel()
 
     if (userId === undefined) return unverified
-    if (userId === null) return byAddress
-    // The token ran out while it was being checked: the answer is already stale.
+    if (userId === null) return refused
+    // The token ran out (by more than the allowance for clock differences) while
+    // it was being checked: the answer is already stale.
     if (expiresAt + CLOCK_LEEWAY_MS <= now()) return unverified
     return { kind: 'person', key: `user:${userId}` }
   }
@@ -415,7 +425,15 @@ export async function decideRequest(
     return { allowed: false, limit: allowance.config.limit, resetAt: caller.retryAt ?? now() + 5000 }
   }
 
-  const result = rateLimit(`${caller.key}:${pathGroup(pathname)}:${allowance.bucket}`, allowance.config)
+  // Credentials that are definitely not a session, sent with a read. The large
+  // shared allowance is for a school reading while signed out; these requests
+  // would each make the handler ask the sign-in service about a worthless
+  // token, so they keep the old tight allowance.
+  const worthless = caller.kind === 'address' && caller.presented === true && allowance.bucket === 'read'
+  const config = worthless ? RATE_LIMIT_STANDARD : allowance.config
+  const bucket = worthless ? 'refused' : allowance.bucket
+
+  const result = rateLimit(`${caller.key}:${pathGroup(pathname)}:${bucket}`, config)
   return result.success
     ? { allowed: true, limit: result.limit, remaining: result.remaining, resetAt: result.resetAt }
     : { allowed: false, limit: result.limit, resetAt: result.resetAt }
@@ -423,28 +441,63 @@ export async function decideRequest(
 
 // ── Wrong class codes ──
 
-/** Wrong class codes one address may send per minute, across every route that checks one. */
+/** Different wrong class codes one address may send per minute, across every route that checks one. */
 const CLASS_CODE_TRIES = RATE_LIMIT_STANDARD
-/** A check that never reported back stops holding its place after this long. */
-const CHECK_HELD_FOR_MS = 30_000
-const MAX_ADDRESSES_CHECKING = 5000
+/**
+ * How long a route may spend looking a code up. The route cancels its lookup
+ * at this point, so no lookup outlives the place it holds.
+ */
+export const CLASS_CODE_LOOKUP_DEADLINE_MS = 8_000
+/** A try that never reported back stops holding its place after this long. Well past the lookup deadline. */
+const CHECK_HELD_FOR_MS = 60_000
+const SWEEP_ABOVE = 5000
+/** Addresses that may be part-way through guessing at once on one server. Past this, new ones are refused. */
+const MAX_ADDRESSES_GUESSING = 20_000
 
-/** Codes being checked right now, per address. Identical codes share one place. */
-const codesBeingChecked = new Map<string, Map<string, { waiting: number; since: number }>>()
+interface Reservation {
+  waiting: number
+  since: number
+}
+interface AddressGuesses {
+  /** Codes being checked right now. Identical codes share one place. */
+  checking: Map<string, Reservation>
+  /** Codes already found wrong, and until when each one counts. */
+  wrong: Map<string, number>
+}
+const guessesByAddress = new Map<string, AddressGuesses>()
+
+function prune(state: AddressGuesses, at: number) {
+  for (const [guess, entry] of state.checking) if (entry.since + CHECK_HELD_FOR_MS <= at) state.checking.delete(guess)
+  for (const [guess, until] of state.wrong) if (until <= at) state.wrong.delete(guess)
+}
+
+/** How many different wrong class codes this address has on its count right now. */
+export function wrongClassCodesSoFar(headers: Headers, now: () => number = Date.now): number {
+  const state = guessesByAddress.get(addressOf(headers))
+  if (!state) return 0
+  prune(state, now())
+  return state.wrong.size
+}
 
 export type GuessOutcome = 'right' | 'wrong' | 'unknown'
 
 /**
  * Guessing a class code (8 characters, about 40 bits) is limited by counting
- * wrong tries per address, on one counter for every route that checks a code.
- * A right answer costs nothing, so a whole class typing the correct code is
- * never slowed, while a group of accounts behind one address cannot share out
- * the guessing.
+ * DIFFERENT wrong codes per address, on one count for every route that checks
+ * a code. A right answer costs nothing, so a whole class typing the correct
+ * code is never slowed, while a group of accounts behind one address cannot
+ * share out the guessing.
  *
- * A try takes its place BEFORE the code is looked up and gives it back when
- * the answer is in. Otherwise many requests sent at the same moment would all
- * see "29 wrong so far" and all get a look. Requests carrying the same code
- * share one place, so a class sending the right code together is one try.
+ *  - The same wrong code counts once a minute however many people send it.
+ *    Thirty pupils copying one typo from the board are one wrong try, not
+ *    thirty, and the corrected code still works straight away.
+ *  - A try takes its place BEFORE the code is looked up and gives it back when
+ *    the answer is in. Otherwise many requests sent at the same moment would
+ *    all see "29 wrong so far" and all get a look. Requests carrying the same
+ *    code share one place.
+ *  - `scope` is the cohort the code is being tried against, when the route
+ *    checks one cohort (its page or its id). The same text tried against two
+ *    cohorts is two guesses.
  *
  * `settle` must be called with what happened: `wrong` is counted, `right` and
  * `unknown` (the database could not answer) are not.
@@ -462,47 +515,63 @@ export type GuessOutcome = 'right' | 'wrong' | 'unknown'
 export function beginClassCodeCheck(
   headers: Headers,
   code: string,
-  now: () => number = Date.now
+  options: { scope?: string; now?: () => number } = {}
 ): { allowed: boolean; settle: (outcome: GuessOutcome) => void } {
+  const now = options.now ?? Date.now
   const address = addressOf(headers)
-  const counter = `miss:class_code:${address}`
-  const typed = code.trim().toUpperCase()
+  const guess = `${options.scope ?? ''}:${code.trim().toUpperCase()}`
+  const refused = { allowed: false, settle: () => {} }
 
-  if (codesBeingChecked.size > MAX_ADDRESSES_CHECKING) {
-    for (const [key, codes] of codesBeingChecked) {
-      for (const [value, entry] of codes) if (entry.since + CHECK_HELD_FOR_MS <= now()) codes.delete(value)
-      if (codes.size === 0) codesBeingChecked.delete(key)
+  let state = guessesByAddress.get(address)
+  if (state) prune(state, now())
+  if (!state) {
+    if (guessesByAddress.size > SWEEP_ABOVE) {
+      for (const [key, other] of guessesByAddress) {
+        prune(other, now())
+        if (other.checking.size === 0 && other.wrong.size === 0) guessesByAddress.delete(key)
+      }
+    }
+    if (guessesByAddress.size >= MAX_ADDRESSES_GUESSING) return refused
+    state = { checking: new Map(), wrong: new Map() }
+    guessesByAddress.set(address, state)
+  }
+
+  const sameCode = state.checking.get(guess)
+  if (!sameCode && !state.wrong.has(guess)) {
+    // Places in use: different wrong codes this minute, plus different codes being checked now.
+    let inUse = state.wrong.size
+    for (const key of state.checking.keys()) if (!state.wrong.has(key)) inUse++
+    if (inUse >= CLASS_CODE_TRIES.limit) {
+      if (state.checking.size === 0 && state.wrong.size === 0) guessesByAddress.delete(address)
+      return refused
     }
   }
 
-  let checking = codesBeingChecked.get(address)
-  if (checking) {
-    for (const [value, entry] of checking) if (entry.since + CHECK_HELD_FOR_MS <= now()) checking.delete(value)
-  }
+  const reservation: Reservation = sameCode ?? { waiting: 0, since: now() }
+  reservation.waiting++
+  if (!sameCode) state.checking.set(guess, reservation)
 
-  const sameCode = checking?.get(typed)
-  if (!sameCode && usedSoFar(counter) + (checking?.size ?? 0) >= CLASS_CODE_TRIES.limit) {
-    return { allowed: false, settle: () => {} }
-  }
-
-  if (!checking) {
-    checking = new Map()
-    codesBeingChecked.set(address, checking)
-  }
-  if (sameCode) sameCode.waiting++
-  else checking.set(typed, { waiting: 1, since: now() })
-
-  const held = checking
   let settled = false
   return {
     allowed: true,
     settle(outcome) {
       if (settled) return
       settled = true
-      const entry = held.get(typed)
-      if (entry && --entry.waiting <= 0) held.delete(typed)
-      if (held.size === 0 && codesBeingChecked.get(address) === held) codesBeingChecked.delete(address)
-      if (outcome === 'wrong') rateLimit(counter, CLASS_CODE_TRIES)
+      reservation.waiting--
+      let current = guessesByAddress.get(address)
+      // Give the place back only if it is still this try's own: a try that reports
+      // back late must not take away the place of a newer try for the same code.
+      if (current && current.checking.get(guess) === reservation && reservation.waiting <= 0) {
+        current.checking.delete(guess)
+      }
+      if (outcome === 'wrong') {
+        if (!current) {
+          current = { checking: new Map(), wrong: new Map() }
+          guessesByAddress.set(address, current)
+        }
+        if (!current.wrong.has(guess)) current.wrong.set(guess, now() + CLASS_CODE_TRIES.windowSeconds * 1000)
+      }
+      if (current && current.checking.size === 0 && current.wrong.size === 0) guessesByAddress.delete(address)
     },
   }
 }

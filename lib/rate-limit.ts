@@ -123,10 +123,37 @@ export function usedSoFar(identifier: string): number {
   return entry && entry.resetAt >= Date.now() ? entry.count : 0
 }
 
-/** Take one use back, for something that was counted up front and turned out not to need counting. */
-export function giveBack(identifier: string): void {
-  const entry = store.get(identifier)
-  if (entry && entry.resetAt >= Date.now() && entry.count > 0) entry.count--
+/**
+ * Take one place on a counter for something that is still in progress. Unlike
+ * rateLimit, a refusal adds nothing to the count, and the place can be given
+ * back. Giving back only touches the window the place was taken in: a place
+ * taken just before the minute turns is not handed back to the next minute.
+ */
+export function reserve(
+  identifier: string,
+  config: RateLimitConfig
+): { success: boolean; resetAt: number; giveBack: () => void } {
+  cleanup()
+  const now = Date.now()
+  let entry = store.get(identifier)
+  if (!entry || entry.resetAt < now) {
+    entry = { count: 0, resetAt: now + config.windowSeconds * 1000 }
+    store.set(identifier, entry)
+  }
+  if (entry.count >= config.limit) return { success: false, resetAt: entry.resetAt, giveBack: () => {} }
+
+  entry.count++
+  const taken = entry
+  let returned = false
+  return {
+    success: true,
+    resetAt: entry.resetAt,
+    giveBack() {
+      if (returned) return
+      returned = true
+      if (store.get(identifier) === taken && taken.count > 0) taken.count--
+    },
+  }
 }
 
 // ============================================

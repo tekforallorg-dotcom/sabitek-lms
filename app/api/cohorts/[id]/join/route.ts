@@ -204,17 +204,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
       /* ─── ACCESS_CODE: validate code, create active row ─── */
       case 'access_code': {
-        if (!cohort.access_code) {
+        if (!cohort.access_code?.trim()) {
           return ApiErrors.badRequest('This cohort does not have an access code configured')
+        }
+        if (!input.access_code.trim()) {
+          return ApiErrors.badRequest('Invalid access code')
         }
 
         // Validate code (case-insensitive comparison). Wrong codes are counted
         // per address across every way of joining by code.
-        const guess = beginClassCodeCheck(request.headers, input.access_code)
+        const guess = beginClassCodeCheck(request.headers, input.access_code, { scope: cohort.id })
         if (!guess.allowed) {
           return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
         }
-        const rightCode = cohort.access_code.toLowerCase() === input.access_code.toLowerCase()
+        const rightCode = cohort.access_code.trim().toLowerCase() === input.access_code.trim().toLowerCase()
         guess.settle(rightCode ? 'right' : 'wrong')
         if (!rightCode) {
           return ApiErrors.badRequest('Invalid access code')

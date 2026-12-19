@@ -5,7 +5,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { beginClassCodeCheck, type GuessOutcome } from '@/lib/request-identity'
+import { beginClassCodeCheck, CLASS_CODE_LOOKUP_DEADLINE_MS, type GuessOutcome } from '@/lib/request-identity'
 
 
 const joinByCodeSchema = z.object({
@@ -59,11 +59,18 @@ export async function POST(request: NextRequest) {
           program_id
         `)
         .eq('access_code', access_code)
-        .limit(1)
+        // The lookup is cancelled before the place this try holds can run out.
+        .abortSignal(AbortSignal.timeout(CLASS_CODE_LOOKUP_DEADLINE_MS))
+        // No `limit(1)`: codes are not unique in the database, and picking one of
+        // two classes with the same code could put a pupil in the wrong school.
         .maybeSingle()
       if (cohortError) {
-        // The database could not answer. That is not a wrong code and is not counted as one.
+        // The database could not answer, or more than one class has this code.
+        // Neither is a wrong code, and neither is counted as one.
         console.error('POST /api/cohorts/join lookup error:', cohortError)
+        if (cohortError.code === 'PGRST116') {
+          return ApiErrors.conflict('This code is used by more than one class. Ask your teacher for a new code.')
+        }
         return ApiErrors.internal('We could not check that code. Please try again.')
       }
       cohort = data

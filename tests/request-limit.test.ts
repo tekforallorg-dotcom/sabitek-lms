@@ -3,9 +3,9 @@ import { join, relative, sep } from 'node:path'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  giveBack,
   isRateLimited,
   rateLimit,
+  reserve,
   usedSoFar,
   RATE_LIMIT_AI,
   RATE_LIMIT_AUTH,
@@ -15,6 +15,7 @@ import {
   RATE_LIMIT_STRICT,
 } from '@/lib/rate-limit'
 import {
+  CLASS_CODE_LOOKUP_DEADLINE_MS,
   HANDLER_READINGS,
   MAX_CHECKS_RUNNING,
   VERIFY_BUDGET,
@@ -29,6 +30,7 @@ import {
   sessionTokenOf,
   tokenExpiry,
   userIdFromAuthResult,
+  wrongClassCodesSoFar,
   type Caller,
 } from '@/lib/request-identity'
 
@@ -51,7 +53,7 @@ const db = vi.hoisted(() => ({
 vi.mock('@/lib/supabase-admin', () => {
   const query = (table: string) => {
     const chain: Record<string, unknown> = {}
-    for (const step of ['select', 'eq', 'in', 'limit', 'order']) chain[step] = () => chain
+    for (const step of ['select', 'eq', 'in', 'limit', 'order', 'abortSignal']) chain[step] = () => chain
     const answer = () => {
       if (table === 'cohorts') {
         db.cohortLookups++
@@ -193,12 +195,30 @@ describe('reading the request', () => {
     }
     headers.push(mine, `Bearer ${mine}`, `Bearer  ${mine}`, `Bearer ${mine} `, `Bearer Bearer ${mine}`, `Token ${mine}`)
 
+    // The handlers' own expressions, written out here from the source so this
+    // test does not take the limiter's word for what a handler does.
+    const asHandlersReadIt: Array<(authHeader: string) => string | null> = [
+      (authHeader) => (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null),
+      (authHeader) => {
+        const m = authHeader.match(/^Bearer\s+(.+)$/i)
+        return m ? m[1] : null
+      },
+      (authHeader) => authHeader.replace('Bearer ', ''),
+      (authHeader) => authHeader.replace(/^Bearer\s+/i, ''),
+    ]
+    expect(source('lib/validations/index.ts')).toContain('return authHeader.slice(7)')
+    expect(source('lib/api-auth.ts')).toContain('return m ? m[1] : null')
+    expect(source('app/api/wallet/route.ts')).toContain(".replace('Bearer ', '')")
+    // And the limiter's list says the same thing for every header tried below.
+    expect(HANDLER_READINGS).toHaveLength(asHandlersReadIt.length)
+
     let handlerSawAToken = 0
     for (const raw of headers) {
       // The platform trims a header's value before any code sees it.
       const header = new Headers({ authorization: raw }).get('authorization') ?? ''
       const seen = sessionTokenOf(new Headers({ authorization: raw }))
-      for (const read of HANDLER_READINGS) {
+      expect(HANDLER_READINGS.map((read) => read(header))).toEqual(asHandlersReadIt.map((read) => read(header)))
+      for (const read of asHandlersReadIt) {
         const handlerToken = read(header)?.trim()
         if (!handlerToken || tokenExpiry(handlerToken) === null) continue
         handlerSawAToken++
@@ -313,9 +333,16 @@ describe('who a request is counted against', () => {
     const address = freshAddress()
     const forged = token('forged')
     for (let i = 0; i < 4; i++) {
-      expect(await callers.resolve(signedIn(address, forged))).toEqual({ kind: 'address', key: `ip:${address}` })
+      // Signed out, and marked as having sent credentials that are worth nothing.
+      expect(await callers.resolve(signedIn(address, forged))).toEqual({
+        kind: 'address',
+        key: `ip:${address}`,
+        presented: true,
+      })
     }
     expect(verifyToken).toHaveBeenCalledTimes(1)
+    // Nothing sent at all is plain signed out.
+    expect(await callers.resolve(headersFor(address))).toEqual({ kind: 'address', key: `ip:${address}` })
   })
 
   it('asks again about a refused token after a minute', async () => {
@@ -521,6 +548,43 @@ describe('who a request is counted against', () => {
     clock += 5_000 + 61_000
     check.resolve('late-user')
     expect((await asked).kind).toBe('unverified')
+  })
+
+  it('inside the minute allowed for clock differences, the sign-in service\'s answer stands', async () => {
+    let clock = Date.now()
+    const check = deferred<string | null>()
+    const callers = createCallerResolver({ verifyToken: () => check.promise, now: () => clock })
+    const asked = callers.resolve(signedIn(freshAddress(), token('just-expired', Math.floor(clock / 1000) + 5)), 'write')
+    // Half a second past the token's own expiry by our clock; the sign-in service still confirms it.
+    clock += 5_500
+    check.resolve('still-valid-user')
+    expect(await asked).toEqual({ kind: 'person', key: 'user:still-valid-user' })
+  })
+
+  it('a refused check started beside a real one does not use the real one\'s place', async () => {
+    const slow = deferred<string | null>()
+    const verifyToken = vi.fn(async (t: string) => {
+      if (t === token('slow-real', EXP)) return slow.promise
+      if (t === token('next-real', EXP)) return 'next-real'
+      return null
+    })
+    const callers = createCallerResolver({ verifyToken })
+    const address = freshAddress()
+    for (let i = 0; i < VERIFY_BUDGET.limit - 1; i++) await callers.resolve(signedIn(address, token(`no-${i}`)), 'write')
+    // The last place goes to a real pupil whose check is still running.
+    const real = callers.resolve(signedIn(address, token('slow-real', EXP)), 'write')
+    await until(() => verifyToken.mock.calls.length === VERIFY_BUDGET.limit)
+    // More invented tokens are turned away without adding to the count.
+    for (let i = 0; i < 5; i++) {
+      expect((await callers.resolve(signedIn(address, token(`extra-${i}`)), 'write')).kind).toBe('unverified')
+    }
+    slow.resolve('slow-real')
+    expect((await real).kind).toBe('person')
+    // The real pupil's place came back, so the next real pupil is checked.
+    expect(await callers.resolve(signedIn(address, token('next-real', EXP)), 'write')).toEqual({
+      kind: 'person',
+      key: 'user:next-real',
+    })
   })
 
   it('1,000 pupils arriving from one address in one burst are 1,000 separate callers', async () => {
@@ -864,6 +928,24 @@ describe('deciding a request', () => {
     expect(resolve).not.toHaveBeenCalled()
   })
 
+  it('a read sent with credentials that are definitely not a session keeps the old tight allowance', async () => {
+    // The handler would ask the sign-in service about the worthless token every
+    // time, so these do not get the 2,000 a school has for signed-out reads.
+    const address = freshAddress()
+    const worthless = async (): Promise<Caller> => ({ kind: 'address', key: `ip:${address}`, presented: true })
+    const verdicts = []
+    for (let i = 0; i < 35; i++) verdicts.push(await run('/api/auth/resolve-route', 'GET', address, worthless))
+    expect(verdicts.filter((v) => v?.allowed)).toHaveLength(30)
+    expect(verdicts[0]).toMatchObject({ allowed: true, limit: 30 })
+    // Signed-out reads with nothing attached still have the school's allowance, on their own count.
+    const plain = await run('/api/auth/resolve-route', 'GET', address, asAddress(address))
+    expect(plain).toMatchObject({ allowed: true, limit: RATE_LIMIT_SHARED_READ.limit })
+    // Writes are unchanged: thirty, on the signed-out write count.
+    const write = await run('/api/cohorts/join', 'POST', address, worthless)
+    expect(write).toMatchObject({ allowed: true, limit: 30 })
+    expect(usedSoFar(`ip:${address}:/api/cohorts/join:write`)).toBe(1)
+  })
+
   it('still serves reads when a token could not be checked', async () => {
     const address = freshAddress()
     expect((await run('/api/learner/dashboard-data', 'GET', address, asUnverified(address)))?.allowed).toBe(true)
@@ -885,16 +967,17 @@ describe('deciding a request', () => {
 })
 
 describe('wrong class codes', () => {
-  const wrong = (headers: Headers, code: string) => {
-    const guess = beginClassCodeCheck(headers, code)
+  const wrong = (headers: Headers, code: string, scope?: string) => {
+    const guess = beginClassCodeCheck(headers, code, { scope })
     if (guess.allowed) guess.settle('wrong')
     return guess.allowed
   }
 
-  it('thirty wrong class codes from one address, whoever sends them, then no more tries', () => {
+  it('thirty different wrong class codes from one address, whoever sends them, then no more tries', () => {
     const headers = headersFor(freshAddress())
     for (let i = 0; i < 30; i++) expect(wrong(headers, `WRONG${i}`)).toBe(true)
     expect(beginClassCodeCheck(headers, 'ANOTHER1').allowed).toBe(false)
+    expect(wrongClassCodesSoFar(headers)).toBe(30)
     // Another address is not affected.
     expect(beginClassCodeCheck(headersFor(freshAddress()), 'ANOTHER1').allowed).toBe(true)
   })
@@ -906,7 +989,48 @@ describe('wrong class codes', () => {
       expect(guess.allowed).toBe(true)
       guess.settle(i % 2 ? 'right' : 'unknown')
     }
-    expect(usedSoFar(`miss:class_code:${addressOf(headers)}`)).toBe(0)
+    expect(wrongClassCodesSoFar(headers)).toBe(0)
+  })
+
+  it('thirty pupils copying the same typo from the board are one wrong try, and the corrected code works at once', () => {
+    const headers = headersFor(freshAddress())
+    // One after another, and all at the same moment.
+    for (let i = 0; i < 30; i++) expect(wrong(headers, 'K3P9XMQ1')).toBe(true)
+    const together = Array.from({ length: 30 }, () => beginClassCodeCheck(headers, ' k3p9xmq1 '))
+    expect(together.every((g) => g.allowed)).toBe(true)
+    together.forEach((g) => g.settle('wrong'))
+    expect(wrongClassCodesSoFar(headers)).toBe(1)
+    // The teacher corrects it: the right code goes straight through, for everyone.
+    const corrected = Array.from({ length: 30 }, () => beginClassCodeCheck(headers, 'K3P9XMQ7'))
+    expect(corrected.every((g) => g.allowed)).toBe(true)
+    corrected.forEach((g) => g.settle('right'))
+    // And 29 more different wrong codes are still available before the limit.
+    for (let i = 0; i < 29; i++) expect(wrong(headers, `OTHER${i}`)).toBe(true)
+    expect(beginClassCodeCheck(headers, 'ONEMORE').allowed).toBe(false)
+    // A code already known to be wrong can be sent again without a place: it tells a guesser nothing new.
+    expect(beginClassCodeCheck(headers, 'K3P9XMQ1').allowed).toBe(true)
+  })
+
+  it('the same text tried against two classes is two guesses', () => {
+    const headers = headersFor(freshAddress())
+    wrong(headers, 'SAMETEXT', 'cohort-a')
+    wrong(headers, 'SAMETEXT', 'cohort-b')
+    wrong(headers, 'SAMETEXT')
+    expect(wrongClassCodesSoFar(headers)).toBe(3)
+  })
+
+  it('a wrong code stops counting a minute after it was sent', () => {
+    const headers = headersFor(freshAddress())
+    let clock = Date.now()
+    const now = () => clock
+    for (let i = 0; i < 30; i++) {
+      const guess = beginClassCodeCheck(headers, `OLD${i}`, { now })
+      guess.settle('wrong')
+    }
+    expect(beginClassCodeCheck(headers, 'NEWER', { now }).allowed).toBe(false)
+    clock += 61_000
+    expect(wrongClassCodesSoFar(headers, now)).toBe(0)
+    expect(beginClassCodeCheck(headers, 'NEWER', { now }).allowed).toBe(true)
   })
 
   it('sixty different guesses sent at the same moment: thirty get a look, before any answer is in', () => {
@@ -920,7 +1044,7 @@ describe('wrong class codes', () => {
 
   it('a class of 1,000 sending the same right code at the same moment is one try, and all get through', () => {
     const headers = headersFor(freshAddress())
-    // 29 wrong tries are already on the counter.
+    // 29 wrong tries are already on the count.
     for (let i = 0; i < 29; i++) wrong(headers, `EARLIER${i}`)
     const guesses = Array.from({ length: 1000 }, (_, i) =>
       beginClassCodeCheck(headers, i % 2 ? 'k3p9xmq7' : ' K3P9XMQ7 ')
@@ -931,19 +1055,59 @@ describe('wrong class codes', () => {
     expect(beginClassCodeCheck(headers, 'DIFFERENT').allowed).toBe(true)
   })
 
-  it('settling twice counts once, and a try that never reports back stops holding its place', () => {
+  it('slow lookups do not reopen the door: places are held well past the point a lookup is cancelled', () => {
+    const headers = headersFor(freshAddress())
+    let clock = Date.now()
+    const now = () => clock
+    const stuck = Array.from({ length: 30 }, (_, i) => beginClassCodeCheck(headers, `STUCK${i}`, { now }))
+    expect(stuck.every((g) => g.allowed)).toBe(true)
+    // Half a minute on, with every lookup still unanswered, nothing more is let in.
+    clock += 31_000
+    expect(beginClassCodeCheck(headers, 'LATER', { now }).allowed).toBe(false)
+    // A route cancels its lookup long before a place could run out.
+    expect(CLASS_CODE_LOOKUP_DEADLINE_MS).toBeLessThan(31_000)
+    expect(source('app/api/cohorts/join/route.ts')).toContain('.abortSignal(AbortSignal.timeout(CLASS_CODE_LOOKUP_DEADLINE_MS))')
+    // When the answers do come in, they are all counted.
+    stuck.forEach((g) => g.settle('wrong'))
+    expect(wrongClassCodesSoFar(headers, now)).toBe(30)
+  })
+
+  it('settling twice counts once; a try that never reports back gives its place up after a minute', () => {
     const headers = headersFor(freshAddress())
     const guess = beginClassCodeCheck(headers, 'ONCE')
     guess.settle('wrong')
     guess.settle('wrong')
-    expect(usedSoFar(`miss:class_code:${addressOf(headers)}`)).toBe(1)
+    expect(wrongClassCodesSoFar(headers)).toBe(1)
 
     const other = headersFor(freshAddress())
     let clock = Date.now()
-    for (let i = 0; i < 30; i++) beginClassCodeCheck(other, `LOST${i}`, () => clock)
-    expect(beginClassCodeCheck(other, 'NEXT', () => clock).allowed).toBe(false)
-    clock += 31_000
-    expect(beginClassCodeCheck(other, 'NEXT', () => clock).allowed).toBe(true)
+    const now = () => clock
+    for (let i = 0; i < 30; i++) beginClassCodeCheck(other, `LOST${i}`, { now })
+    expect(beginClassCodeCheck(other, 'NEXT', { now }).allowed).toBe(false)
+    clock += 61_000
+    expect(beginClassCodeCheck(other, 'NEXT', { now }).allowed).toBe(true)
+  })
+
+  it('a try that reports back late is still counted, and does not take the place of a newer try for the same code', () => {
+    const headers = headersFor(freshAddress())
+    let clock = Date.now()
+    const now = () => clock
+    const old = beginClassCodeCheck(headers, 'SLOWCODE', { now })
+    clock += 61_000
+    // The old place has run out. A new try for the same code, and 29 others, fill every place.
+    const newer = beginClassCodeCheck(headers, 'SLOWCODE', { now })
+    const others = Array.from({ length: 29 }, (_, i) => beginClassCodeCheck(headers, `FILL${i}`, { now }))
+    expect(newer.allowed && others.every((g) => g.allowed)).toBe(true)
+    expect(beginClassCodeCheck(headers, 'NOROOM', { now }).allowed).toBe(false)
+    // The old try finally reports back as wrong.
+    old.settle('wrong')
+    expect(wrongClassCodesSoFar(headers, now)).toBe(1)
+    // The newer try still holds its place: there is still no room for another code.
+    expect(beginClassCodeCheck(headers, 'NOROOM', { now }).allowed).toBe(false)
+    newer.settle('wrong')
+    others.forEach((g) => g.settle('right'))
+    // Now 29 places are free again (one wrong code is on the count).
+    expect(beginClassCodeCheck(headers, 'ROOMNOW', { now }).allowed).toBe(true)
   })
 
   it('every route that checks a class code takes a place first and reports what happened', () => {
@@ -1032,10 +1196,101 @@ describe('the routes themselves', () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     for (let i = 0; i < 40; i++) expect((await joinByCode(address, `OUTAGE${i}`)).status).toBe(500)
     quiet.mockRestore()
-    expect(usedSoFar(`miss:class_code:${address}`)).toBe(0)
+    expect(wrongClassCodesSoFar(headersFor(address))).toBe(0)
     // When the database is back, the school still has all its tries.
     db.cohortLookup = () => Promise.resolve({ data: null, error: null })
     expect((await joinByCode(address, 'WRONG001')).status).toBe(400)
+  })
+
+  it('two classes with the same code: nobody is put in either, and it is not a wrong guess', async () => {
+    const address = freshAddress()
+    // What the database answers when more than one row matches a single-row lookup.
+    db.cohortLookup = () =>
+      Promise.resolve({ data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } })
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await joinByCode(address, 'SHARED01')
+    quiet.mockRestore()
+    expect(res.status).toBe(409)
+    expect(JSON.stringify(await res.json())).toContain('more than one class')
+    expect(wrongClassCodesSoFar(headersFor(address))).toBe(0)
+    // The lookup must be able to see that there are two: it may not ask for just the first.
+    expect(source('app/api/cohorts/join/route.ts')).not.toMatch(/\.limit\(1\)\s*\.maybeSingle\(\)/)
+  })
+
+  it('joining from a class page: a blank never opens a class whose code was not saved, and odd input holds no place', async () => {
+    const { POST } = await import('@/app/api/cohorts/join-by-slug/route')
+    const address = freshAddress()
+    const cohort = {
+      id: 'cohort-slug-test',
+      name: 'JSS 1A',
+      status: 'active',
+      enrollment_mode: 'access_code',
+      access_code: null as string | null,
+      access_code_expires_at: null,
+      seat_limit: null,
+      enrollment_start_date: null,
+      enrollment_end_date: null,
+      allow_late_enrollment: false,
+      start_date: null,
+      default_sponsorship: 'institution_sponsored',
+      send_welcome_email: false,
+      program_id: 'p',
+      programs: null,
+    }
+    db.cohortLookup = () => Promise.resolve({ data: cohort, error: null })
+    const join = async (access_code: unknown) =>
+      POST(
+        new NextRequest('https://www.sabitek.app/api/cohorts/join-by-slug', {
+          method: 'POST',
+          headers: { ...Object.fromEntries(signedIn(address, token('slug-joiner'))), 'content-type': 'application/json' },
+          body: JSON.stringify({ slug: 'jss-1a', access_code }),
+        })
+      )
+
+    // No code was ever saved for this class. On the live site a blank used to match it.
+    for (const blank of ['', ' ', '   \t ', undefined, null]) {
+      const res = await join(blank)
+      expect(res.status, JSON.stringify(blank)).toBe(400)
+      expect(JSON.stringify(await res.json())).toContain('no access code yet')
+    }
+
+    cohort.access_code = 'K3P9XMQ7'
+    // Not text at all: refused before a place is taken, and nothing is left held.
+    for (const odd of [12345, true, { code: 'K3P9XMQ7' }, ['K3P9XMQ7'], '  ']) {
+      expect((await join(odd)).status, JSON.stringify(odd)).toBe(400)
+    }
+    expect(wrongClassCodesSoFar(headersFor(address))).toBe(0)
+    // A real wrong code is one wrong try, against this class.
+    expect((await join('WRONG123')).status).toBe(400)
+    expect(wrongClassCodesSoFar(headersFor(address))).toBe(1)
+    // Thirty different ones use the allowance up; the thirty-first is refused before it is compared.
+    for (let i = 0; i < 29; i++) expect((await join(`WRONG${i}`)).status).toBe(400)
+    expect((await join('K3P9XMQ0')).status).toBe(429)
+  })
+
+  it('the sign-up page\'s own lookups, 1,000 times from one school, through the routes\' own counters too', async () => {
+    const signupCheck = (await import('@/app/api/auth/signup-check/route')).POST
+    const classPreview = (await import('@/app/api/join/[token]/preview/route')).GET
+    const address = freshAddress()
+    const invite = 'dKF0y_c8nBxLpQzM4N6vHjK2RwTsPvXy'
+    const statuses = new Set<number>()
+    for (let i = 0; i < 1000; i++) {
+      const check = await signupCheck(
+        new NextRequest('https://www.sabitek.app/api/auth/signup-check', {
+          method: 'POST',
+          headers: { ...Object.fromEntries(headersFor(address)), 'content-type': 'application/json' },
+          body: JSON.stringify({ invite_token: invite }),
+        })
+      )
+      const preview = await classPreview(
+        new NextRequest(`https://www.sabitek.app/api/join/${invite}/preview`, { headers: headersFor(address) }),
+        { params: Promise.resolve({ token: invite }) }
+      )
+      statuses.add(check.status)
+      statuses.add(preview.status)
+    }
+    // The pretend database knows no invites, so the answers are "no" and "not found": never "too many".
+    expect(statuses.has(429)).toBe(false)
   })
 
   it('a team-invite lookup for a link that is a class invite answers "not found" every time, never "too many"', async () => {
@@ -1072,14 +1327,53 @@ describe('the middleware', () => {
     verifyMock.verify.mockReset()
   })
 
-  it('giveBack never takes a counter below nothing', () => {
-    const key = `give-${freshAddress()}`
-    giveBack(key)
-    expect(usedSoFar(key)).toBe(0)
-    rateLimit(key, { limit: 5, windowSeconds: 60 })
-    giveBack(key)
-    giveBack(key)
-    expect(usedSoFar(key)).toBe(0)
+  it('a place can be given back once, only in the minute it was taken, and a refusal adds nothing', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const key = `reserve-${freshAddress()}`
+      const config = { limit: 2, windowSeconds: 60 }
+      const first = reserve(key, config)
+      const second = reserve(key, config)
+      expect([first.success, second.success]).toEqual([true, true])
+      // Full: refused, and the count does not creep past the limit.
+      for (let i = 0; i < 5; i++) expect(reserve(key, config).success).toBe(false)
+      expect(usedSoFar(key)).toBe(2)
+      first.giveBack()
+      first.giveBack()
+      expect(usedSoFar(key)).toBe(1)
+      expect(reserve(key, config).success).toBe(true)
+
+      // The minute turns. A place taken in the old minute is not handed back to the new one.
+      vi.setSystemTime(Date.now() + 61_000)
+      const fresh = reserve(key, config)
+      expect(usedSoFar(key)).toBe(1)
+      second.giveBack()
+      expect(usedSoFar(key)).toBe(1)
+      fresh.giveBack()
+      expect(usedSoFar(key)).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads sent with invented, expired or meaningless credentials stop at thirty, where a school signed out has 2,000', async () => {
+    verifyMock.verify.mockResolvedValue(null)
+    const address = freshAddress()
+    const longAgo = Math.floor(Date.now() / 1000) - 3600
+    const statuses: number[] = []
+    for (let i = 0; i < 36; i++) {
+      const authorization =
+        i % 3 === 0 ? `Bearer ${token(`mw-invented-${i}`)}` : i % 3 === 1 ? `Bearer ${token('mw-old', longAgo)}` : 'Bearer not-a-token'
+      statuses.push((await call('/api/auth/resolve-route', { address, authorization })).status)
+    }
+    expect(statuses.filter((status) => status === 200)).toHaveLength(30)
+    expect(statuses.slice(30)).toEqual([429, 429, 429, 429, 429, 429])
+    // Only the invented ones were worth asking the sign-in service about.
+    expect(verifyMock.verify).toHaveBeenCalledTimes(12)
+    // A pupil with nothing attached (the sign-in page) is not affected.
+    const plain = await call('/api/auth/resolve-route', { address })
+    expect(plain.status).toBe(200)
+    expect(plain.headers.get('X-RateLimit-Limit')).toBe('2000')
   })
 
   const call = async (path: string, init: { method?: string; address: string; authorization?: string }) => {
