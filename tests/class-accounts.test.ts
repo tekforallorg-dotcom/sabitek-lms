@@ -179,6 +179,19 @@ describe('reading a class list', () => {
     // The other way round, an empty last-name cell is a pupil with one name.
     expect(names(',Amina', true)).toEqual(['Amina'])
     expect(names('Amina,')).toEqual(['Amina'])
+    // In a list with two columns an empty cell is an empty cell, however many words the other one has.
+    const compound = parseClassList('Bello,Amina\nAbdul Rahman,\nOkafor,Chinedu', { lastNameFirst: true })
+    expect(compound.rows.map(fullName)).toEqual(['Amina Bello', 'Chinedu Okafor'])
+    expect(compound.unread).toEqual([{ line: 'Abdul Rahman,', reason: 'no_first_name' }])
+    expect(parseClassList('Amina,Bello\n,Yusuf\nMary Jane,').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Mary Jane', lastName: '' },
+    ])
+    // A row number in a cell of its own, with its full stop, in front of one cell of full names.
+    for (const text of ['1.,Bello Amina\n2.,Yusuf Fatima', '1.;Bello Amina\n2);Yusuf Fatima', '1.\tBello Amina\n2\tYusuf Fatima']) {
+      expect(names(text, true), text).toEqual(['Amina Bello', 'Fatima Yusuf'])
+      expect(names(text), text).toEqual(['Bello Amina', 'Yusuf Fatima'])
+    }
     // A numbered list with commas, surname first.
     expect(names('1. Bello, Amina\n2. Yusuf, Fatima\n3) Smith, Mary Jane', true)).toEqual(['Amina Bello', 'Fatima Yusuf', 'Mary Jane Smith'])
     // One column of full names with an empty cell after each is read as one column of full names.
@@ -229,6 +242,9 @@ describe('reading a class list', () => {
       "Parent's Name",
       // Classes side by side: the pupils under them are in two classes, not one pupil with two names.
       'JSS1A,JSS1B',
+      'JSS1A',
+      '5A',
+      '1 A\t1 B',
       'JSS 1A',
       'Primary 5\tPrimary 6',
       'SS II;SS III',
@@ -315,6 +331,12 @@ describe('reading a class list', () => {
       expect(parsed.rows, text).toEqual([])
       expect(parsed.looksLikeRegister, text).toBe(true)
     }
+    // Two cells that are not names for another reason are one line not read, not a table.
+    const brackets = parseClassList('Amina (Mimi),Bello (Jr)\nAda,Obi')
+    expect(brackets.rows.map(fullName)).toEqual(['Ada Obi'])
+    expect(brackets.looksLikeRegister).toBe(false)
+    // The hyphens a word processor writes are hyphens.
+    expect(names('Amina\tBello\nMary\u2011Jane\tOkafor\u2010Obi\nMusa\tAli')).toEqual(['Amina Bello', 'Mary-Jane Okafor-Obi', 'Musa Ali'])
     // The reason for a quote mark is kept even when the mark is far along the line.
     const farQuote = `${'Amina '.repeat(20)}"Mimi" Bello`
     expect(notRead(farQuote)).toEqual([{ line: farQuote.slice(0, 80), reason: 'quote' }])

@@ -40,7 +40,10 @@ import {
   setAsideWaiting,
   dropSessions,
   forgetResults,
+  importList,
   isUnsafeToLeave,
+  leaveOut,
+  retryResults,
   markSaved,
   replacePasswords,
   sessionKey,
@@ -193,6 +196,89 @@ describe('importing a class list', () => {
     expect(retry.body!.pupils).toEqual(call.body!.pupils)
     retry.respond(201, created(retry))
     expect(await again).toEqual({ created: 2 })
+  })
+
+  it('stopping keeps a pupil who was sent and never answered for apart from one never sent, and will not let them be left out', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(13))
+    const first = await nextCall(1)
+    first.fail()
+    await done
+    const sentKeys = first.body!.pupils.map((p) => p.key)
+
+    expect(setAsideWaiting(key)).toBe(13)
+    const results = sessionOf(key).results
+    // The ten that were on their way may have accounts. The three behind them were never sent.
+    expect(results.filter((row) => row.status === 'unanswered').map((row) => row.key)).toEqual(sentKeys)
+    expect(results.filter((row) => row.status === 'failed')).toHaveLength(3)
+    // The key that finds out lives on this page only.
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
+
+    // "Leave them out" takes the never-sent pupils off the page, and leaves the unanswered ones.
+    leaveOut(key, () => true)
+    expect(sessionOf(key).results.map((row) => row.status)).toEqual(Array(10).fill('unanswered'))
+
+    // Checking again sends the same keys. The server had made them: it says so, and nothing is made twice.
+    const again = retryResults(key, COHORT, (row) => row.status === 'unanswered')
+    const second = await nextCall(2)
+    expect(second.body!.pupils.map((p) => p.key)).toEqual(sentKeys)
+    second.respond(200, {
+      results: second.body!.pupils.map((p) => ({ ...p, status: 'already_created', user_id: `id-${p.key}`, sign_in_name: 'x@gss-wuse' })),
+    })
+    expect(await again).toEqual({ created: 0 })
+    expect(sessionOf(key).results.map((row) => row.status)).toEqual(Array(10).fill('already_created'))
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+  })
+
+  it('a new list takes over earlier pupils of the same name one for one, under their keys, and keeps every other unsettled pupil', async () => {
+    const key = sessionKey(someone(), COHORT)
+    // Two different pupils called Amina Bello (the teacher had said so), and Ada Obi behind them.
+    const done = startImport(key, COHORT, [
+      { key: 'amina-1', firstName: 'Amina', lastName: 'Bello', allowSameName: true },
+      { key: 'amina-2', firstName: 'Amina', lastName: 'Bello', allowSameName: true },
+      { key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false },
+    ])
+    const lost = await nextCall(1)
+    expect(lost.body!.pupils.map((p) => p.key)).toEqual(['amina-1', 'amina-2'])
+    lost.fail()
+    await done
+    setAsideWaiting(key)
+    expect(sessionOf(key).results).toEqual([
+      { key: 'amina-1', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true },
+      { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true },
+      { key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'failed' },
+    ])
+
+    // The next list has ONE Amina Bello and a new pupil. It takes over one of the two, under her key and
+    // with the confirmation she was sent with. The other Amina and Ada stay on the page.
+    let made = 0
+    const next = importList(key, COHORT, [{ firstName: 'AMINA', lastName: 'bello' }, { firstName: 'Tobi', lastName: 'Alade' }], () => `new-${++made}`)
+    const amina = await nextCall(2)
+    expect(amina.body).toEqual({ pupils: [{ first_name: 'AMINA', last_name: 'bello', key: 'amina-1' }], allow_same_name: true })
+    // Her account had been made by the request whose answer was lost.
+    amina.respond(200, { results: [{ ...amina.body!.pupils[0], status: 'already_created', user_id: 'id-amina-1', sign_in_name: 'amina.bello@gss-wuse' }] })
+    const tobi = await nextCall(3)
+    expect(tobi.body).toEqual({ pupils: [{ first_name: 'Tobi', last_name: 'Alade', key: 'new-1' }], allow_same_name: false })
+    tobi.respond(201, created(tobi))
+    expect(await next).toEqual({ created: 1 })
+    const status = () => Object.fromEntries(sessionOf(key).results.map((row) => [row.key, row.status]))
+    expect(status()).toEqual({ 'amina-2': 'unanswered', 'ada-1': 'failed', 'amina-1': 'already_created', 'new-1': 'created' })
+
+    // Another list, before Amina's new password was asked for. Her notice stays; only the settled result goes.
+    const third = importList(key, COHORT, [{ firstName: 'Ada', lastName: 'Obi' }], () => `new-${++made}`)
+    const ada = await nextCall(4)
+    expect(ada.body!.pupils.map((p) => p.key)).toEqual(['ada-1'])
+    ada.respond(201, created(ada))
+    expect(await third).toEqual({ created: 1 })
+    expect(status()).toEqual({ 'amina-2': 'unanswered', 'amina-1': 'already_created', 'ada-1': 'created' })
+
+    // Sending the other Amina again keeps "they are different pupils", though the page asks with false.
+    const fourth = retryResults(key, COHORT, (row) => row.key === 'amina-2', false)
+    const second = await nextCall(5)
+    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2' }], allow_same_name: true })
+    second.respond(201, created(second))
+    expect(await fourth).toEqual({ created: 1 })
+    expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-new-1', 'id-ada-1', 'id-amina-2'])
   })
 
   it('one request never mixes "same names are different pupils" with pupils that were not confirmed as such', async () => {

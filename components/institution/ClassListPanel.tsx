@@ -7,10 +7,13 @@ import SabiLoader from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
 import { authFetch } from '@/lib/auth-fetch'
 import { supabase } from '@/lib/supabase'
-import { MAX_CLASS_LIST_ROWS, csvCell, fullName, nameKey, parseClassList, signInNameBase, type UnreadReason } from '@/lib/class-accounts'
+import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase, type UnreadReason } from '@/lib/class-accounts'
 import {
   EMPTY,
   clearSlips,
+  importList,
+  leaveOut,
+  retryResults,
   setAsideWaiting,
   dropSessions,
   forgetResults,
@@ -22,7 +25,6 @@ import {
   slipsSaved,
   startImport,
   subscribe,
-  type PendingRow,
   type RowResult,
 } from '@/lib/class-list-session'
 import { unguessableName } from '@/lib/upload-name'
@@ -145,8 +147,9 @@ export default function ClassListPanel({
     setText(await file.text())
   }
 
-  const start = async (rows: PendingRow[]) => {
-    const { created } = await startImport(key, cohortId, rows)
+  /** Say what an import, a retry or a carry-on made, and load the class again. */
+  const report = async (work: Promise<{ created: number }>) => {
+    const { created } = await work
     if (created > 0) {
       toast.success(`${created} ${created === 1 ? 'account' : 'accounts'} created`)
       reload()
@@ -155,34 +158,27 @@ export default function ClassListPanel({
   }
 
   const createFromText = () => {
-    const rows = parsed.rows.map((row) => ({ ...row, key: unguessableUuid(), allowSameName: false }))
-    // Results of the list before this one are cleared, except pupils who were not added and are not in
-    // this list either: they stay on the page, with their "try again", until they are dealt with.
-    const inThisList = new Set(rows.map((row) => nameKey(fullName(row))))
-    const stillOwed = (row: RowResult) =>
-      (row.status === 'failed' || row.status === 'class_full') && !inThisList.has(nameKey(nameOf(row)))
+    const rows = parsed.rows
     setText('')
-    forgetResults(key, (row) => !stillOwed(row))
-    void start(rows)
+    void report(importList(key, cohortId, rows, unguessableUuid))
   }
 
   /** Send again some pupils that were answered without an account, under the same keys. */
   const sendAgain = (rows: RowResult[], allowSameName: boolean) => {
     const keys = new Set(rows.map((row) => row.key))
-    forgetResults(key, (row) => keys.has(row.key))
-    void start(rows.map((row) => ({ key: row.key, firstName: row.first_name, lastName: row.last_name, allowSameName })))
+    void report(retryResults(key, cohortId, (row) => keys.has(row.key), allowSameName))
   }
 
-  /** Stop a stopped import. The pupils not sent yet are listed as not added, with a "try again". */
+  /** Stop a stopped import. The pupils still waiting stay on the page: not added, or sent and not answered for. */
   const stopHere = () => {
     setAsideWaiting(key)
     reload()
   }
 
   /** Leave out the pupils who were not added: take them off the page. */
-  const leaveOut = (rows: RowResult[]) => {
+  const leaveThemOut = (rows: RowResult[]) => {
     const keys = new Set(rows.map((row) => row.key))
-    forgetResults(key, (row) => keys.has(row.key))
+    leaveOut(key, (row) => keys.has(row.key))
   }
 
   /**
@@ -241,6 +237,7 @@ export default function ClassListPanel({
   const notMade = results.filter((row) => row.status === 'class_full' || row.status === 'failed')
   const failed = notMade.filter((row) => row.status === 'failed')
   const madeEarlier = results.filter((row) => row.status === 'already_created')
+  const unanswered = results.filter((row) => row.status === 'unanswered')
   const seatsLeft = list?.seat_limit == null ? null : Math.max(0, list.seat_limit - list.seats_used)
   const school = list?.school ?? 'your-school'
   const busy = !!progress
@@ -296,11 +293,10 @@ export default function ClassListPanel({
           <p>
             Carrying on is safe. A pupil whose account was made just before it stopped is not made twice, and their
             password is not changed: you will be offered a new password for them, because the first one did not reach
-            this page. If you stop here instead, these pupils are listed below as not added, and you can try them
-            again later.
+            this page. If you stop here instead, these pupils stay listed below, and you can send them again later.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" onClick={() => void start([])} className={`${primaryBtn} px-4`}>
+            <Button type="button" size="sm" onClick={() => void report(startImport(key, cohortId, []))} className={`${primaryBtn} px-4`}>
               Carry on
             </Button>
             <Button type="button" variant="outline" size="sm" onClick={stopHere} className={secondaryBtn}>
@@ -445,8 +441,30 @@ export default function ClassListPanel({
             {skipped.length} {skipped.length === 1 ? 'name is' : 'names are'} already in this class, so no second account
             was made: {skipped.map(nameOf).join(', ')}.
           </p>
-          <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(skipped, true)}>
-            They are different pupils: create them too
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(skipped, true)}>
+              They are different pupils: create them too
+            </Button>
+            <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveThemOut(skipped)}>
+              They are the same pupils
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {unanswered.length > 0 && !busy && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
+          <p>
+            {unanswered.length} {unanswered.length === 1 ? 'pupil was' : 'pupils were'} sent just as the import stopped,
+            and no answer came back, so {unanswered.length === 1 ? 'their account' : 'their accounts'} may already exist:{' '}
+            {unanswered.map(nameOf).join(', ')}.
+          </p>
+          <p>
+            Check again to find out. A pupil who was made is not made twice, and you will be offered a new password for
+            them.
+          </p>
+          <Button type="button" size="sm" className={`${primaryBtn} px-4`} onClick={() => sendAgain(unanswered, false)}>
+            Check {unanswered.length === 1 ? 'this pupil' : `these ${unanswered.length}`} again
           </Button>
         </div>
       )}
@@ -467,7 +485,7 @@ export default function ClassListPanel({
                 Try {failed.length === 1 ? 'this pupil' : `these ${failed.length}`} again
               </Button>
             )}
-            <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveOut(notMade)}>
+            <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveThemOut(notMade)}>
               Leave {notMade.length === 1 ? 'this pupil' : 'them'} out
             </Button>
           </div>

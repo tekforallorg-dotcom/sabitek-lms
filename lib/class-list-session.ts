@@ -28,6 +28,7 @@
  * (tests/class-list-session.test.ts).
  */
 import { authFetch } from '@/lib/auth-fetch'
+import { nameKey } from '@/lib/class-accounts'
 
 /** Pupils per request. Must not be more than the route accepts. */
 export const BATCH = 10
@@ -38,7 +39,15 @@ export type RowResult = {
   key: string
   first_name: string
   last_name: string
-  status: 'created' | 'already_created' | 'already_in_class' | 'class_full' | 'failed'
+  /**
+   * What became of the pupil. All but one come from the server. `unanswered`
+   * is set here, never by the server: the pupil was sent, no answer came back,
+   * and the import was then stopped. The account may or may not exist. Sending
+   * the pupil again under the same key finds out, and makes nobody twice.
+   */
+  status: 'created' | 'already_created' | 'already_in_class' | 'class_full' | 'failed' | 'unanswered'
+  /** Set here only, on a pupil set aside when an import was stopped: the teacher had said same names are different pupils. */
+  allowSameName?: boolean
   user_id?: string
   sign_in_name?: string | null
   /** Only in the server's answer. It is moved to a slip and never kept on a result row. */
@@ -97,6 +106,13 @@ interface Live {
   generation: number
   /** Cancels every request this session has out when it is dropped. */
   controller: AbortController
+  /**
+   * Keys of pupils that were sent and not answered for. A key leaves when the
+   * server answers for it, or refuses the whole request before doing anything
+   * (a 4xx). A dropped connection or a server error leaves it here: the pupil's
+   * account may have been made.
+   */
+  sent: Set<string>
 }
 
 const lives = new Map<string, Live>()
@@ -117,7 +133,14 @@ export const slipsSaved = (session: Session) => session.savedRevision === sessio
 
 /** Leaving the page now would lose a password that exists nowhere else, or cut something off half-way. */
 export function isUnsafeToLeave(session: Session): boolean {
-  return !!session.progress || session.pending.length > 0 || session.replacingFor.length > 0 || (session.slips.length > 0 && !slipsSaved(session))
+  return (
+    !!session.progress ||
+    session.pending.length > 0 ||
+    session.replacingFor.length > 0 ||
+    (session.slips.length > 0 && !slipsSaved(session)) ||
+    // A pupil who may have an account and no password on this page: the key that finds out lives here only.
+    session.results.some((row) => row.status === 'unanswered')
+  )
 }
 
 function warnBeforeLeaving(event: BeforeUnloadEvent) {
@@ -149,7 +172,7 @@ export function subscribe(listener: () => void) {
 function open(key: string): Live {
   let live = lives.get(key)
   if (!live) {
-    live = { session: EMPTY, generation: ++generations, controller: new AbortController() }
+    live = { session: EMPTY, generation: ++generations, controller: new AbortController(), sent: new Set() }
     lives.set(key, live)
   }
   return live
@@ -245,6 +268,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
     const batch = pending.slice(0, Math.min(BATCH, first === -1 ? pending.length : first))
 
     let res: Response
+    for (const row of batch) live.sent.add(row.key)
     try {
       res = await authFetch(`/api/cohorts/${cohortId}/class-list`, {
         method: 'POST',
@@ -262,6 +286,8 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
     const json = await res.json().catch(() => null)
     // The answer belongs to a session that is gone: it is thrown away.
     if (!isLive(key, live)) return { created }
+    // A 4xx is the whole request refused before anything was done: none of these pupils was made.
+    if (res.status >= 400 && res.status < 500) for (const row of batch) live.sent.delete(row.key)
 
     if (res.status === 429 && waits < MAX_WAITS) {
       // The server asked us to slow down. Wait as long as it said, then send the same pupils again.
@@ -281,6 +307,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
 
     const answers: RowResult[] = Array.isArray(json?.results) ? json.results : []
     const answered = new Set(answers.map((row) => row.key))
+    for (const answeredKey of answered) live.sent.delete(answeredKey)
     if (answered.size === 0) {
       stop('The server did not answer for these pupils.')
       break
@@ -323,12 +350,18 @@ export function startImport(key: string, cohortId: string, rows: PendingRow[]): 
 }
 
 /**
- * Stop a stopped import for good: the pupils still waiting become "not added"
- * results, under the same keys, so they stay on the page with a "try again"
- * and trying again cannot make a pupil twice. Their names are kept as they
- * were read. They are NOT written back into the text box: text in the box is
- * read again by the reader, which can read a name differently the second time,
- * and the box may by now hold another list.
+ * Stop a stopped import for good. The pupils still waiting become results,
+ * under the same keys and with their names as they were read, so they stay on
+ * the page and sending them again cannot make a pupil twice:
+ *
+ *  - a pupil never sent, or whose request the server refused whole, is `failed`
+ *    ("not added"): the teacher can try again or leave them out;
+ *  - a pupil who was sent and not answered for is `unanswered`: the account may
+ *    exist, so they cannot be left out, only sent again to find out.
+ *
+ * Their names are NOT written back into the text box: text in the box is read
+ * again by the reader, which can read a name differently the second time, and
+ * the box may by now hold another list.
  */
 export function setAsideWaiting(key: string): number {
   const live = lives.get(key)
@@ -340,10 +373,90 @@ export function setAsideWaiting(key: string): number {
     stopped: null,
     results: [
       ...session.results.filter((row) => !keys.has(row.key)),
-      ...waiting.map((row): RowResult => ({ key: row.key, first_name: row.firstName, last_name: row.lastName, status: 'failed' })),
+      ...waiting.map(
+        (row): RowResult => ({
+          key: row.key,
+          first_name: row.firstName,
+          last_name: row.lastName,
+          status: live.sent.has(row.key) ? 'unanswered' : 'failed',
+          ...(row.allowSameName ? { allowSameName: true } : {}),
+        })
+      ),
     ],
   }))
   return waiting.length
+}
+
+/** A result that still wants something from the teacher: every one except an account made, whose slip is on the page. */
+const unsettled = (row: RowResult) => row.status !== 'created'
+
+/**
+ * Import a new list. Results of the list before it are cleared, except those
+ * that still want something from the teacher (not added, unanswered, made
+ * earlier with no password here, same name as a pupil in the class): those
+ * stay until they are dealt with.
+ *
+ * A pupil in the new list with the same name as one of those is taken to be
+ * that pupil, one for one, and is sent under the earlier key: if the account
+ * was made by the earlier attempt, the server says so instead of making or
+ * refusing a second one. Two earlier pupils of one name and one in the new
+ * list leaves the other where it was.
+ */
+export function importList(
+  key: string,
+  cohortId: string,
+  pupils: Array<{ firstName: string; lastName: string }>,
+  newKey: () => string
+): Promise<{ created: number }> {
+  const live = open(key)
+  const earlier = live.session.results.filter(unsettled)
+  const taken = new Set<string>()
+  const rows = pupils.map((pupil): PendingRow => {
+    const name = nameKey(`${pupil.firstName} ${pupil.lastName}`)
+    const same = earlier.find((row) => !taken.has(row.key) && nameKey(nameOf(row)) === name)
+    if (!same) return { key: newKey(), firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: false }
+    taken.add(same.key)
+    return { key: same.key, firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: !!same.allowSameName }
+  })
+  write(key, live, (session) => ({ results: session.results.filter((row) => unsettled(row) && !taken.has(row.key)) }))
+  return startImport(key, cohortId, rows)
+}
+
+/**
+ * Send again some pupils who have a result but no account from it, under the
+ * same keys. `allowSameName` says the teacher has just confirmed that same
+ * names are different pupils; a pupil set aside after that confirmation keeps it.
+ */
+export function retryResults(
+  key: string,
+  cohortId: string,
+  which: (row: RowResult) => boolean,
+  allowSameName = false
+): Promise<{ created: number }> {
+  const live = lives.get(key)
+  if (!live) return Promise.resolve({ created: 0 })
+  const rows = live.session.results.filter((row) => unsettled(row) && which(row))
+  const keys = new Set(rows.map((row) => row.key))
+  write(key, live, (session) => ({ results: session.results.filter((row) => !keys.has(row.key)) }))
+  return startImport(
+    key,
+    cohortId,
+    rows.map((row) => ({
+      key: row.key,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      allowSameName: allowSameName || !!row.allowSameName,
+    }))
+  )
+}
+
+/**
+ * Take some results off the page because the teacher does not want those
+ * pupils added. A pupil whose request was never answered stays: the account
+ * may exist, and the key that finds out would be lost.
+ */
+export function leaveOut(key: string, which: (row: RowResult) => boolean): void {
+  forgetResults(key, (row) => which(row) && row.status !== 'unanswered')
 }
 
 /** Forget some result rows (they were dealt with, or are being sent again). */

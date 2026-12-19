@@ -102,14 +102,14 @@ function tidy(text: string): string {
 
 /** A row number in a cell of its own: `1`, `12.`, `3)`. Up to four digits, not starting with 0. */
 const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
+/** A bullet in a cell of its own, as a word processor pastes a bulleted list. A dash is not one: it means "nothing here". */
+const BULLET_CELL = /^[•·▪◦●○■]$/
 /**
- * A list marker written in front of a name: a row number ("1 Amina", "1. Amina",
- * "1.Amina", "1) Amina", "1<tab>Amina"), a bullet, or a dash or star and a
- * space. It takes ONE tab at most, and a dash takes none: in "-<tab>Yusuf" and
- * "1<tab><tab>Yusuf" the cell where the first name should be is a dash or is
- * empty, and that is not a marker.
+ * A list marker at the start of a cell, in front of a name: a row number
+ * ("1 Amina", "1. Amina", "1.Amina", "1) Amina"), a bullet, or a dash or star
+ * and a space. Something must follow it.
  */
-const LIST_MARKER = /^ *(?:\d{1,4}(?:[.)](?: *\t| *)|\t| +)|[•·▪◦●○■](?: *\t| *)|[-*–—] +)/
+const INLINE_MARKER = /^(?:\d{1,4}(?:[.)] *| +)|[•·▪◦●○■] *|[-*–—] +)(?=\S)/
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
@@ -179,16 +179,13 @@ const isHeadingCell = (cell: string) => {
 const DOTTED_SERIAL = /^s\s*\.\s*no?\.?$/i
 
 /**
- * Is this line a heading row? Either every cell is a heading cell ("First,
- * Last", "Boys, Girls", "JSS1A, JSS1B"), or one cell is a heading cell about
- * the pupil's name ("Pupil Name" beside anything at all).
+ * Are these the cells of a heading row? Either every cell is a heading cell
+ * ("First, Last", "Boys, Girls", "JSS1A, JSS1B"), or one cell is a heading cell
+ * about the pupil's name ("Pupil Name" beside anything at all). Empty cells do
+ * not count.
  */
-function isHeadingRow(line: string): boolean {
-  const cells = line
-    .replace(/"/g, '')
-    .split(/[\t,;]/)
-    .map(oneLine)
-    .filter(Boolean)
+function isHeadingRow(all: string[]): boolean {
+  const cells = all.filter(Boolean)
   if (cells.length === 0) return false
   if (cells.every(isHeadingCell)) return true
   // "S.N" with a full stop is a serial-number heading only in front of other headings ("S.N, Boys,
@@ -198,17 +195,28 @@ function isHeadingRow(line: string): boolean {
 }
 
 /**
+ * The cells of a line without the row number or bullet in front of them: a
+ * cell of its own if there is one, otherwise a marker at the start of the
+ * first cell. Never both, and never across cells: in "1<tab><tab>Lawal" the
+ * number is taken and the empty cell after it stays.
+ */
+function withoutMarker(cells: string[]): string[] {
+  if (cells.length > 1 && (SERIAL_CELL.test(cells[0]) || BULLET_CELL.test(cells[0]))) return cells.slice(1)
+  return [(cells[0] ?? '').replace(INLINE_MARKER, ''), ...cells.slice(1)]
+}
+
+/**
  * A name is letters, with spaces, hyphens, apostrophes and full stops between
  * them, and nothing else. It may start with an apostrophe ('Tunde).
  */
-const isName = (part: string) => /^['’]?\p{L}[\p{L}\p{M} .'’-]*$/u.test(part)
+const isName = (part: string) => /^['’‘ʼ]?\p{L}[\p{L}\p{M} .'’‘ʼ-]*$/u.test(part)
 /** What a sex column holds. As a whole cell beside a name it is not the pupil's other name. */
 const SEX_CELL = /^(male|female|boy|girl)$/i
 
 export type UnreadReason =
   /** More than two cells: the reader takes names only and will not pick columns out of a register. */
   | 'columns'
-  /** It is a heading row, or a row of two cells with no name in either: part of a table. */
+  /** It is a heading row, or a row of two cells with a number in both: part of a table. */
   | 'heading'
   /** A quote mark: the text is a spreadsheet file. */
   | 'quote'
@@ -258,12 +266,27 @@ export interface ParsedClassList {
  * guesswork, and a wrong guess makes an account for the wrong pupil. From a
  * spreadsheet, the teacher copies the name cells and pastes those.
  *
- * A heading row anywhere in the text, a row of two cells with no name in
- * either, or a quote mark anywhere, means it is a table or a file, and then
+ * A heading row anywhere in the text, a row of two cells with a number in
+ * both, or a quote mark anywhere, means it is a table or a file, and then
  * nothing at all is read from it (`looksLikeRegister`).
  *
- * Otherwise every line is either a name or it is not read, and each line that
- * is not read is given back with the reason:
+ * Otherwise it works in two steps.
+ *
+ * 1. Each line is split into cells, and a row number or bullet in front is
+ *    taken off: a cell of its own first ("1,Amina,Bello", "1.,Bello Amina"),
+ *    otherwise a marker at the start of the first cell ("1. Bello, Amina").
+ *    A marker is only ever taken from inside one cell, so an empty cell or a
+ *    dash where a name should be ("1<tab><tab>Lawal", "-<tab>Yusuf") stays
+ *    what it is.
+ * 2. The list has two columns if any line has two cells with something in
+ *    both. In a two-column list cells are read by position, and an empty cell
+ *    is an empty cell: "Abdul Rahman," in a surname-first list has no first
+ *    name. In a one-column list, an empty cell after the name is only a stray
+ *    separator and the name is read as one text. An empty FIRST cell is always
+ *    an empty first cell.
+ *
+ * Every line is then either a name or it is not read, and each line that is
+ * not read is given back with the reason:
  *
  *  - more than two cells (after a row number);
  *  - a part with anything in it that is not part of a name (JSS2, a phone
@@ -274,87 +297,93 @@ export interface ParsedClassList {
  */
 export function parseClassList(text: string, options: { lastNameFirst?: boolean } = {}): ParsedClassList {
   const lines = text
-    .replace(/^\uFEFF/, '')
+    // Invisible characters a copied text can carry, and the hyphens a word processor writes.
+    .replace(/[\uFEFF\u200B\u2060]/g, '')
+    .replace(/[\u2010\u2011]/g, '-')
     .split(/\r\n|[\r\n\v\f\u0085\u2028\u2029]/)
     .filter((line) => line.trim() !== '')
 
   const rows: ClassListRow[] = []
-  const unread: UnreadLine[] = []
+  // Lines not read, with where each stood in the text, so they are given back in the order written.
+  const left: Array<UnreadLine & { at: number }> = []
   const shortened: string[] = []
   let tooMany = false
   let looksLikeRegister = false
-  const notRead = (line: string, reason: UnreadReason) => unread.push({ line: oneLine(line).slice(0, 80), reason })
+  const notRead = (at: number, line: string, reason: UnreadReason) => left.push({ at, line: oneLine(line).slice(0, 80), reason })
 
-  for (const written of lines) {
-    const line = written.replace(LIST_MARKER, '')
-    // Headings are looked for first, so a heading in quote marks is still seen as one.
-    if (isHeadingRow(line)) {
+  // Step 1: what each line is made of. Nothing is read as a name yet.
+  const candidates: Array<{ at: number; written: string; cells: string[] }> = []
+  for (const [at, written] of lines.entries()) {
+    // Headings are looked for first, in the line as written and with a row number taken off, and
+    // without its quote marks, so a numbered or quoted heading is still seen as one.
+    const loose = written.replace(/"/g, '').split(/[\t,;]/).map(oneLine)
+    if (isHeadingRow(loose) || isHeadingRow(withoutMarker(loose))) {
       looksLikeRegister = true
-      notRead(written, 'heading')
+      notRead(at, written, 'heading')
       continue
     }
-    if (line.includes('"')) {
+    if (written.includes('"')) {
       // A quoted cell can run over several lines, and the lines in between look like names.
       looksLikeRegister = true
-      notRead(written, 'quote')
+      notRead(at, written, 'quote')
       continue
     }
 
     // What separates the cells of this line: tabs if it has any (it came from a spreadsheet);
     // otherwise commas, or semicolons, never both.
     let cells: string[]
-    if (line.includes('\t')) cells = line.split('\t')
-    else if (line.includes(',') && line.includes(';')) {
-      notRead(written, 'punctuation')
+    if (written.includes('\t')) cells = written.split('\t')
+    else if (written.includes(',') && written.includes(';')) {
+      notRead(at, written, 'punctuation')
       continue
-    } else cells = line.split(line.includes(';') ? ';' : ',')
-    cells = cells.map(oneLine)
+    } else cells = written.split(written.includes(';') ? ';' : ',')
+    cells = withoutMarker(cells.map(oneLine))
 
-    // A row number in a cell of its own is not a name; neither are empty cells after the first two.
-    if (cells.length > 1 && SERIAL_CELL.test(cells[0])) cells = cells.slice(1)
+    // Empty cells after the first two are nothing; a third cell with something in it is a column.
     while (cells.length > 2 && cells[cells.length - 1] === '') cells.pop()
     if (cells.length > 2) {
-      notRead(written, 'columns')
+      notRead(at, written, 'columns')
       continue
     }
-    const [one, two] = cells.length === 2 ? cells : [cells[0], null]
-    if (two !== null && one !== '' && two !== '' && !isName(one) && !isName(two)) {
-      // Two cells and no name in either ("2A,2B", two phone numbers): a row of a table.
-      looksLikeRegister = true
-      notRead(written, 'heading')
-      continue
-    }
+    candidates.push({ at, written, cells })
+  }
 
+  // Step 2: the shape of the list, then the names.
+  const twoColumns = candidates.some(({ cells }) => cells.length === 2 && cells[0] !== '' && cells[1] !== '')
+
+  for (const { at, written, cells } of candidates) {
+    const [one, two] = cells.length === 2 ? cells : [cells[0], null]
     let firstName: string
     let lastName: string
-    if (two !== null && one !== '' && two !== '') {
-      // Two cells are first name and last name as written, the other way round for a surname-first list.
-      if (SEX_CELL.test(one) || SEX_CELL.test(two)) {
-        notRead(written, 'not_a_name')
-        continue
-      }
-      ;[firstName, lastName] = options.lastNameFirst ? [two, one] : [one, two]
-    } else if (two !== null && one === '') {
-      // The first cell is empty: in a surname-first list that leaves a first name, otherwise only a last name.
-      ;[firstName, lastName] = options.lastNameFirst ? [two, ''] : ['', two]
-    } else if (two !== null && options.lastNameFirst && !one.includes(' ')) {
-      // "Yusuf," in a surname-first list: a surname, and an empty cell where the first name should be.
-      ;[firstName, lastName] = ['', one]
-    } else {
-      // One cell (or one cell and an empty one after it): the name as one text.
+    if (two === null || (two === '' && !twoColumns)) {
+      // One text: the whole name in one cell.
       const words = one.split(' ')
       // One word only is the first name either way.
       if (words.length === 1) [firstName, lastName] = [words[0] ?? '', '']
       else if (options.lastNameFirst) [firstName, lastName] = [words.slice(1).join(' '), words[0]]
       else [firstName, lastName] = [words[0], words.slice(1).join(' ')]
+    } else {
+      if (/\d/.test(one) && /\d/.test(two)) {
+        // Two cells with a number in both ("2A,2B", two phone numbers): a row of a table.
+        looksLikeRegister = true
+        notRead(at, written, 'heading')
+        continue
+      }
+      if (SEX_CELL.test(one) || SEX_CELL.test(two)) {
+        notRead(at, written, 'not_a_name')
+        continue
+      }
+      // Two cells by position: first name and last name as written, the other way round for a
+      // surname-first list. An empty cell stays empty.
+      ;[firstName, lastName] = options.lastNameFirst ? [two, one] : [one, two]
     }
 
     if (!firstName) {
-      notRead(written, lastName && !isName(lastName) ? 'not_a_name' : 'no_first_name')
+      notRead(at, written, lastName && !isName(lastName) ? 'not_a_name' : 'no_first_name')
       continue
     }
     if (!isName(firstName) || (lastName !== '' && !isName(lastName))) {
-      notRead(written, 'not_a_name')
+      notRead(at, written, 'not_a_name')
       continue
     }
     if (rows.length >= MAX_CLASS_LIST_ROWS) {
@@ -366,6 +395,7 @@ export function parseClassList(text: string, options: { lastNameFirst?: boolean 
     rows.push(row)
   }
 
+  const unread = left.sort((a, b) => a.at - b.at).map(({ line, reason }) => ({ line, reason }))
   // A table or a file, not a list of names. Nothing is read from it.
   if (looksLikeRegister) return { rows: [], unread, looksLikeRegister, shortened: [], tooMany: false }
   return { rows, unread, looksLikeRegister, shortened, tooMany }
