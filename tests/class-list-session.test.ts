@@ -37,7 +37,7 @@ import {
   ALREADY_ON_ITS_WAY,
   BATCH,
   clearSlips,
-  discardPending,
+  setAsideWaiting,
   dropSessions,
   forgetResults,
   isUnsafeToLeave,
@@ -173,10 +173,26 @@ describe('importing a class list', () => {
     await done
     expect(sessionOf(key).stopped).toBe('This organisation has not been approved yet')
     expect(sessionOf(key).pending).toHaveLength(2)
-    // Putting the names back in the box takes them out of the import.
-    expect(discardPending(key)).toHaveLength(2)
+    // Stopping for good takes them out of the import and keeps them, as read and under the same keys, as
+    // pupils who were not added. Nothing is written back into the text box.
+    const waiting = sessionOf(key).pending
+    expect(setAsideWaiting(key)).toBe(2)
     expect(sessionOf(key).pending).toEqual([])
+    expect(sessionOf(key).stopped).toBeNull()
+    expect(sessionOf(key).results).toEqual(
+      waiting.map((row) => ({ key: row.key, first_name: row.firstName, last_name: row.lastName, status: 'failed' }))
+    )
     expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+    // Trying them again sends the same keys and the same names.
+    const again = startImport(
+      key,
+      COHORT,
+      sessionOf(key).results.map((row) => ({ key: row.key, firstName: row.first_name, lastName: row.last_name, allowSameName: false }))
+    )
+    const retry = await nextCall(2)
+    expect(retry.body!.pupils).toEqual(call.body!.pupils)
+    retry.respond(201, created(retry))
+    expect(await again).toEqual({ created: 2 })
   })
 
   it('one request never mixes "same names are different pupils" with pupils that were not confirmed as such', async () => {

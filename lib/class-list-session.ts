@@ -322,13 +322,28 @@ export function startImport(key: string, cohortId: string, rows: PendingRow[]): 
   return run(key, cohortId, live)
 }
 
-/** Take the waiting pupils back out of the import (to put their names back in the box). */
-export function discardPending(key: string): PendingRow[] {
+/**
+ * Stop a stopped import for good: the pupils still waiting become "not added"
+ * results, under the same keys, so they stay on the page with a "try again"
+ * and trying again cannot make a pupil twice. Their names are kept as they
+ * were read. They are NOT written back into the text box: text in the box is
+ * read again by the reader, which can read a name differently the second time,
+ * and the box may by now hold another list.
+ */
+export function setAsideWaiting(key: string): number {
   const live = lives.get(key)
-  if (!live) return []
+  if (!live || live.session.progress) return 0
   const waiting = live.session.pending
-  write(key, live, () => ({ pending: [], stopped: null }))
-  return waiting
+  const keys = new Set(waiting.map((row) => row.key))
+  write(key, live, (session) => ({
+    pending: [],
+    stopped: null,
+    results: [
+      ...session.results.filter((row) => !keys.has(row.key)),
+      ...waiting.map((row): RowResult => ({ key: row.key, first_name: row.firstName, last_name: row.lastName, status: 'failed' })),
+    ],
+  }))
+  return waiting.length
 }
 
 /** Forget some result rows (they were dealt with, or are being sent again). */

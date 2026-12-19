@@ -7,11 +7,11 @@ import SabiLoader from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
 import { authFetch } from '@/lib/auth-fetch'
 import { supabase } from '@/lib/supabase'
-import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase, type UnreadReason } from '@/lib/class-accounts'
+import { MAX_CLASS_LIST_ROWS, csvCell, fullName, nameKey, parseClassList, signInNameBase, type UnreadReason } from '@/lib/class-accounts'
 import {
   EMPTY,
   clearSlips,
-  discardPending,
+  setAsideWaiting,
   dropSessions,
   forgetResults,
   markSaved,
@@ -48,6 +48,7 @@ interface ClassList {
 const WHY_NOT_READ: Record<UnreadReason, string> = {
   columns: 'has more than two columns. Paste only the name columns.',
   heading: 'is a heading row.',
+  quote: 'has quote marks in it.',
   not_a_name: 'has something in it that is not part of a name (a class, a number, an email address).',
   punctuation: 'has quote marks or mixed punctuation. Type the name plainly.',
   no_first_name: 'has no first name.',
@@ -131,7 +132,7 @@ export default function ClassListPanel({
   const parsed = useMemo(() => parseClassList(text, { lastNameFirst }), [text, lastNameFirst])
   // The lines that made the reader take the text for a table: heading rows, and lines with quote marks.
   const tableLines = parsed.looksLikeRegister
-    ? parsed.unread.filter((item) => item.reason === 'heading' || item.line.includes('"')).map((item) => item.line)
+    ? parsed.unread.filter((item) => item.reason === 'heading' || item.reason === 'quote').map((item) => item.line)
     : []
   const site = typeof window === 'undefined' ? 'www.sabitek.app' : window.location.host
 
@@ -155,8 +156,13 @@ export default function ClassListPanel({
 
   const createFromText = () => {
     const rows = parsed.rows.map((row) => ({ ...row, key: unguessableUuid(), allowSameName: false }))
+    // Results of the list before this one are cleared, except pupils who were not added and are not in
+    // this list either: they stay on the page, with their "try again", until they are dealt with.
+    const inThisList = new Set(rows.map((row) => nameKey(fullName(row))))
+    const stillOwed = (row: RowResult) =>
+      (row.status === 'failed' || row.status === 'class_full') && !inThisList.has(nameKey(nameOf(row)))
     setText('')
-    forgetResults(key, () => true)
+    forgetResults(key, (row) => !stillOwed(row))
     void start(rows)
   }
 
@@ -167,13 +173,16 @@ export default function ClassListPanel({
     void start(rows.map((row) => ({ key: row.key, firstName: row.first_name, lastName: row.last_name, allowSameName })))
   }
 
-  const discardWaiting = () => {
-    // Put the names back in the box, so nothing typed is lost. They go back as they were read: first
-    // name, a tab, last name (so a first name of two words stays one), and "surnames first" is switched
-    // off, because these are now first names first whatever the pasted list was.
-    setLastNameFirst(false)
-    setText(discardPending(key).map((row) => `${row.firstName}\t${row.lastName}`).join('\n'))
+  /** Stop a stopped import. The pupils not sent yet are listed as not added, with a "try again". */
+  const stopHere = () => {
+    setAsideWaiting(key)
     reload()
+  }
+
+  /** Leave out the pupils who were not added: take them off the page. */
+  const leaveOut = (rows: RowResult[]) => {
+    const keys = new Set(rows.map((row) => row.key))
+    forgetResults(key, (row) => keys.has(row.key))
   }
 
   /**
@@ -287,14 +296,15 @@ export default function ClassListPanel({
           <p>
             Carrying on is safe. A pupil whose account was made just before it stopped is not made twice, and their
             password is not changed: you will be offered a new password for them, because the first one did not reach
-            this page.
+            this page. If you stop here instead, these pupils are listed below as not added, and you can try them
+            again later.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" onClick={() => void start([])} className={`${primaryBtn} px-4`}>
               Carry on
             </Button>
-            <Button type="button" variant="outline" size="sm" onClick={discardWaiting} className={secondaryBtn}>
-              Stop here and put these names back in the box
+            <Button type="button" variant="outline" size="sm" onClick={stopHere} className={secondaryBtn}>
+              Stop here
             </Button>
           </div>
         </div>
@@ -451,11 +461,16 @@ export default function ClassListPanel({
               {notMade.map(nameOf).join(', ')}.
             </span>
           </p>
-          {failed.length > 0 && (
-            <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(failed, false)}>
-              Try {failed.length === 1 ? 'this pupil' : `these ${failed.length}`} again
+          <div className="flex flex-wrap gap-2">
+            {failed.length > 0 && (
+              <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(failed, false)}>
+                Try {failed.length === 1 ? 'this pupil' : `these ${failed.length}`} again
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveOut(notMade)}>
+              Leave {notMade.length === 1 ? 'this pupil' : 'them'} out
             </Button>
-          )}
+          </div>
         </div>
       )}
 

@@ -100,15 +100,23 @@ function tidy(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH)
 }
 
-/** A row number at the start of a line: `1`, `12.`, `3)`. Up to four digits, not starting with 0. */
+/** A row number in a cell of its own: `1`, `12.`, `3)`. Up to four digits, not starting with 0. */
 const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
+/**
+ * A list marker written in front of a name: a row number ("1 Amina", "1. Amina",
+ * "1.Amina", "1) Amina", "1<tab>Amina"), a bullet, or a dash or star and a
+ * space. It takes ONE tab at most, and a dash takes none: in "-<tab>Yusuf" and
+ * "1<tab><tab>Yusuf" the cell where the first name should be is a dash or is
+ * empty, and that is not a marker.
+ */
+const LIST_MARKER = /^ *(?:\d{1,4}(?:[.)](?: *\t| *)|\t| +)|[•·▪◦●○■](?: *\t| *)|[-*–—] +)/
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * Words a heading is made of. A cell made ONLY of these is a heading cell:
  * "First Name", "Surname", "Pupil's Name", "Name in full", "FirstName
- * (required)", "S/N", "Boys", "Parent's Name", and the title over a list:
- * "Class List", "Primary Five". A cell with any other word in it is not:
+ * (required)", "S/N", "Boys", "Parent's Name", "Group 1", and the title over a
+ * list: "Class List", "Primary Five". A cell with any other word in it is not:
  * "Marie Parent" is a pupil, because "Marie" is not a heading word.
  */
 const HEADING_WORDS = new Set(
@@ -128,8 +136,11 @@ const HEADING_WORDS = new Set(
     'jss sss js ss kg primary basic nursery junior senior secondary one two three four five six'
   ).split(' ')
 )
-/** Heading words that are also people's names. On its own, one of these is a pupil: "Christian", "Junior". */
-const HEADING_WORDS_THAT_ARE_NAMES = new Set(['christian', 'junior'])
+/**
+ * Heading words that are also people's names. A cell made only of these is a
+ * pupil: "Christian", "Junior", "Christian Junior".
+ */
+const HEADING_WORDS_THAT_ARE_NAMES = new Set(['christian', 'junior', 'given'])
 /** Heading words that are about the pupil's name. A heading cell with one of these marks a table whatever sits beside it. */
 const NAME_HEADING_WORDS = new Set(
   (
@@ -137,10 +148,13 @@ const NAME_HEADING_WORDS = new Set(
     'fullname fullnames othername othernames givenname familyname pupil pupils student students learner learners serial'
   ).split(' ')
 )
+/** A class and its arm: "JSS1A", "SS 2 B", "Primary 5", "Basic IV", "Class A", "5A". */
+const CLASS_LABEL =
+  /^(?:(?:jss?|sss?|js|ss|pry|primary|basic|nursery|kg|grade|year|form|class|std|standard)\.?\s*(?:(?:\d{1,2}|i{1,3}|iv|v|vi)\s*[a-z]?|[a-z])|\d{1,2}\s*[a-z])$/i
 
 /**
  * The words of a cell as headings are compared: lower case, no possessive, no
- * brackets or other marks, and "S/N", "S/No.", "S.N" all read as "serial".
+ * digits, brackets or other marks, and "S/N" and "S/No." read as "serial".
  */
 function headingWords(cell: string): string[] {
   return cell
@@ -148,22 +162,26 @@ function headingWords(cell: string): string[] {
     .replace(/[‘’`´]/g, "'")
     .replace(/'s\b/g, '')
     .replace(/\(s\)/g, 's')
-    .replace(/\bs\s*[./]\s*no?\b/g, ' serial ')
+    .replace(/\bs\s*\/\s*no?\b/g, ' serial ')
     .replace(/[^a-z#]+/g, ' ')
     .trim()
     .split(' ')
     .filter(Boolean)
 }
 const isHeadingCell = (cell: string) => {
+  if (CLASS_LABEL.test(oneLine(cell))) return true
   const words = headingWords(cell)
-  if (words.length === 1 && HEADING_WORDS_THAT_ARE_NAMES.has(words[0])) return false
-  return words.length > 0 && words.every((word) => HEADING_WORDS.has(word))
+  if (words.length === 0) return false
+  if (words.every((word) => HEADING_WORDS_THAT_ARE_NAMES.has(word))) return false
+  return words.every((word) => HEADING_WORDS.has(word))
 }
+
+const DOTTED_SERIAL = /^s\s*\.\s*no?\.?$/i
 
 /**
  * Is this line a heading row? Either every cell is a heading cell ("First,
- * Last", "Boys, Girls", "Surname, Other names"), or one cell is a heading cell
- * about the pupil's name ("Pupil Name" beside anything at all).
+ * Last", "Boys, Girls", "JSS1A, JSS1B"), or one cell is a heading cell about
+ * the pupil's name ("Pupil Name" beside anything at all).
  */
 function isHeadingRow(line: string): boolean {
   const cells = line
@@ -173,6 +191,9 @@ function isHeadingRow(line: string): boolean {
     .filter(Boolean)
   if (cells.length === 0) return false
   if (cells.every(isHeadingCell)) return true
+  // "S.N" with a full stop is a serial-number heading only in front of other headings ("S.N, Boys,
+  // Girls"). Anywhere else it is a pupil's initials: "Okafor, S.N.".
+  if (cells.length > 1 && DOTTED_SERIAL.test(cells[0]) && cells.slice(1).every(isHeadingCell)) return true
   return cells.some((cell) => isHeadingCell(cell) && headingWords(cell).some((word) => NAME_HEADING_WORDS.has(word)))
 }
 
@@ -182,18 +203,18 @@ function isHeadingRow(line: string): boolean {
  */
 const isName = (part: string) => /^['’]?\p{L}[\p{L}\p{M} .'’-]*$/u.test(part)
 /** What a sex column holds. As a whole cell beside a name it is not the pupil's other name. */
-const SEX_CELL = /^(m|f|male|female|boy|girl)$/i
-/** A list marker in front of a name: a bullet or a dash, then a space. */
-const BULLET = /^\s*[•·▪◦●○■*–—-]\s+/
+const SEX_CELL = /^(male|female|boy|girl)$/i
 
 export type UnreadReason =
   /** More than two cells: the reader takes names only and will not pick columns out of a register. */
   | 'columns'
-  /** It is a heading row. */
+  /** It is a heading row, or a row of two cells with no name in either: part of a table. */
   | 'heading'
+  /** A quote mark: the text is a spreadsheet file. */
+  | 'quote'
   /** A part of the name has something in it that is not part of a name: a digit, an @, a bracket. */
   | 'not_a_name'
-  /** Quote marks, or both commas and semicolons: a spreadsheet file's punctuation, not a name. */
+  /** Both commas and semicolons. */
   | 'punctuation'
   /** No first name. */
   | 'no_first_name'
@@ -210,9 +231,10 @@ export interface ParsedClassList {
   /**
    * The text is a table or a spreadsheet file, not a list of names: it has a
    * heading row in it, or quote marks. NOTHING is read from it. In a table, two
-   * cells side by side can be a pupil and their parent, or a name and a town;
-   * in a file, a quoted cell can run over several lines. The reader cannot
-   * tell, so it does not try.
+   * cells side by side can be a pupil and their parent, or two pupils in two
+   * classes; in a file, a quoted cell can run over several lines. The reader
+   * cannot tell, so it does not try. The lines that gave it away are the
+   * `unread` lines with the reason `heading` or `quote`.
    */
   looksLikeRegister: boolean
   /** Names longer than 60 characters, shown as they will be used. */
@@ -225,7 +247,8 @@ export interface ParsedClassList {
  *
  *     Amina Bello            first word is the first name, the rest the last name
  *     Amina,Bello            two cells: first name, last name (comma, semicolon or tab)
- *     1,Amina,Bello          a row number in front is ignored
+ *     1. Amina Bello         a row number or a bullet in front is ignored
+ *     1,Amina,Bello
  *
  * With `lastNameFirst`, the first word or cell is the last name instead.
  *
@@ -235,23 +258,24 @@ export interface ParsedClassList {
  * guesswork, and a wrong guess makes an account for the wrong pupil. From a
  * spreadsheet, the teacher copies the name cells and pastes those.
  *
- * A heading row anywhere in the text, or a quote mark anywhere, means it is a
- * table or a file, and then nothing at all is read from it (`looksLikeRegister`).
+ * A heading row anywhere in the text, a row of two cells with no name in
+ * either, or a quote mark anywhere, means it is a table or a file, and then
+ * nothing at all is read from it (`looksLikeRegister`).
  *
  * Otherwise every line is either a name or it is not read, and each line that
  * is not read is given back with the reason:
  *
  *  - more than two cells (after a row number);
  *  - a part with anything in it that is not part of a name (JSS2, a phone
- *    number, an email address), or a cell that is only M, F, Male, Female, Boy
- *    or Girl;
+ *    number, an email address), or a cell that is only Male, Female, Boy or
+ *    Girl;
  *  - commas and semicolons together;
  *  - no first name.
  */
 export function parseClassList(text: string, options: { lastNameFirst?: boolean } = {}): ParsedClassList {
   const lines = text
     .replace(/^\uFEFF/, '')
-    .split(/\r\n|\r|\n/)
+    .split(/\r\n|[\r\n\v\f\u0085\u2028\u2029]/)
     .filter((line) => line.trim() !== '')
 
   const rows: ClassListRow[] = []
@@ -262,17 +286,17 @@ export function parseClassList(text: string, options: { lastNameFirst?: boolean 
   const notRead = (line: string, reason: UnreadReason) => unread.push({ line: oneLine(line).slice(0, 80), reason })
 
   for (const written of lines) {
-    const line = written.replace(BULLET, '')
+    const line = written.replace(LIST_MARKER, '')
     // Headings are looked for first, so a heading in quote marks is still seen as one.
     if (isHeadingRow(line)) {
       looksLikeRegister = true
-      notRead(line, 'heading')
+      notRead(written, 'heading')
       continue
     }
     if (line.includes('"')) {
       // A quoted cell can run over several lines, and the lines in between look like names.
       looksLikeRegister = true
-      notRead(line, 'punctuation')
+      notRead(written, 'quote')
       continue
     }
 
@@ -281,32 +305,44 @@ export function parseClassList(text: string, options: { lastNameFirst?: boolean 
     let cells: string[]
     if (line.includes('\t')) cells = line.split('\t')
     else if (line.includes(',') && line.includes(';')) {
-      notRead(line, 'punctuation')
+      notRead(written, 'punctuation')
       continue
     } else cells = line.split(line.includes(';') ? ';' : ',')
     cells = cells.map(oneLine)
 
-    // A row number in front is not a name; neither are empty cells after the first two.
+    // A row number in a cell of its own is not a name; neither are empty cells after the first two.
     if (cells.length > 1 && SERIAL_CELL.test(cells[0])) cells = cells.slice(1)
     while (cells.length > 2 && cells[cells.length - 1] === '') cells.pop()
     if (cells.length > 2) {
-      notRead(line, 'columns')
+      notRead(written, 'columns')
+      continue
+    }
+    const [one, two] = cells.length === 2 ? cells : [cells[0], null]
+    if (two !== null && one !== '' && two !== '' && !isName(one) && !isName(two)) {
+      // Two cells and no name in either ("2A,2B", two phone numbers): a row of a table.
+      looksLikeRegister = true
+      notRead(written, 'heading')
       continue
     }
 
     let firstName: string
     let lastName: string
-    if (cells.length === 2) {
-      // Two cells are first name and last name as written, the other way round for a surname-first
-      // list. An empty cell stays empty: "Yusuf," in a surname-first list has no first name.
-      if (cells.some((cell) => SEX_CELL.test(cell))) {
-        notRead(line, 'not_a_name')
+    if (two !== null && one !== '' && two !== '') {
+      // Two cells are first name and last name as written, the other way round for a surname-first list.
+      if (SEX_CELL.test(one) || SEX_CELL.test(two)) {
+        notRead(written, 'not_a_name')
         continue
       }
-      ;[firstName, lastName] = options.lastNameFirst ? [cells[1], cells[0]] : [cells[0], cells[1]]
+      ;[firstName, lastName] = options.lastNameFirst ? [two, one] : [one, two]
+    } else if (two !== null && one === '') {
+      // The first cell is empty: in a surname-first list that leaves a first name, otherwise only a last name.
+      ;[firstName, lastName] = options.lastNameFirst ? [two, ''] : ['', two]
+    } else if (two !== null && options.lastNameFirst && !one.includes(' ')) {
+      // "Yusuf," in a surname-first list: a surname, and an empty cell where the first name should be.
+      ;[firstName, lastName] = ['', one]
     } else {
-      // A row number written in front of the name: "1 Amina", "1. Amina", "1.Amina", "1) Amina".
-      const words = cells[0].replace(/^\d{1,4}(?:[.)]\s*|\s+)/, '').split(' ')
+      // One cell (or one cell and an empty one after it): the name as one text.
+      const words = one.split(' ')
       // One word only is the first name either way.
       if (words.length === 1) [firstName, lastName] = [words[0] ?? '', '']
       else if (options.lastNameFirst) [firstName, lastName] = [words.slice(1).join(' '), words[0]]
@@ -314,11 +350,11 @@ export function parseClassList(text: string, options: { lastNameFirst?: boolean 
     }
 
     if (!firstName) {
-      notRead(line, lastName && !isName(lastName) ? 'not_a_name' : 'no_first_name')
+      notRead(written, lastName && !isName(lastName) ? 'not_a_name' : 'no_first_name')
       continue
     }
     if (!isName(firstName) || (lastName !== '' && !isName(lastName))) {
-      notRead(line, 'not_a_name')
+      notRead(written, 'not_a_name')
       continue
     }
     if (rows.length >= MAX_CLASS_LIST_ROWS) {

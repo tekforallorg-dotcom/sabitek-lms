@@ -179,6 +179,16 @@ describe('reading a class list', () => {
     // The other way round, an empty last-name cell is a pupil with one name.
     expect(names(',Amina', true)).toEqual(['Amina'])
     expect(names('Amina,')).toEqual(['Amina'])
+    // A numbered list with commas, surname first.
+    expect(names('1. Bello, Amina\n2. Yusuf, Fatima\n3) Smith, Mary Jane', true)).toEqual(['Amina Bello', 'Fatima Yusuf', 'Mary Jane Smith'])
+    // One column of full names with an empty cell after each is read as one column of full names.
+    expect(parseClassList('Amina Bello\t\nChinedu Okafor,').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    expect(parseClassList('Bello Amina\t', { lastNameFirst: true }).rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // Line breaks of every kind separate pupils.
+    expect(names('Amina Bello\u2028Chinedu Okafor\u2029Fatima Yusuf\rAda Obi\r\nMusa Ade')).toHaveLength(5)
   })
 
   it('takes names only: it does not take a register apart, and says so line by line', () => {
@@ -204,7 +214,8 @@ describe('reading a class list', () => {
       // Each of these is a heading for one reason only.
       'S/N',
       'S/No.',
-      'S.N',
+      'S.N\tBoys\tGirls',
+      'S.No.,First,Last',
       'Surname/Last Name',
       'Pupil Name,Favourite Colour',
       'First,Last',
@@ -213,6 +224,17 @@ describe('reading a class list', () => {
       'Sex\tAge',
       'S/No\tBoys\tGirls',
       '"Pupil Name","Parent Name"',
+      'Other Name(s)',
+      'FirstName (required)',
+      "Parent's Name",
+      // Classes side by side: the pupils under them are in two classes, not one pupil with two names.
+      'JSS1A,JSS1B',
+      'JSS 1A',
+      'Primary 5\tPrimary 6',
+      'SS II;SS III',
+      'Class A,Class B',
+      '5A,5B',
+      'Group 1,Group 2',
       // The title over a list, and a heading over each half of it.
       'Class List',
       'PRIMARY FIVE',
@@ -237,7 +259,15 @@ describe('reading a class list', () => {
       'Blessing Class',
     ])
     // Nor does a heading word that is a person's name, standing alone.
-    expect(names('Christian\nJunior\nChristian,Okafor')).toEqual(['Christian', 'Junior', 'Christian Okafor'])
+    expect(names('Christian\nJunior\nChristian,Okafor\nChristian Junior\nAmina Bello')).toEqual([
+      'Christian',
+      'Junior',
+      'Christian Okafor',
+      'Christian Junior',
+      'Amina Bello',
+    ])
+    // The classes-side-by-side text Astra gave: four pupils in two classes, read as none.
+    expect(parseClassList('JSS1A,JSS1B\nAmina,Musa\nDavid,Emmanuel').rows).toEqual([])
     expect(parseClassList('Amina Bello\nChinedu,JSS2').looksLikeRegister).toBe(false)
     // A class, a phone number or an admission number in a name cell: the line is not a name.
     expect(notRead('Chinedu,JSS2\nAmina,08012345678\n0803,Bello\nFatima Yusuf 2B\n12345\n---\n,,')).toEqual([
@@ -258,12 +288,36 @@ describe('reading a class list', () => {
       { line: 'Amina,Bello;JSS', reason: 'punctuation' },
     ])
     expect(notRead(',Bello')).toEqual([{ line: ',Bello', reason: 'no_first_name' }])
-    // A sex column beside the names: the letter or word is not the pupil's other name.
-    expect(notRead('Amina Bello,F\nMusa Bello\tMale\nboy;Chinedu Okafor')).toEqual([
-      { line: 'Amina Bello,F', reason: 'not_a_name' },
+    // A sex column beside the names: the word is not the pupil's other name. A single letter is left
+    // alone, because it may be an initial ("Bello, M").
+    expect(notRead('Musa Bello\tMale\nboy;Chinedu Okafor')).toEqual([
       { line: 'Musa Bello Male', reason: 'not_a_name' },
       { line: 'boy;Chinedu Okafor', reason: 'not_a_name' },
     ])
+    expect(names('M Bello\nF Okafor\nBello,M\nOkafor S.N.')).toEqual(['M Bello', 'F Okafor', 'Bello M', 'Okafor S.N.'])
+    // Initials in a cell of their own are a name, not an "S.N" serial-number heading.
+    expect(names('1. Bello, Amina\n2. Okafor, S.N.\nS.N.\tOkafor\nS.N. Ade', true)).toEqual([
+      'Amina Bello',
+      'S.N. Okafor',
+      'Okafor S.N.',
+      'Ade S.N.',
+    ])
+    // A dash, or nothing, where the first name should be is not a list marker: the line has no first name.
+    const dashed = parseClassList('Amina\tBello\n-\tYusuf\n1\t\tLawal\nAda\tObi')
+    expect(dashed.rows.map(fullName)).toEqual(['Amina Bello', 'Ada Obi'])
+    expect(dashed.unread).toEqual([
+      { line: '- Yusuf', reason: 'not_a_name' },
+      { line: '1 Lawal', reason: 'no_first_name' },
+    ])
+    // Two cells with no name in either are a row of a table: nothing is read from the text.
+    for (const text of ['08031234567,08031234568\nAmina,Musa', 'Amina,Musa\nRoom 1;Room 2']) {
+      const parsed = parseClassList(text)
+      expect(parsed.rows, text).toEqual([])
+      expect(parsed.looksLikeRegister, text).toBe(true)
+    }
+    // The reason for a quote mark is kept even when the mark is far along the line.
+    const farQuote = `${'Amina '.repeat(20)}"Mimi" Bello`
+    expect(notRead(farQuote)).toEqual([{ line: farQuote.slice(0, 80), reason: 'quote' }])
     // Quote marks anywhere mean a spreadsheet file, where a cell can run over several lines and the lines
     // in between look like names ("Ikeja"). Nothing is read from it.
     for (const text of ['Amina Bello,"12 Allen Road\nIkeja\nLagos"', '"Amina","Bello"\nChinedu Okafor', 'Amina "Mimi" Bello\nChinedu Okafor']) {
