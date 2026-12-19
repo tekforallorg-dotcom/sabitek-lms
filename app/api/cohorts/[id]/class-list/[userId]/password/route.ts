@@ -1,0 +1,87 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { requireUser } from '@/lib/api-auth'
+import { ApiErrors } from '@/lib/api-response'
+import { rateLimit, RATE_LIMIT_STANDARD } from '@/lib/rate-limit'
+import { supabaseAdmin } from '@/lib/supabase-admin'
+import { displaySignInName } from '@/lib/class-accounts'
+import {
+  CLASS_LIST_STAFF,
+  SEAT_HOLDING_STATUSES,
+  isClassAccountOf,
+  loadClassListContext,
+  newStartingPassword,
+} from '@/lib/class-accounts.server'
+
+type RouteParams = { params: Promise<{ id: string; userId: string }> }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * POST /api/cohorts/[id]/class-list/[userId]/password
+ *
+ * Give a pupil a new password. A class-list account has no mailbox, so the
+ * usual "email me a reset link" cannot work: the pupil asks a teacher, and the
+ * teacher does this.
+ *
+ * Only for accounts that were made from a class list of the same institution
+ * and are in this cohort. It must never work on an ordinary account: that
+ * would let staff take over anyone who joined one of their cohorts.
+ */
+export async function POST(request: NextRequest, { params }: RouteParams) {
+  try {
+    const { id: cohortId, userId } = await params
+    if (!UUID.test(userId)) return ApiErrors.notFound('Pupil not found')
+
+    const auth = await requireUser(request)
+    if ('error' in auth) return auth.error
+
+    if (!rateLimit(`class_password:${auth.user.id}`, RATE_LIMIT_STANDARD).success) {
+      return ApiErrors.tooManyRequests('Too many requests')
+    }
+
+    const access = await loadClassListContext(auth.user.id, cohortId, CLASS_LIST_STAFF)
+    if (!access.ok) {
+      return access.reason === 'not_found'
+        ? ApiErrors.notFound('Cohort not found')
+        : ApiErrors.forbidden('You do not have access to this class list')
+    }
+    const { institution } = access.context
+
+    const { data: member } = await supabaseAdmin
+      .from('cohort_members')
+      .select('id')
+      .eq('cohort_id', cohortId)
+      .eq('user_id', userId)
+      .in('status', [...SEAT_HOLDING_STATUSES])
+      .maybeSingle()
+    if (!member) return ApiErrors.notFound('Pupil not found in this cohort')
+
+    const account = await isClassAccountOf(userId, institution.id)
+    if (!account) {
+      return ApiErrors.forbidden('Only class-list accounts can be given a new password here')
+    }
+
+    const password = newStartingPassword()
+    const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password })
+    if (error) {
+      console.error('Class account password reset failed:', error.message)
+      return ApiErrors.internal('Could not set a new password. Please try again.')
+    }
+
+    await supabaseAdmin.from('audit_logs').insert({
+      actor_user_id: auth.user.id,
+      action: 'class_list.password_reset',
+      entity_type: 'user',
+      entity_id: userId,
+      after: { cohort_id: cohortId, institution_id: institution.id },
+    })
+
+    return NextResponse.json(
+      { user_id: userId, sign_in_name: displaySignInName(account.email), password },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  } catch (error) {
+    console.error('POST class-list password error:', error)
+    return ApiErrors.internal()
+  }
+}

@@ -1,6 +1,25 @@
 import { Resend } from 'resend'
+import { isClassEmail } from '@/lib/class-accounts'
 
-const resend = new Resend(process.env.RESEND_API_KEY)
+const mailer = new Resend(process.env.RESEND_API_KEY)
+
+type SendEmail = typeof mailer.emails.send
+
+/**
+ * Every email in this file goes out through here. A class-list account (a
+ * pupil with no email address of their own) has no mailbox behind its sign-in
+ * name, so anything addressed to one is dropped instead of bouncing.
+ */
+const resend = {
+  emails: {
+    send: (async (payload, options) => {
+      const all = Array.isArray(payload.to) ? payload.to : [payload.to]
+      const deliverable = all.filter((address) => !isClassEmail(address))
+      if (deliverable.length === 0) return { data: null, error: null }
+      return mailer.emails.send({ ...payload, to: deliverable } as typeof payload, options)
+    }) as SendEmail,
+  },
+}
 
 const FROM_EMAIL = 'Sabitek <noreply@sabitek.app>'
 

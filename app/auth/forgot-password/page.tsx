@@ -1,4 +1,5 @@
 'use client'
+import { completeSignInName, isClassEmail } from '@/lib/class-accounts'
 import { useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
@@ -16,10 +17,18 @@ export default function ForgotPasswordPage() {
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+
+    // A school sign-in name has no mailbox, so a reset link has nowhere to go.
+    const address = completeSignInName(email)
+    if (isClassEmail(address)) {
+      setError('This is a school sign-in name. Ask your teacher for a new password.')
+      return
+    }
+
     setLoading(true)
 
     try {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(address, {
         redirectTo: `${window.location.origin}/auth/reset-password`,
       })
 
@@ -231,7 +240,10 @@ export default function ForgotPasswordPage() {
                     <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                     <Input
                       id="email"
-                      type="email"
+                      type="text"
+                      inputMode="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="name@example.com"

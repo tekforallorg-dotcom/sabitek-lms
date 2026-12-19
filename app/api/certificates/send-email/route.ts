@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isClassEmail } from '@/lib/class-accounts'
 import { Resend } from 'resend'
 import { requireUser } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
@@ -29,6 +30,14 @@ export async function POST(req: NextRequest) {
     const auth = await requireUser(req)
     if ('error' in auth) return auth.error
     const email = auth.user.email
+
+    // A class-list account has no mailbox behind its sign-in name.
+    if (isClassEmail(email)) {
+      return NextResponse.json(
+        { error: 'This account has no email address. Download the file instead.' },
+        { status: 400 }
+      )
+    }
 
     const { pdfData, certificateData } = await req.json()
 
