@@ -4,7 +4,6 @@ import { rateLimit, RATE_LIMIT_SHARED_READ } from '@/lib/rate-limit'
 import { validateBody } from '@/lib/validations'
 import { signupCheckSchema } from '@/lib/validations/auth-gating'
 import { resolveSignupGate } from '@/lib/auth-gating'
-import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 
 /**
  * POST /api/auth/signup-check
@@ -31,17 +30,9 @@ export async function POST(request: NextRequest) {
     const validation = validateBody(signupCheckSchema, body)
     if (!validation.success) return validation.error
 
-    // Asking whether sign-up is open costs nothing. Asking about invites that
-    // do not exist is counted per address.
-    const inviteToken = validation.data.invite_token
-    if (inviteToken && tooManyWrongGuesses('invite', request.headers)) {
-      return ApiErrors.tooManyRequests('Too many requests')
-    }
-
-    const decision = await resolveSignupGate(inviteToken)
-    if (inviteToken && !decision.allowed && decision.reason === 'invite_invalid') {
-      recordWrongGuess('invite', request.headers)
-    }
+    // Unknown invites are not counted: an invite token is 24 random bytes and
+    // cannot be guessed (see beginClassCodeCheck in lib/request-identity.ts).
+    const decision = await resolveSignupGate(validation.data.invite_token)
     return apiSuccess(decision)
   } catch (error) {
     console.error('POST /api/auth/signup-check error:', error)

@@ -117,6 +117,18 @@ export function isRateLimited(identifier: string, config: RateLimitConfig): bool
   return !!entry && entry.resetAt >= Date.now() && entry.count >= config.limit
 }
 
+/** How many uses this counter has recorded in its current window. Asking does not count. */
+export function usedSoFar(identifier: string): number {
+  const entry = store.get(identifier)
+  return entry && entry.resetAt >= Date.now() ? entry.count : 0
+}
+
+/** Take one use back, for something that was counted up front and turned out not to need counting. */
+export function giveBack(identifier: string): void {
+  const entry = store.get(identifier)
+  if (entry && entry.resetAt >= Date.now() && entry.count > 0) entry.count--
+}
+
 // ============================================
 // PRESET CONFIGURATIONS
 // ============================================

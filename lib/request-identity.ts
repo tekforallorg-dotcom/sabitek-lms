@@ -18,13 +18,20 @@
  *    always counted by address, signed in or not. Otherwise signing in would
  *    hand out a second allowance for them.
  *
- * The rule that keeps this honest: a request the handler will accept as person
- * P is counted against P, or refused. It is never counted against the address
- * instead, because that would give P two allowances.
+ * The rule that keeps this honest: a write, an AI call or a money call that the
+ * handler will accept as person P is counted against P, or refused. It is never
+ * counted against the address instead, because that would give P two allowances.
+ *
+ * Reads are the one exception, on purpose. When a token cannot be checked, a
+ * read goes on under the address's shared allowance and the handler still
+ * decides what may be read. A few GET handlers also record something small
+ * (a read receipt, an XP sync); those go on too. Refusing them would take a
+ * pupil's dashboard away whenever the sign-in service is slow.
  */
 import {
-  isRateLimited,
+  giveBack,
   rateLimit,
+  usedSoFar,
   RATE_LIMIT_AI,
   RATE_LIMIT_AUTH,
   RATE_LIMIT_PERSON_READ,
@@ -39,14 +46,19 @@ export type Caller =
   | { kind: 'person'; key: string }
   /** Nobody signed in, or a token the sign-in service refused. */
   | { kind: 'address'; key: string }
-  /** A token that looks real but could not be checked right now. */
-  | { kind: 'unverified'; key: string }
+  /** A token that looks real but could not be checked right now. `retryAt` is when it is worth trying again. */
+  | { kind: 'unverified'; key: string; retryAt?: number }
 
 /**
- * New session tokens one address may have checked per minute. Sized for a
- * whole school arriving in the same minute, three times over.
+ * Token checks one address may have running or refused per minute, for each
+ * kind of call (reads, writes, AI, money). A check that confirms a session is
+ * given back, so real pupils arriving never use the budget up: only tokens the
+ * sign-in service refuses, or cannot answer for, do. Sized so a whole school
+ * can be mid-check at the same moment, three times over.
  */
 export const VERIFY_BUDGET: RateLimitConfig = { limit: 3000, windowSeconds: 60 }
+/** Checks that may be running at once on one server, for all addresses together. */
+export const MAX_CHECKS_RUNNING = 5000
 
 const MAX_HEADER_LENGTH = 8192
 const MAX_REMEMBERED = 10_000
@@ -86,19 +98,44 @@ export function tokenExpiry(token: string): number | null {
 }
 
 /**
- * The session token in an Authorization header, read more generously than any
- * API handler reads it. Handlers differ: some need the `Bearer ` prefix, some
- * accept the bare token. If this were stricter than a handler, that handler
- * would let a caller in as a person while the limiter counted them by address.
+ * Every way an API handler in this codebase turns the Authorization header
+ * into a token. `tests/request-limit.test.ts` fails when a handler reads the
+ * header some other way, so this list stays complete.
+ */
+export const HANDLER_READINGS: ReadonlyArray<(header: string) => string | null> = [
+  // extractBearerToken in lib/validations, and `startsWith('Bearer ') ? slice(7)`
+  (header) => (header.startsWith('Bearer ') ? header.slice(7) : null),
+  // extractBearer in lib/api-auth
+  (header) => header.match(/^Bearer\s+(.+)$/i)?.[1] ?? null,
+  // `.replace('Bearer ', '')`: takes out the first "Bearer " wherever it is, so
+  // text on both sides of it is joined up.
+  (header) => header.replace('Bearer ', ''),
+  // `.replace(/^Bearer\s+/i, '')`
+  (header) => header.replace(/^Bearer\s+/i, ''),
+]
+
+/**
+ * The session token in an Authorization header, read at least as generously as
+ * any API handler reads it. Handlers differ: some need the `Bearer ` prefix,
+ * some accept the bare token, some cut "Bearer " out of the middle. If this
+ * were stricter than a handler, that handler would let a caller in as a person
+ * while the limiter counted them by address.
  *
- * So: any single piece of the header that is shaped like a session token is
- * the token. More than one such piece is ambiguous (no handler accepts it) and
- * is reported so the caller is not counted by address.
+ * So the candidates are every whitespace-separated piece of the header AND
+ * everything any handler's own reading produces. Exactly one candidate shaped
+ * like a session token is the token. More than one is ambiguous (a header
+ * built so that two readers see two different tokens) and is reported, so the
+ * caller is refused instead of being counted by address.
  */
 export function sessionTokenOf(headers: Headers): { token: string | null; ambiguous: boolean } {
   const header = headers.get('authorization') ?? ''
   if (!header || header.length > MAX_HEADER_LENGTH) return { token: null, ambiguous: header.length > MAX_HEADER_LENGTH }
-  const shaped = header.split(/\s+/).filter((piece) => tokenExpiry(piece) !== null)
+  const candidates = new Set(header.split(/\s+/))
+  for (const read of HANDLER_READINGS) {
+    const seen = read(header)?.trim()
+    if (seen) candidates.add(seen)
+  }
+  const shaped = [...candidates].filter((candidate) => tokenExpiry(candidate) !== null)
   if (shaped.length === 1) return { token: shaped[0], ambiguous: false }
   return { token: null, ambiguous: shaped.length > 1 }
 }
@@ -161,12 +198,19 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     remembered.set(id, { userId, until })
   }
 
-  function startCheck(id: string, token: string, expiresAt: number): Promise<string | null | undefined> {
+  function startCheck(
+    id: string,
+    token: string,
+    expiresAt: number,
+    budgetKey: string
+  ): Promise<string | null | undefined> {
     const check = deps
       .verifyToken(token)
       .then(
         (userId) => {
           remember(id, userId, expiresAt)
+          // A confirmed session costs the address nothing.
+          if (userId) giveBack(budgetKey)
           return userId
         },
         () => undefined
@@ -176,7 +220,8 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     return check
   }
 
-  async function resolve(headers: Headers): Promise<Caller> {
+  /** `scope` is the kind of call (read, write, ai, money): each has its own budget of checks. */
+  async function resolve(headers: Headers, scope = 'any'): Promise<Caller> {
     const address = addressOf(headers)
     const byAddress: Caller = { kind: 'address', key: `ip:${address}` }
     const unverified: Caller = { kind: 'unverified', key: `ip:${address}` }
@@ -196,9 +241,14 @@ export function createCallerResolver(deps: CallerResolverDeps) {
 
     let pending = inFlight.get(id)
     if (!pending) {
-      // Checking costs a call to the sign-in service, so an address gets a budget of them.
-      if (!rateLimit(`verify:${address}`, VERIFY_BUDGET).success) return unverified
-      pending = startCheck(id, token, expiresAt)
+      if (inFlight.size >= MAX_CHECKS_RUNNING) return unverified
+      // Checking costs a call to the sign-in service, so an address gets a budget of
+      // them for each kind of call. Refused tokens on one kind (a flood of invented
+      // tokens at the AI endpoints, say) do not stop new sessions being checked on another.
+      const budgetKey = `verify:${scope}:${address}`
+      const budget = rateLimit(budgetKey, VERIFY_BUDGET)
+      if (!budget.success) return { ...unverified, retryAt: budget.resetAt }
+      pending = startCheck(id, token, expiresAt, budgetKey)
     }
 
     // Wait a bounded time. The check itself keeps running and is shared by later requests.
@@ -208,6 +258,8 @@ export function createCallerResolver(deps: CallerResolverDeps) {
 
     if (userId === undefined) return unverified
     if (userId === null) return byAddress
+    // The token ran out while it was being checked: the answer is already stale.
+    if (expiresAt + CLOCK_LEEWAY_MS <= now()) return unverified
     return { kind: 'person', key: `user:${userId}` }
   }
 
@@ -245,12 +297,28 @@ const ADDRESS_ONLY_PREFIXES = [
   '/api/community/skills',
 ]
 
+/**
+ * Public price lists that share a route file with a signed-in method. Only
+ * their GET is public.
+ */
+const PUBLIC_PRICE_LISTS = ['/api/wallet/topup', '/api/sabiquiz/generate', '/api/advisor/pricing']
+
+function isReadVerb(method: string): boolean {
+  const verb = method.toUpperCase()
+  return verb === 'GET' || verb === 'HEAD' || verb === 'OPTIONS'
+}
+
 export function isAddressOnly(pathname: string, method: string): boolean {
   if (ADDRESS_ONLY_PREFIXES.some((prefix) => under(pathname, prefix))) return true
   // Invite lookups and invite sign-up: the invite token is the permission.
   if (under(pathname, '/api/join') && /\/(preview|register)$/.test(pathname)) return true
   // Applying as an organisation is a public form. Reviewing applications is not.
   if (pathname === '/api/institution-applications' && method.toUpperCase() === 'POST') return true
+  if (isReadVerb(method)) {
+    if (PUBLIC_PRICE_LISTS.includes(pathname)) return true
+    // One published review. Deleting it is the signed-in author's call.
+    if (/^\/api\/community\/reviews\/[^/]+$/.test(pathname)) return true
+  }
   return false
 }
 
@@ -276,6 +344,11 @@ export function rateLimitFor(pathname: string, method: string, kind: Caller['kin
   const addressOnly = isAddressOnly(pathname, method)
   const needsIdentity = !addressOnly
 
+  // A price list is a plain read, though it lives under a money or AI path.
+  if (isReadVerb(method) && PUBLIC_PRICE_LISTS.includes(pathname)) {
+    return { config: RATE_LIMIT_SHARED_READ, bucket: 'read', needsIdentity: false }
+  }
+
   if (under(pathname, '/api/billing') || under(pathname, '/api/wallet')) {
     return { config: RATE_LIMIT_STRICT, bucket: 'money', needsIdentity }
   }
@@ -285,9 +358,7 @@ export function rateLimitFor(pathname: string, method: string, kind: Caller['kin
     return { config: RATE_LIMIT_AI, bucket: 'ai', needsIdentity }
   }
 
-  const verb = method.toUpperCase()
-  const isRead =
-    verb === 'GET' || verb === 'HEAD' || verb === 'OPTIONS' || READ_ONLY_POSTS.some((path) => under(pathname, path))
+  const isRead = isReadVerb(method) || READ_ONLY_POSTS.some((path) => under(pathname, path))
 
   if (!isRead) return { config: RATE_LIMIT_STANDARD, bucket: 'write', needsIdentity }
   // Reads never need refusing: what can be read is decided by the handler, and
@@ -316,16 +387,17 @@ export async function decideRequest(
   pathname: string,
   method: string,
   headers: Headers,
-  resolveCaller: (headers: Headers) => Promise<Caller>,
+  resolveCaller: (headers: Headers, scope: string) => Promise<Caller>,
   now: () => number = Date.now
 ): Promise<Verdict | null> {
   const byAddress: Caller = { kind: 'address', key: `ip:${addressOf(headers)}` }
-  if (!rateLimitFor(pathname, method, 'address')) return null
+  const signedOut = rateLimitFor(pathname, method, 'address')
+  if (!signedOut) return null
 
   let caller: Caller = byAddress
   if (!isAddressOnly(pathname, method)) {
     try {
-      caller = await resolveCaller(headers)
+      caller = await resolveCaller(headers, signedOut.bucket)
     } catch (error) {
       console.error('Caller lookup failed:', error)
       // Something attached a token we could not even look at: treat it as unverified if one is there.
@@ -337,9 +409,10 @@ export async function decideRequest(
 
   // A token that looks real but could not be checked. The handler may well
   // accept it, so counting this request by address would give that person a
-  // second allowance. Ask them to try again in a moment instead.
+  // second allowance. Ask them to try again instead: in a moment, or, when this
+  // address has used up its token checks, when those are available again.
   if (caller.kind === 'unverified' && allowance.needsIdentity) {
-    return { allowed: false, limit: allowance.config.limit, resetAt: now() + 5000 }
+    return { allowed: false, limit: allowance.config.limit, resetAt: caller.retryAt ?? now() + 5000 }
   }
 
   const result = rateLimit(`${caller.key}:${pathGroup(pathname)}:${allowance.bucket}`, allowance.config)
@@ -348,27 +421,88 @@ export async function decideRequest(
     : { allowed: false, limit: result.limit, resetAt: result.resetAt }
 }
 
-// ── Wrong guesses ──
+// ── Wrong class codes ──
 
-/** Wrong class codes or unknown invites one address may send per minute, across every route that checks them. */
-const WRONG_GUESSES = RATE_LIMIT_STANDARD
+/** Wrong class codes one address may send per minute, across every route that checks one. */
+const CLASS_CODE_TRIES = RATE_LIMIT_STANDARD
+/** A check that never reported back stops holding its place after this long. */
+const CHECK_HELD_FOR_MS = 30_000
+const MAX_ADDRESSES_CHECKING = 5000
+
+/** Codes being checked right now, per address. Identical codes share one place. */
+const codesBeingChecked = new Map<string, Map<string, { waiting: number; since: number }>>()
+
+export type GuessOutcome = 'right' | 'wrong' | 'unknown'
 
 /**
- * Guessing is limited by counting failures, per address, on one counter for
- * every route that checks the same kind of secret. A right answer costs
- * nothing, so a whole class typing the correct class code is never slowed
- * down, while a group of accounts behind one address cannot share out the
- * guessing.
+ * Guessing a class code (8 characters, about 40 bits) is limited by counting
+ * wrong tries per address, on one counter for every route that checks a code.
+ * A right answer costs nothing, so a whole class typing the correct code is
+ * never slowed, while a group of accounts behind one address cannot share out
+ * the guessing.
+ *
+ * A try takes its place BEFORE the code is looked up and gives it back when
+ * the answer is in. Otherwise many requests sent at the same moment would all
+ * see "29 wrong so far" and all get a look. Requests carrying the same code
+ * share one place, so a class sending the right code together is one try.
+ *
+ * `settle` must be called with what happened: `wrong` is counted, `right` and
+ * `unknown` (the database could not answer) are not.
+ *
+ * Invite links are not counted like this. An invite token is 24 random bytes
+ * (lib/crypto.ts): it cannot be guessed, and counting unknown ones only
+ * penalised real traffic (the sign-up page looks a token up as both kinds of
+ * invite, so every valid class invite produced one "unknown").
  *
  * Like every counter here it lives in the memory of one server process. Routes
  * that the host runs in separate processes each keep their own count, so the
  * worst case is thirty wrong tries per route per minute, which is what each
  * route allowed before. One count for the whole site needs a shared store.
  */
-export function tooManyWrongGuesses(kind: 'class_code' | 'invite', headers: Headers): boolean {
-  return isRateLimited(`miss:${kind}:${addressOf(headers)}`, WRONG_GUESSES)
-}
+export function beginClassCodeCheck(
+  headers: Headers,
+  code: string,
+  now: () => number = Date.now
+): { allowed: boolean; settle: (outcome: GuessOutcome) => void } {
+  const address = addressOf(headers)
+  const counter = `miss:class_code:${address}`
+  const typed = code.trim().toUpperCase()
 
-export function recordWrongGuess(kind: 'class_code' | 'invite', headers: Headers): void {
-  rateLimit(`miss:${kind}:${addressOf(headers)}`, WRONG_GUESSES)
+  if (codesBeingChecked.size > MAX_ADDRESSES_CHECKING) {
+    for (const [key, codes] of codesBeingChecked) {
+      for (const [value, entry] of codes) if (entry.since + CHECK_HELD_FOR_MS <= now()) codes.delete(value)
+      if (codes.size === 0) codesBeingChecked.delete(key)
+    }
+  }
+
+  let checking = codesBeingChecked.get(address)
+  if (checking) {
+    for (const [value, entry] of checking) if (entry.since + CHECK_HELD_FOR_MS <= now()) checking.delete(value)
+  }
+
+  const sameCode = checking?.get(typed)
+  if (!sameCode && usedSoFar(counter) + (checking?.size ?? 0) >= CLASS_CODE_TRIES.limit) {
+    return { allowed: false, settle: () => {} }
+  }
+
+  if (!checking) {
+    checking = new Map()
+    codesBeingChecked.set(address, checking)
+  }
+  if (sameCode) sameCode.waiting++
+  else checking.set(typed, { waiting: 1, since: now() })
+
+  const held = checking
+  let settled = false
+  return {
+    allowed: true,
+    settle(outcome) {
+      if (settled) return
+      settled = true
+      const entry = held.get(typed)
+      if (entry && --entry.waiting <= 0) held.delete(typed)
+      if (held.size === 0 && codesBeingChecked.get(address) === held) codesBeingChecked.delete(address)
+      if (outcome === 'wrong') rateLimit(counter, CLASS_CODE_TRIES)
+    },
+  }
 }

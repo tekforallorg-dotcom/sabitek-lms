@@ -1,5 +1,4 @@
 import { NextRequest } from 'next/server'
-import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
@@ -27,20 +26,13 @@ export async function POST(
     if (fullName.length < 2) return ApiErrors.badRequest('Please provide your full name')
     if (password.length < 8) return ApiErrors.badRequest('Password must be at least 8 characters')
 
-    if (tooManyWrongGuesses('invite', request.headers)) {
-      return ApiErrors.tooManyRequests('Too many requests')
-    }
-
-    const { data: invite, error: inviteError } = await supabaseAdmin
+    const { data: invite } = await supabaseAdmin
       .from('institution_invites')
       .select('*, institution:institutions(name, status)')
       .eq('token', inviteToken)
       .maybeSingle()
 
-    if (!invite) {
-      if (!inviteError) recordWrongGuess('invite', request.headers)
-      return ApiErrors.notFound('Invite not found')
-    }
+    if (!invite) return ApiErrors.notFound('Invite not found')
     if (invite.status !== 'ACTIVE') return ApiErrors.conflict('This invite is no longer active')
     // An invite only works for an institution a platform admin has approved:
     // accepting it can create an account and make someone an instructor.

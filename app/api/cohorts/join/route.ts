@@ -5,7 +5,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
+import { beginClassCodeCheck, type GuessOutcome } from '@/lib/request-identity'
 
 
 const joinByCodeSchema = z.object({
@@ -36,27 +36,43 @@ export async function POST(request: NextRequest) {
     const { access_code } = joinByCodeSchema.parse(body)
 
     // Wrong codes are counted per address across every way of joining by code.
-    if (tooManyWrongGuesses('class_code', request.headers)) {
+    // The try takes its place before the lookup, so requests sent together
+    // cannot all slip under the limit.
+    const guess = beginClassCodeCheck(request.headers, access_code)
+    if (!guess.allowed) {
       return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
     }
 
     // Find cohort by access code
-    const { data: cohort, error: cohortError } = await supabaseAdmin
-      .from('cohorts')
-      .select(`
-        id,
-        name,
-        status,
-        enrollment_mode,
-        access_code,
-        seat_limit,
-        program_id
-      `)
-      .eq('access_code', access_code)
-      .single()
+    let outcome: GuessOutcome = 'unknown'
+    let cohort
+    try {
+      const { data, error: cohortError } = await supabaseAdmin
+        .from('cohorts')
+        .select(`
+          id,
+          name,
+          status,
+          enrollment_mode,
+          access_code,
+          seat_limit,
+          program_id
+        `)
+        .eq('access_code', access_code)
+        .limit(1)
+        .maybeSingle()
+      if (cohortError) {
+        // The database could not answer. That is not a wrong code and is not counted as one.
+        console.error('POST /api/cohorts/join lookup error:', cohortError)
+        return ApiErrors.internal('We could not check that code. Please try again.')
+      }
+      cohort = data
+      outcome = cohort ? 'right' : 'wrong'
+    } finally {
+      guess.settle(outcome)
+    }
 
-    if (cohortError || !cohort) {
-      recordWrongGuess('class_code', request.headers)
+    if (!cohort) {
       return ApiErrors.badRequest('Invalid access code. Please check and try again.')
     }
 

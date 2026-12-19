@@ -3,8 +3,10 @@ import { join, relative, sep } from 'node:path'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  giveBack,
   isRateLimited,
   rateLimit,
+  usedSoFar,
   RATE_LIMIT_AI,
   RATE_LIMIT_AUTH,
   RATE_LIMIT_PERSON_READ,
@@ -13,27 +15,69 @@ import {
   RATE_LIMIT_STRICT,
 } from '@/lib/rate-limit'
 import {
+  HANDLER_READINGS,
+  MAX_CHECKS_RUNNING,
   VERIFY_BUDGET,
   VERIFY_WAIT_MS,
   addressOf,
+  beginClassCodeCheck,
   createCallerResolver,
   decideRequest,
   isAddressOnly,
   pathGroup,
   rateLimitFor,
-  recordWrongGuess,
   sessionTokenOf,
   tokenExpiry,
-  tooManyWrongGuesses,
   userIdFromAuthResult,
   type Caller,
 } from '@/lib/request-identity'
+
+// ── The database and sign-in service, replaced for the route tests further down ──
+
+// The mail client refuses to load without a key. Nothing in these tests sends mail.
+vi.hoisted(() => {
+  process.env.RESEND_API_KEY ||= 're_test_not_a_real_key'
+})
+
+const db = vi.hoisted(() => ({
+  /** What the next cohort lookup answers. A test may hand out promises it settles by hand. */
+  cohortLookup: (() => Promise.resolve({ data: null, error: null })) as () => Promise<{
+    data: unknown
+    error: unknown
+  }>,
+  cohortLookups: 0,
+}))
+
+vi.mock('@/lib/supabase-admin', () => {
+  const query = (table: string) => {
+    const chain: Record<string, unknown> = {}
+    for (const step of ['select', 'eq', 'in', 'limit', 'order']) chain[step] = () => chain
+    const answer = () => {
+      if (table === 'cohorts') {
+        db.cohortLookups++
+        return db.cohortLookup()
+      }
+      return Promise.resolve({ data: null, error: null })
+    }
+    chain.maybeSingle = answer
+    chain.single = answer
+    return chain
+  }
+  return {
+    supabaseAdmin: {
+      from: query,
+      auth: { getUser: async () => ({ data: { user: { id: 'route-test-user' } }, error: null }) },
+    },
+  }
+})
 
 const ROOT = join(__dirname, '..')
 const source = (path: string) => readFileSync(join(ROOT, path), 'utf8')
 
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
 const inAnHour = () => Math.floor(Date.now() / 1000) + 3600
+/** One fixed expiry, for tests that need to build the same token twice. */
+const EXP = Math.floor(Date.now() / 1000) + 3600
 /** A token shaped like a session token. `name` makes each one different. */
 const token = (name: string, exp = inAnHour()) =>
   `${b64({ alg: 'HS256' })}.${b64({ sub: name, exp })}.${Buffer.from(`sig-${name}`).toString('base64url')}`
@@ -134,6 +178,48 @@ describe('reading the request', () => {
     expect(unknown).toEqual([])
     expect(source('lib/validations/index.ts')).toContain("if (!authHeader?.startsWith('Bearer ')) return null")
     expect(source('lib/api-auth.ts')).toContain('header.match(/^Bearer\\s+(.+)$/i)')
+  })
+
+  it('whatever token a handler would pull out of a header, the limiter sees the same one or refuses to pick', () => {
+    // Some handlers cut "Bearer " out of the middle of the header, which joins
+    // the text on both sides. So a header can be built that one reader sees as
+    // one token and another reader sees as a different one. Try "Bearer " at
+    // every position of a real token, with and without a proper prefix.
+    const mine = token('spliced')
+    const headers: string[] = []
+    for (let i = 0; i <= mine.length; i++) {
+      const spliced = `${mine.slice(0, i)}Bearer ${mine.slice(i)}`
+      headers.push(spliced, `Bearer ${spliced}`, `bearer ${spliced}`, `${spliced} ${token('other')}`)
+    }
+    headers.push(mine, `Bearer ${mine}`, `Bearer  ${mine}`, `Bearer ${mine} `, `Bearer Bearer ${mine}`, `Token ${mine}`)
+
+    let handlerSawAToken = 0
+    for (const raw of headers) {
+      // The platform trims a header's value before any code sees it.
+      const header = new Headers({ authorization: raw }).get('authorization') ?? ''
+      const seen = sessionTokenOf(new Headers({ authorization: raw }))
+      for (const read of HANDLER_READINGS) {
+        const handlerToken = read(header)?.trim()
+        if (!handlerToken || tokenExpiry(handlerToken) === null) continue
+        handlerSawAToken++
+        // The limiter either checks the very token the handler will use, or refuses the request.
+        expect(seen.ambiguous || seen.token === handlerToken, raw).toBe(true)
+      }
+    }
+    expect(handlerSawAToken).toBeGreaterThan(100)
+
+    // The two cases worth naming. Cutting "Bearer " out of the signature:
+    const tail = mine.slice(-4)
+    expect(sessionTokenOf(new Headers({ authorization: `${mine.slice(0, -4)}Bearer ${tail}` }))).toEqual({
+      token: null,
+      ambiguous: true,
+    })
+    // Cutting it out of the payload leaves no other token-shaped piece, so the joined-up token is the one checked.
+    const dot = mine.indexOf('.') + 5
+    expect(sessionTokenOf(new Headers({ authorization: `${mine.slice(0, dot)}Bearer ${mine.slice(dot)}` }))).toEqual({
+      token: mine,
+      ambiguous: false,
+    })
   })
 
   it('tells "not a valid session" from "could not check"', () => {
@@ -345,21 +431,96 @@ describe('who a request is counted against', () => {
     expect(verifyToken).not.toHaveBeenCalled()
   })
 
-  it('gives one address a budget of token checks, so invented tokens cannot flood the sign-in service', async () => {
+  it('gives one address a budget of refused token checks, so invented tokens cannot flood the sign-in service', async () => {
     const verifyToken = vi.fn(async () => null)
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
-    const kinds = new Set<string>()
+    const past: Caller[] = []
     for (let i = 0; i < VERIFY_BUDGET.limit + 25; i++) {
-      const caller = await callers.resolve(signedIn(address, token(`invented-${i}`)))
-      if (i >= VERIFY_BUDGET.limit) kinds.add(caller.kind)
+      const caller = await callers.resolve(signedIn(address, token(`invented-${i}`)), 'ai')
+      if (i >= VERIFY_BUDGET.limit) past.push(caller)
     }
     expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
-    // Past the budget a token is unverified, not signed out.
-    expect([...kinds]).toEqual(['unverified'])
+    // Past the budget a token is unverified, not signed out, and says when checks are available again.
+    expect(new Set(past.map((c) => c.kind))).toEqual(new Set(['unverified']))
+    const retryAt = past[0].kind === 'unverified' ? past[0].retryAt : undefined
+    expect(retryAt).toBeGreaterThan(Date.now() + 30_000)
+    expect(retryAt).toBeLessThanOrEqual(Date.now() + 60_000)
     // Another address is not affected.
-    await callers.resolve(signedIn(freshAddress(), token('elsewhere')))
+    await callers.resolve(signedIn(freshAddress(), token('elsewhere')), 'ai')
     expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 1)
+  })
+
+  it('a budget used up on one kind of call leaves the other kinds alone', async () => {
+    const verifyToken = vi.fn(async (t: string) => (t.includes(b64({ sub: 'real-pupil', exp: EXP })) ? 'real-pupil' : null))
+    const callers = createCallerResolver({ verifyToken })
+    const address = freshAddress()
+    // Invented tokens thrown at the AI endpoints from inside the school.
+    for (let i = 0; i < VERIFY_BUDGET.limit; i++) await callers.resolve(signedIn(address, token(`flood-${i}`)), 'ai')
+    const pupil = token('real-pupil', EXP)
+    // A pupil who has just signed in and sends an AI call first is asked to wait.
+    expect((await callers.resolve(signedIn(address, pupil), 'ai')).kind).toBe('unverified')
+    // The same pupil submitting a quiz is checked and counted as themselves.
+    expect(await callers.resolve(signedIn(address, pupil), 'write')).toEqual({ kind: 'person', key: 'user:real-pupil' })
+    // Once known, they are known for every kind of call, the AI ones included.
+    expect(await callers.resolve(signedIn(address, pupil), 'ai')).toEqual({ kind: 'person', key: 'user:real-pupil' })
+  })
+
+  it('confirmed sessions cost the budget nothing: three schools of pupils can arrive one after another', async () => {
+    const verifyToken = vi.fn(async (t: string) => `user-of-${t.slice(-12)}`)
+    const callers = createCallerResolver({ verifyToken })
+    const address = freshAddress()
+    for (let i = 0; i < VERIFY_BUDGET.limit + 500; i++) {
+      const caller = await callers.resolve(signedIn(address, token(`arrival-${i}`)), 'read')
+      expect(caller.kind).toBe('person')
+    }
+    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 500)
+  })
+
+  it('a check that the sign-in service could not answer does use the budget', async () => {
+    const verifyToken = vi.fn(async () => {
+      throw new Error('down')
+    })
+    const callers = createCallerResolver({ verifyToken })
+    const address = freshAddress()
+    for (let i = 0; i < VERIFY_BUDGET.limit + 10; i++) await callers.resolve(signedIn(address, token(`down-${i}`)), 'write')
+    // Not remembered, so every one asked again, until the budget stopped the asking.
+    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
+  })
+
+  it('refuses to start more checks once a server has very many running, and starts none for the next token', async () => {
+    const never = new Promise<string | null>(() => {})
+    const verifyToken = vi.fn(() => never)
+    const { wait, waits } = manualWait()
+    const callers = createCallerResolver({ verifyToken, wait })
+    const waiting: Promise<Caller>[] = []
+    let address = freshAddress()
+    for (let i = 0; i < MAX_CHECKS_RUNNING; i++) {
+      if (i % 2000 === 0) address = freshAddress()
+      waiting.push(callers.resolve(signedIn(address, token(`stuck-${i}`)), 'read'))
+    }
+    await until(() => callers.checking() === MAX_CHECKS_RUNNING)
+    const next = await callers.resolve(signedIn(freshAddress(), token('one-too-many')), 'read')
+    expect(next.kind).toBe('unverified')
+    expect(verifyToken).toHaveBeenCalledTimes(MAX_CHECKS_RUNNING)
+    await until(() => waits.length === MAX_CHECKS_RUNNING)
+    waits.forEach((w) => w.finish())
+    expect(new Set((await Promise.all(waiting)).map((c) => c.kind))).toEqual(new Set(['unverified']))
+  })
+
+  it('a token that runs out while it is being checked is not trusted on the strength of that check', async () => {
+    let clock = Date.now()
+    const check = deferred<string | null>()
+    const verifyToken = vi.fn(() => check.promise)
+    const callers = createCallerResolver({ verifyToken, now: () => clock })
+    const address = freshAddress()
+    const soon = token('runs-out', Math.floor(clock / 1000) + 5)
+    const asked = callers.resolve(signedIn(address, soon), 'write')
+    await until(() => verifyToken.mock.calls.length === 1)
+    // The answer arrives after the token's expiry, past the allowance for clock differences.
+    clock += 5_000 + 61_000
+    check.resolve('late-user')
+    expect((await asked).kind).toBe('unverified')
   })
 
   it('1,000 pupils arriving from one address in one burst are 1,000 separate callers', async () => {
@@ -400,7 +561,7 @@ describe('how much a caller may do', () => {
       expect(rateLimitFor('/api/sabibot', 'POST', kind)?.config).toBe(RATE_LIMIT_AI)
       expect(rateLimitFor('/api/ai/qa', 'POST', kind)?.config).toBe(RATE_LIMIT_AI)
       expect(rateLimitFor('/api/sabiquiz/generate', 'POST', kind)?.config).toBe(RATE_LIMIT_AI)
-      expect(rateLimitFor('/api/advisor/pricing', 'GET', kind)?.config).toBe(RATE_LIMIT_AI)
+      expect(rateLimitFor('/api/advisor/pricing', 'POST', kind)?.config).toBe(RATE_LIMIT_AI)
       expect(rateLimitFor('/api/auth/verify-reset', 'POST', kind)?.config).toBe(RATE_LIMIT_AUTH)
       expect(rateLimitFor('/api/cron/nudges', 'GET', kind)?.config).toBe(RATE_LIMIT_STANDARD)
     }
@@ -473,9 +634,35 @@ describe('calls that are always counted by address', () => {
       ['/api/join/team/abc/register', 'POST'],
       ['/api/institution-applications', 'POST'],
       ['/api/verify/SABITEK-AL-1', 'GET'],
+      // Public price lists and one published review: only their GET.
+      ['/api/wallet/topup', 'GET'],
+      ['/api/sabiquiz/generate', 'GET'],
+      ['/api/advisor/pricing', 'GET'],
+      ['/api/community/reviews/abc', 'GET'],
     ]) {
       expect(isAddressOnly(path, method), `${method} ${path}`).toBe(true)
     }
+  })
+
+  it('a public price list is a plain read with room for a school, not a money or AI call', () => {
+    for (const path of ['/api/wallet/topup', '/api/sabiquiz/generate', '/api/advisor/pricing']) {
+      expect(rateLimitFor(path, 'GET', 'address'), path).toEqual({
+        config: RATE_LIMIT_SHARED_READ,
+        bucket: 'read',
+        needsIdentity: false,
+      })
+    }
+    // The paid actions on the same paths keep their tight limits and need a person.
+    expect(rateLimitFor('/api/wallet/topup', 'POST', 'person')).toEqual({
+      config: RATE_LIMIT_STRICT,
+      bucket: 'money',
+      needsIdentity: true,
+    })
+    expect(rateLimitFor('/api/sabiquiz/generate', 'POST', 'person')).toEqual({
+      config: RATE_LIMIT_AI,
+      bucket: 'ai',
+      needsIdentity: true,
+    })
   })
 
   it('does not cover calls that act as the signed-in person', () => {
@@ -490,25 +677,53 @@ describe('calls that are always counted by address', () => {
       ['/api/cohorts/join-by-slug', 'POST'],
       ['/api/auth/resolve-route', 'GET'],
       ['/api/advisor/cv', 'POST'],
+      ['/api/wallet/topup', 'POST'],
+      ['/api/sabiquiz/generate', 'POST'],
+      ['/api/community/reviews/abc', 'DELETE'],
+      ['/api/community/reviews', 'GET'],
     ]) {
       expect(isAddressOnly(path, method), `${method} ${path}`).toBe(false)
     }
   })
 
-  it('includes every API route that never looks at who is signed in', () => {
-    // A route with no signed-in check takes its permission from somewhere else,
+  it('includes every API method that never looks at who is signed in', () => {
+    // A method with no signed-in check takes its permission from somewhere else,
     // so a session attached to the request must not buy it a second allowance.
-    const checksCaller = /authorization|requireUser|getRequestUser|requireInstitutionAdmin|requireSuperAdmin|requireAdmin/i
+    // This looks at each exported method on its own: a file can hold a public
+    // GET next to a signed-in POST.
+    const checksCaller =
+      /authorization|requireUser|getRequestUser|requireInstitutionAdmin|requireSuperAdmin|requireAdmin|requireInstitutionRole|requireCohortAccess/i
     const missing: string[] = []
+    let methods = 0
     for (const file of routeFiles()) {
-      if (checksCaller.test(source(file))) continue
+      const text = source(file)
       const path = '/' + file.replace(/\/route\.ts$/, '').replace(/^app\//, '').replace(/\[[^\]]+\]/g, 'x')
-      for (const method of ['GET', 'POST']) {
-        if (new RegExp(`export async function ${method}\\b`).test(source(file)) && !isAddressOnly(path, method)) {
-          missing.push(`${method} ${path}`)
+
+      // Top-level pieces of the file: each starts at a function or const declaration in column 0.
+      const starts = [...text.matchAll(/^(?:export\s+)?(?:async\s+)?(?:function\s+(\w+)|const\s+(\w+)\s*=)/gm)]
+      const pieces = starts.map((m, i) => ({
+        name: m[1] ?? m[2],
+        exported: m[0].startsWith('export'),
+        body: text.slice(m.index!, i + 1 < starts.length ? starts[i + 1].index! : text.length),
+      }))
+      // Helpers in the same file that themselves look at who is signed in, directly or through another helper.
+      const helpers = new Set<string>()
+      for (let pass = 0; pass < 3; pass++) {
+        for (const piece of pieces) {
+          if (piece.exported || helpers.has(piece.name)) continue
+          const calls = [...helpers].some((name) => new RegExp(`\\b${name}\\(`).test(piece.body))
+          if (checksCaller.test(piece.body) || calls) helpers.add(piece.name)
         }
       }
+      for (const piece of pieces) {
+        if (!piece.exported || !/^(GET|POST|PUT|PATCH|DELETE)$/.test(piece.name)) continue
+        methods++
+        const checks =
+          checksCaller.test(piece.body) || [...helpers].some((name) => new RegExp(`\\b${name}\\(`).test(piece.body))
+        if (!checks && !isAddressOnly(path, piece.name)) missing.push(`${piece.name} ${path}`)
+      }
     }
+    expect(methods).toBeGreaterThan(150)
     expect(missing).toEqual([])
   })
 })
@@ -517,8 +732,13 @@ describe('deciding a request', () => {
   const person = (id: string) => async (): Promise<Caller> => ({ kind: 'person', key: `user:${id}` })
   const asAddress = (address: string) => async (): Promise<Caller> => ({ kind: 'address', key: `ip:${address}` })
   const asUnverified = (address: string) => async (): Promise<Caller> => ({ kind: 'unverified', key: `ip:${address}` })
-  const run = (path: string, method: string, address: string, resolve: (h: Headers) => Promise<Caller>, auth?: string) =>
-    decideRequest(path, method, headersFor(address, auth), resolve)
+  const run = (
+    path: string,
+    method: string,
+    address: string,
+    resolve: (h: Headers, scope: string) => Promise<Caller>,
+    auth?: string
+  ) => decideRequest(path, method, headersFor(address, auth), resolve)
 
   it('does not limit pages', async () => {
     expect(await run('/dashboard', 'GET', freshAddress(), person('p'))).toBeNull()
@@ -589,21 +809,59 @@ describe('deciding a request', () => {
 
   it('refuses a write, an AI call or a money call whose token could not be checked, and counts nothing', async () => {
     const address = freshAddress()
-    for (const [path, method] of [
-      ['/api/cohorts/join', 'POST'],
-      ['/api/sabibot', 'POST'],
-      ['/api/wallet/topup', 'POST'],
+    for (const [path, method, counter] of [
+      ['/api/cohorts/join', 'POST', 'write'],
+      ['/api/sabibot', 'POST', 'ai'],
+      ['/api/wallet/topup', 'POST', 'money'],
     ]) {
       const verdict = await run(path, method, address, asUnverified(address))
       expect(verdict?.allowed, path).toBe(false)
       // Nothing was drawn from the address's allowance: that would be a second allowance for this person.
-      expect(isRateLimited(`ip:${address}:${pathGroup(path)}:write`, { limit: 1, windowSeconds: 60 })).toBe(false)
+      expect(usedSoFar(`ip:${address}:${pathGroup(path)}:${counter}`), path).toBe(0)
     }
+    // The counter names above are the real ones: a signed-out call does draw from them.
+    await run('/api/sabibot', 'POST', address, asAddress(address))
+    await run('/api/wallet/topup', 'POST', address, asAddress(address))
+    expect(usedSoFar(`ip:${address}:/api/sabibot:ai`)).toBe(1)
+    expect(usedSoFar(`ip:${address}:/api/wallet/topup:money`)).toBe(1)
     // The address's own signed-out allowance is intact.
     const signedOut = await Promise.all(
       Array.from({ length: 30 }, () => run('/api/cohorts/join', 'POST', address, asAddress(address)))
     )
     expect(signedOut.every((v) => v?.allowed)).toBe(true)
+  })
+
+  it('tells the caller which kind of call it is, and passes on when token checks are available again', async () => {
+    const address = freshAddress()
+    const scopes: string[] = []
+    const retryAt = Date.now() + 42_000
+    const outOfChecks = async (_h: Headers, scope: string): Promise<Caller> => {
+      scopes.push(scope)
+      return { kind: 'unverified', key: `ip:${address}`, retryAt }
+    }
+    const refused = await run('/api/sabibot', 'POST', address, outOfChecks)
+    expect(refused).toEqual({ allowed: false, limit: RATE_LIMIT_AI.limit, resetAt: retryAt })
+    await run('/api/quizzes/grade', 'POST', address, outOfChecks)
+    await run('/api/wallet/topup', 'POST', address, outOfChecks)
+    await run('/api/learner/dashboard-data', 'GET', address, outOfChecks)
+    expect(scopes).toEqual(['ai', 'write', 'money', 'read'])
+  })
+
+  it('the sign-up page of 1,000 pupils with a valid class invite: every lookup it makes is answered', async () => {
+    // What app/auth/register/page.tsx sends for an invite link: is sign-up open
+    // for this invite, is it a team invite, and the class invite's details.
+    const address = freshAddress()
+    const invite = 'dKF0y_c8nBxLpQzM4N6vHjK2RwTsPvXy'
+    const resolve = vi.fn(asAddress(address))
+    for (let pupil = 0; pupil < 1000; pupil++) {
+      const answers = await Promise.all([
+        run('/api/auth/signup-check', 'POST', address, resolve),
+        run(`/api/join/team/${invite}/preview`, 'GET', address, resolve),
+        run(`/api/join/${invite}/preview`, 'GET', address, resolve),
+      ])
+      expect(answers.every((v) => v?.allowed)).toBe(true)
+    }
+    expect(resolve).not.toHaveBeenCalled()
   })
 
   it('still serves reads when a token could not be checked', async () => {
@@ -626,52 +884,95 @@ describe('deciding a request', () => {
   })
 })
 
-describe('wrong guesses', () => {
+describe('wrong class codes', () => {
+  const wrong = (headers: Headers, code: string) => {
+    const guess = beginClassCodeCheck(headers, code)
+    if (guess.allowed) guess.settle('wrong')
+    return guess.allowed
+  }
+
   it('thirty wrong class codes from one address, whoever sends them, then no more tries', () => {
     const headers = headersFor(freshAddress())
-    for (let i = 0; i < 30; i++) {
-      expect(tooManyWrongGuesses('class_code', headers)).toBe(false)
-      recordWrongGuess('class_code', headers)
-    }
-    expect(tooManyWrongGuesses('class_code', headers)).toBe(true)
-    // Invites are counted on their own.
-    expect(tooManyWrongGuesses('invite', headers)).toBe(false)
+    for (let i = 0; i < 30; i++) expect(wrong(headers, `WRONG${i}`)).toBe(true)
+    expect(beginClassCodeCheck(headers, 'ANOTHER1').allowed).toBe(false)
+    // Another address is not affected.
+    expect(beginClassCodeCheck(headersFor(freshAddress()), 'ANOTHER1').allowed).toBe(true)
   })
 
-  it('a right answer costs nothing: asking is free', () => {
+  it('a right answer costs nothing, and neither does a database that could not answer', () => {
     const headers = headersFor(freshAddress())
-    for (let i = 0; i < 500; i++) expect(tooManyWrongGuesses('class_code', headers)).toBe(false)
+    for (let i = 0; i < 500; i++) {
+      const guess = beginClassCodeCheck(headers, 'K3P9XMQ7')
+      expect(guess.allowed).toBe(true)
+      guess.settle(i % 2 ? 'right' : 'unknown')
+    }
+    expect(usedSoFar(`miss:class_code:${addressOf(headers)}`)).toBe(0)
   })
 
-  it('every route that checks a class code counts wrong ones on the same counter', () => {
+  it('sixty different guesses sent at the same moment: thirty get a look, before any answer is in', () => {
+    const headers = headersFor(freshAddress())
+    const guesses = Array.from({ length: 60 }, (_, i) => beginClassCodeCheck(headers, `GUESS${i}`))
+    // Nothing has been settled yet: the limit holds on tries in progress, not only on finished ones.
+    expect(guesses.filter((g) => g.allowed)).toHaveLength(30)
+    guesses.forEach((g) => g.settle('wrong'))
+    expect(beginClassCodeCheck(headers, 'GUESS99').allowed).toBe(false)
+  })
+
+  it('a class of 1,000 sending the same right code at the same moment is one try, and all get through', () => {
+    const headers = headersFor(freshAddress())
+    // 29 wrong tries are already on the counter.
+    for (let i = 0; i < 29; i++) wrong(headers, `EARLIER${i}`)
+    const guesses = Array.from({ length: 1000 }, (_, i) =>
+      beginClassCodeCheck(headers, i % 2 ? 'k3p9xmq7' : ' K3P9XMQ7 ')
+    )
+    expect(guesses.every((g) => g.allowed)).toBe(true)
+    guesses.forEach((g) => g.settle('right'))
+    // The place is given back: one more different code may still be tried.
+    expect(beginClassCodeCheck(headers, 'DIFFERENT').allowed).toBe(true)
+  })
+
+  it('settling twice counts once, and a try that never reports back stops holding its place', () => {
+    const headers = headersFor(freshAddress())
+    const guess = beginClassCodeCheck(headers, 'ONCE')
+    guess.settle('wrong')
+    guess.settle('wrong')
+    expect(usedSoFar(`miss:class_code:${addressOf(headers)}`)).toBe(1)
+
+    const other = headersFor(freshAddress())
+    let clock = Date.now()
+    for (let i = 0; i < 30; i++) beginClassCodeCheck(other, `LOST${i}`, () => clock)
+    expect(beginClassCodeCheck(other, 'NEXT', () => clock).allowed).toBe(false)
+    clock += 31_000
+    expect(beginClassCodeCheck(other, 'NEXT', () => clock).allowed).toBe(true)
+  })
+
+  it('every route that checks a class code takes a place first and reports what happened', () => {
     for (const path of [
       'app/api/cohorts/join/route.ts',
       'app/api/cohorts/join-by-slug/route.ts',
       'app/api/cohorts/[id]/join/route.ts',
     ]) {
       const text = source(path)
-      const check = text.indexOf("tooManyWrongGuesses('class_code', request.headers)")
-      const record = text.indexOf("recordWrongGuess('class_code', request.headers)")
-      expect(check, path).toBeGreaterThan(-1)
-      // The check comes before the comparison, the count after it fails.
-      expect(record, path).toBeGreaterThan(check)
+      const begin = text.indexOf('beginClassCodeCheck(request.headers')
+      expect(begin, path).toBeGreaterThan(-1)
+      expect(text.indexOf('guess.settle(', begin), path).toBeGreaterThan(begin)
     }
   })
 
-  it('every route that looks up an invite counts unknown ones on the same counter', () => {
+  it('invite lookups are not counted as guesses anywhere', () => {
     for (const path of [
       'app/api/join/[token]/preview/route.ts',
       'app/api/join/team/[token]/preview/route.ts',
       'app/api/join/team/[token]/register/route.ts',
+      'app/api/join/[token]/accept/route.ts',
+      'app/api/join/team/[token]/accept/route.ts',
       'app/api/auth/signup-check/route.ts',
-      'app/api/cohorts/[id]/join/route.ts',
     ]) {
-      const text = source(path)
-      const check = text.indexOf("tooManyWrongGuesses('invite', request.headers)")
-      const record = text.indexOf("recordWrongGuess('invite', request.headers)")
-      expect(check, path).toBeGreaterThan(-1)
-      expect(record, path).toBeGreaterThan(check)
+      expect(source(path), path).not.toMatch(/WrongGuess|beginClassCodeCheck\(/)
     }
+    // Because an invite token cannot be guessed: 24 random bytes.
+    expect(source('lib/crypto.ts')).toContain("randomBytes(24).toString('base64url')")
+    expect(source('app/api/institutions/[id]/invites/route.ts')).toContain("randomBytes(24).toString('base64url')")
   })
 
   it('isRateLimited does not count as a use', () => {
@@ -682,6 +983,77 @@ describe('wrong guesses', () => {
     expect(isRateLimited(key, config)).toBe(false)
     rateLimit(key, config)
     expect(isRateLimited(key, config)).toBe(true)
+  })
+})
+
+describe('the routes themselves', () => {
+  const joinByCode = async (address: string, code: string) => {
+    const { POST } = await import('@/app/api/cohorts/join/route')
+    return POST(
+      new NextRequest('https://www.sabitek.app/api/cohorts/join', {
+        method: 'POST',
+        headers: { ...Object.fromEntries(signedIn(address, token('joiner'))), 'content-type': 'application/json' },
+        body: JSON.stringify({ access_code: code }),
+      })
+    )
+  }
+
+  beforeEach(() => {
+    db.cohortLookups = 0
+    db.cohortLookup = () => Promise.resolve({ data: null, error: null })
+  })
+
+  it('sixty wrong class codes sent together: thirty reach the database, the rest are refused at once', async () => {
+    const address = freshAddress()
+    const lookups: Array<ReturnType<typeof deferred<{ data: unknown; error: unknown }>>> = []
+    db.cohortLookup = () => {
+      const d = deferred<{ data: unknown; error: unknown }>()
+      lookups.push(d)
+      return d.promise
+    }
+    const answers = Array.from({ length: 60 }, (_, i) => joinByCode(address, `WRONG${String(i).padStart(3, '0')}`))
+    // The thirty refusals arrive while every database lookup is still unanswered.
+    await until(() => lookups.length === 30)
+    const early = await Promise.all(answers.slice(30).map((a) => a.then((r) => r.status)))
+    expect(early.every((status) => status === 429)).toBe(true)
+    expect(db.cohortLookups).toBe(30)
+
+    lookups.forEach((d) => d.resolve({ data: null, error: null }))
+    const late = await Promise.all(answers.slice(0, 30).map((a) => a.then((r) => r.status)))
+    expect(late.every((status) => status === 400)).toBe(true)
+    // The allowance is now used up for this address.
+    expect((await joinByCode(address, 'ONEMORE1')).status).toBe(429)
+    expect(db.cohortLookups).toBe(30)
+  })
+
+  it('a database that cannot answer is not a wrong code: nothing is counted and the pupil is told to retry', async () => {
+    const address = freshAddress()
+    db.cohortLookup = () => Promise.resolve({ data: null, error: { message: 'connection lost' } })
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (let i = 0; i < 40; i++) expect((await joinByCode(address, `OUTAGE${i}`)).status).toBe(500)
+    quiet.mockRestore()
+    expect(usedSoFar(`miss:class_code:${address}`)).toBe(0)
+    // When the database is back, the school still has all its tries.
+    db.cohortLookup = () => Promise.resolve({ data: null, error: null })
+    expect((await joinByCode(address, 'WRONG001')).status).toBe(400)
+  })
+
+  it('a team-invite lookup for a link that is a class invite answers "not found" every time, never "too many"', async () => {
+    // The sign-up page asks this for every invite link. For a class invite the
+    // answer is "not a team invite", 1,000 times over from one school.
+    const { GET } = await import('@/app/api/join/team/[token]/preview/route')
+    const address = freshAddress()
+    const statuses = new Set<number>()
+    for (let i = 0; i < 1000; i++) {
+      const res = await GET(
+        new NextRequest('https://www.sabitek.app/api/join/team/dKF0y_c8nBxLpQzM4N6vHjK2RwTsPvXy/preview', {
+          headers: headersFor(address),
+        }),
+        { params: Promise.resolve({ token: 'dKF0y_c8nBxLpQzM4N6vHjK2RwTsPvXy' }) }
+      )
+      statuses.add(res.status)
+    }
+    expect([...statuses]).toEqual([404])
   })
 })
 
@@ -698,6 +1070,16 @@ vi.mock('@/lib/route-access.server', () => ({ loadAreaFacts: vi.fn(async () => n
 describe('the middleware', () => {
   beforeEach(() => {
     verifyMock.verify.mockReset()
+  })
+
+  it('giveBack never takes a counter below nothing', () => {
+    const key = `give-${freshAddress()}`
+    giveBack(key)
+    expect(usedSoFar(key)).toBe(0)
+    rateLimit(key, { limit: 5, windowSeconds: 60 })
+    giveBack(key)
+    giveBack(key)
+    expect(usedSoFar(key)).toBe(0)
   })
 
   const call = async (path: string, init: { method?: string; address: string; authorization?: string }) => {
@@ -778,7 +1160,7 @@ describe('the middleware', () => {
     expect((await call('/api/learner/dashboard-data', { address, authorization })).status).toBe(200)
     const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization })
     expect(write.status).toBe(429)
-    expect(Number(write.headers.get('Retry-After'))).toBeLessThanOrEqual(5)
+    expect(write.headers.get('Retry-After')).toMatch(/^[1-5]$/)
     // It recovers as soon as the service answers again.
     verifyMock.verify.mockResolvedValue('mw-down-user')
     expect((await call('/api/quizzes/grade', { method: 'POST', address, authorization })).status).toBe(200)
@@ -795,5 +1177,24 @@ describe('the middleware', () => {
     }
     expect(statuses.filter((s) => s === 200)).toHaveLength(30)
     expect(statuses.slice(30)).toEqual([429, 429])
+  })
+
+  it('invented tokens thrown at the AI endpoints do not stop a pupil who has just signed in from submitting a quiz', async () => {
+    verifyMock.verify.mockImplementation(async (t: string) => (t === token('mw-new-pupil', EXP) ? 'mw-new-pupil' : null))
+    const address = freshAddress()
+    for (let i = 0; i < VERIFY_BUDGET.limit; i++) {
+      await call('/api/sabibot', { method: 'POST', address, authorization: `Bearer ${token(`mw-flood-${i}`)}` })
+    }
+    const authorization = `Bearer ${token('mw-new-pupil', EXP)}`
+    // Their first AI call is asked to wait, and told for how long: the rest of the minute, not five seconds.
+    const ai = await call('/api/sabibot', { method: 'POST', address, authorization })
+    expect(ai.status).toBe(429)
+    expect(Number(ai.headers.get('Retry-After'))).toBeGreaterThan(30)
+    // Their quiz goes through, counted against them.
+    const quiz = await call('/api/quizzes/grade', { method: 'POST', address, authorization })
+    expect(quiz.status).toBe(200)
+    expect(quiz.headers.get('X-RateLimit-Limit')).toBe('30')
+    // And now that they are known, so does the AI call.
+    expect((await call('/api/sabibot', { method: 'POST', address, authorization })).status).toBe(200)
   })
 })
