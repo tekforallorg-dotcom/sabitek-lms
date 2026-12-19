@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
-import { rateLimit, RATE_LIMIT_LENIENT } from '@/lib/rate-limit'
+import { rateLimit, RATE_LIMIT_SHARED_READ } from '@/lib/rate-limit'
 import { getPublicFlags } from '@/lib/feature-flags'
 
 /**
@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
       request.headers.get('x-real-ip') ||
       'unknown'
 
-    const rl = rateLimit(`platform_flags:${ip}`, RATE_LIMIT_LENIENT)
+    const rl = rateLimit(`platform_flags:${ip}`, RATE_LIMIT_SHARED_READ)
     if (!rl.success) {
       return ApiErrors.tooManyRequests
         ? ApiErrors.tooManyRequests('Too many requests')

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
-import { rateLimit, RATE_LIMIT_STANDARD } from '@/lib/rate-limit'
+import { rateLimit, RATE_LIMIT_SHARED_READ } from '@/lib/rate-limit'
 import { validateBody } from '@/lib/validations'
 import { signupCheckSchema } from '@/lib/validations/auth-gating'
 import { resolveSignupGate } from '@/lib/auth-gating'
@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
       request.headers.get('x-real-ip') ||
       'unknown'
 
-    const rl = rateLimit(`signup_check:${ip}`, RATE_LIMIT_STANDARD)
+    const rl = rateLimit(`signup_check:${ip}`, RATE_LIMIT_SHARED_READ)
     if (!rl.success) {
       return ApiErrors.tooManyRequests
         ? ApiErrors.tooManyRequests('Too many requests')

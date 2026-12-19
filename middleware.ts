@@ -8,62 +8,9 @@ import {
   getProtectedArea,
 } from '@/lib/route-access'
 import { loadAreaFacts } from '@/lib/route-access.server'
-import {
-  rateLimit,
-  RATE_LIMIT_STRICT,
-  RATE_LIMIT_AI,
-  RATE_LIMIT_AUTH,
-  RATE_LIMIT_STANDARD,
-  type RateLimitConfig,
-} from '@/lib/rate-limit'
-
-/**
- * Get client identifier for rate limiting
- * Uses IP address, falls back to a generic key
- */
-function getClientIdentifier(request: NextRequest): string {
-  const forwardedFor = request.headers.get('x-forwarded-for')
-  const realIp = request.headers.get('x-real-ip')
-  const ip = forwardedFor?.split(',')[0]?.trim() || realIp || 'anonymous'
-  return ip
-}
-
-/**
- * Determine rate limit config based on path
- */
-function getRateLimitConfig(pathname: string): RateLimitConfig | null {
-  // Strict: Payment/billing endpoints
-  if (
-    pathname.startsWith('/api/billing') ||
-    pathname.startsWith('/api/wallet')
-  ) {
-    return RATE_LIMIT_STRICT
-  }
-
-  // Auth: Authentication endpoints
-  if (pathname.startsWith('/api/auth')) {
-    return RATE_LIMIT_AUTH
-  }
-
-  // AI: Expensive AI operations
-  if (
-    pathname.startsWith('/api/sabibot') ||
-    pathname.startsWith('/api/sabiquiz/generate') ||
-    pathname.startsWith('/api/sabiadvisor/recommend') ||
-    pathname.startsWith('/api/advisor') ||
-    pathname.startsWith('/api/ai')
-  ) {
-    return RATE_LIMIT_AI
-  }
-
-  // Standard: Other API routes
-  if (pathname.startsWith('/api/')) {
-    return RATE_LIMIT_STANDARD
-  }
-
-  // No rate limiting for non-API routes
-  return null
-}
+import { rateLimit } from '@/lib/rate-limit'
+import { addressOf, pathGroup, rateLimitFor, type Caller } from '@/lib/request-identity'
+import { callers } from '@/lib/request-identity.server'
 
 /** Page prefixes that require a signed-in user. */
 const PROTECTED_PREFIXES = [
@@ -81,11 +28,21 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
 
   // ── API routes: rate limiting only (they auth via Bearer tokens) ──
-  const rateLimitConfig = getRateLimitConfig(pathname)
+  // A signed-in person is counted on their own; everyone else by address.
+  // See lib/request-identity.ts for why (a school shares one address).
+  let caller: Caller = { kind: 'address', key: `ip:${addressOf(request.headers)}` }
+  let allowance = rateLimitFor(pathname, request.method, caller.kind)
 
-  if (rateLimitConfig) {
-    const identifier = getClientIdentifier(request)
-    const key = `${identifier}:${pathname.split('/').slice(0, 4).join('/')}`
+  if (allowance) {
+    try {
+      caller = await callers.resolve(request.headers)
+      allowance = rateLimitFor(pathname, request.method, caller.kind) ?? allowance
+    } catch (error) {
+      // Never let the limiter's own trouble block a request: fall back to the address.
+      console.error('Caller lookup failed:', error)
+    }
+    const rateLimitConfig = allowance.config
+    const key = `${caller.key}:${pathGroup(pathname)}:${allowance.bucket}`
 
     const result = rateLimit(key, rateLimitConfig)
 

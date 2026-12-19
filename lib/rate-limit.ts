@@ -5,6 +5,10 @@
  * - Resets on deploy/restart
  * - Not shared across serverless instances
  * - Good enough for MVP, migrate to Upstash for production scale
+ *
+ * Who a request is counted against (the signed-in person, or the address for
+ * everyone else) is decided in lib/request-identity.ts. Count by address only
+ * where nobody is signed in: a school shares one address.
  */
 
 interface RateLimitEntry {
@@ -123,6 +127,21 @@ export const RATE_LIMIT_AI: RateLimitConfig = {
 /** Auth: 5 requests per minute (prevent brute force) */
 export const RATE_LIMIT_AUTH: RateLimitConfig = {
   limit: 5,
+  windowSeconds: 60,
+}
+
+/** One signed-in person reading: 120 requests per minute on each endpoint */
+export const RATE_LIMIT_PERSON_READ: RateLimitConfig = {
+  limit: 120,
+  windowSeconds: 60,
+}
+
+/**
+ * Signed-out reads from one internet address: 600 per minute. A school shares
+ * one address, so this has to fit a class opening the same page together.
+ */
+export const RATE_LIMIT_SHARED_READ: RateLimitConfig = {
+  limit: 600,
   windowSeconds: 60,
 }
 
