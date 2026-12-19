@@ -1062,7 +1062,8 @@ describe('deciding a request', () => {
     const address = freshAddress()
     const mine = `Bearer ${token('throws')}`
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect((await run('/api/catalog', 'GET', address, broken, mine))?.allowed).toBe(true)
+    // The read is served, on the tight allowance: nothing is known about this caller.
+    expect(await run('/api/catalog', 'GET', address, broken, mine)).toMatchObject({ allowed: true, limit: 30 })
     expect((await run('/api/cohorts/join', 'POST', address, broken, mine))?.allowed).toBe(false)
     // No token at all: a plain signed-out write, counted by address.
     expect((await run('/api/cohorts/join', 'POST', address, broken))?.allowed).toBe(true)
@@ -1558,11 +1559,27 @@ describe('the routes themselves', () => {
 
 // ── The middleware itself, with the sign-in service replaced ──
 
-const verifyMock = vi.hoisted(() => ({ verify: vi.fn<(token: string) => Promise<string | null>>() }))
+const verifyMock = vi.hoisted(() => ({
+  verify: vi.fn<(token: string) => Promise<string | null>>(),
+  /** How many requests have started waiting for a check, so a test can wait for them to be waiting. */
+  waiting: 0,
+}))
 
 vi.mock('@/lib/request-identity.server', async () => {
   const identity = await vi.importActual<typeof import('@/lib/request-identity')>('@/lib/request-identity')
-  return { callers: identity.createCallerResolver({ verifyToken: (t: string) => verifyMock.verify(t) }) }
+  return {
+    callers: identity.createCallerResolver({
+      verifyToken: (t: string) => verifyMock.verify(t),
+      wait: (ms: number) => {
+        verifyMock.waiting++
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const done = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, ms)
+        })
+        return { done, cancel: () => clearTimeout(timer) }
+      },
+    }),
+  }
 })
 vi.mock('@/lib/route-access.server', () => ({ loadAreaFacts: vi.fn(async () => null) }))
 
@@ -1636,8 +1653,8 @@ describe('the middleware', () => {
       const authorization = `Bearer ${token(`mw-degraded-${i}`)}`
       statuses.push((await call('/api/learner/dashboard-data', { address, authorization })).status)
     }
-    // Fifty were tried and served under the school's allowance. Then the limiter stops asking,
-    // and stops handing the handler requests whose tokens it could not check: thirty more, then none.
+    // Fifty were tried. The first 49 were served under the school's allowance; with the fiftieth the
+    // limiter stops asking and holds what it cannot check: thirty held reads are served, then none.
     expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
     expect(statuses.slice(0, 79).every((status) => status === 200)).toBe(true)
     expect(statuses.slice(79)).toEqual(Array(41).fill(429))
@@ -1695,10 +1712,15 @@ describe('the middleware', () => {
     // A write starts checking a token; reads carrying the same token join that check.
     const check = deferred<string | null>()
     verifyMock.verify.mockImplementation(() => check.promise)
-    const shared = `Bearer ${token('mw-join-shared')}`
+    const sharedToken = token('mw-join-shared', EXP)
+    const shared = `Bearer ${sharedToken}`
+    const waitingBefore = verifyMock.waiting
+    const callsBefore = verifyMock.verify.mock.calls.length
     const write = call('/api/quizzes/grade', { method: 'POST', address, authorization: shared })
-    await until(() => verifyMock.verify.mock.calls.some(([t]) => t === token('mw-join-shared')))
     const joined = Array.from({ length: 5 }, () => call('/api/learner/dashboard-data', { address, authorization: shared }))
+    // All six are waiting on the one check before it gives its answer: the reads really did join it.
+    await until(() => verifyMock.waiting - waitingBefore === 6)
+    expect(verifyMock.verify.mock.calls.slice(callsBefore).map(([t]) => t)).toEqual([sharedToken])
     check.reject(new Error('still down'))
     // None of the joined reads slips through on the school's 2,000: they are held like every other read here.
     expect((await Promise.all(joined)).map((res) => res.status)).toEqual([429, 429, 429, 429, 429])

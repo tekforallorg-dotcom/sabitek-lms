@@ -334,7 +334,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     if (userId === null) return refused
     // The token ran out (by more than the allowance for clock differences) while
     // it was being checked: the answer is already stale.
-    if (expiresAt + CLOCK_LEEWAY_MS <= now()) return unverified
+    if (expiresAt + CLOCK_LEEWAY_MS <= now()) return holdOn(lane, unverified) ?? unverified
     return { kind: 'person', key: `user:${userId}` }
   }
 
@@ -475,8 +475,9 @@ export async function decideRequest(
       caller = await resolveCaller(headers, signedOut.bucket)
     } catch (error) {
       console.error('Caller lookup failed:', error)
-      // Something attached a token we could not even look at: treat it as unverified if one is there.
-      caller = sessionTokenOf(headers).token ? { kind: 'unverified', key: byAddress.key } : byAddress
+      // Something attached a token we could not even look at: treat it as unverified if one is
+      // there, and held, since nothing is known about whether this address is being held.
+      caller = sessionTokenOf(headers).token ? { kind: 'unverified', key: byAddress.key, held: true } : byAddress
     }
   }
 
