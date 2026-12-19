@@ -13,6 +13,13 @@ import {
   passwordForAttempt,
 } from '@/lib/class-accounts.server'
 
+/**
+ * The longest this request may run. The page counts on it: after a lost answer
+ * it keeps asking under the same attempt for much longer than this, so a
+ * request still running here cannot set a password the page does not know.
+ */
+export const maxDuration = 60
+
 type RouteParams = { params: Promise<{ id: string; userId: string }> }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

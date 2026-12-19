@@ -625,11 +625,12 @@ function passwordKnown(key: string, userId: string): void {
  * The attempt a replacement is sent under. The server gives one attempt one
  * password, however often it is asked. When an attempt's answer is lost, the
  * request may still be running on the server and may set its password later.
- * So for two minutes after that (longer than a request can run), every
+ * So for ten minutes after that (far longer than a request can run: the
+ * password route allows itself one minute), every
  * replacement this person asks for that pupil goes out under the SAME attempt:
  * whichever request lands last, the password is the one on the slip.
  */
-const ATTEMPT_KEPT_MS = 2 * 60_000
+const ATTEMPT_KEPT_MS = 10 * 60_000
 const attempts = new Map<string, { attempt: string; until: number }>()
 function attemptFor(person: string, userId: string): string {
   const kept = attempts.get(`${person}:${userId}`)
