@@ -34,6 +34,7 @@ vi.mock('@/lib/auth-fetch', () => ({
 }))
 
 import {
+  ALREADY_ON_ITS_WAY,
   BATCH,
   clearSlips,
   discardPending,
@@ -359,7 +360,7 @@ describe('slips belong to the person who made them', () => {
     expect(sessionOf(key).replacingFor).toEqual(['pupil-a'])
 
     // The button pressed again (the panel was taken off screen and came back), and a run that includes her.
-    expect(await replacePasswords(key, COHORT, [pupilA])).toEqual({ made: 0, failure: null })
+    expect(await replacePasswords(key, COHORT, [pupilA])).toEqual({ made: 0, failure: ALREADY_ON_ITS_WAY })
     const run = replacePasswords(key, COHORT, [pupilA, { userId: 'pupil-b', name: 'Chinedu Okafor' }])
     const second = await nextCall(2)
     // Only the other pupil was asked for. Two answers for Amina cannot cross, because there is only one.
@@ -397,7 +398,7 @@ describe('slips belong to the person who made them', () => {
     forChinedu.respond(200, { sign_in_name: 'chinedu.okafor@gss-wuse', password: 'chinedu-1' })
     expect(await batch).toEqual({ made: 2, failure: null })
     expect(sessionOf(key).replacingFor).toEqual(['pupil-a'])
-    expect(await replacePasswords(key, COHORT, [amina])).toEqual({ made: 0, failure: null })
+    expect(await replacePasswords(key, COHORT, [amina])).toEqual({ made: 0, failure: ALREADY_ON_ITS_WAY })
     expect(server.calls).toHaveLength(3)
 
     aminaAgain.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'amina-2' })
@@ -415,7 +416,7 @@ describe('slips belong to the person who made them', () => {
     const inMaths = replacePasswords(maths, 'cohort-maths', [amina])
     const first = await nextCall(1)
     // The same pupil, the other cohort, while the first is still out: nothing is sent.
-    expect(await replacePasswords(english, 'cohort-english', [amina])).toEqual({ made: 0, failure: null })
+    expect(await replacePasswords(english, 'cohort-english', [amina])).toEqual({ made: 0, failure: ALREADY_ON_ITS_WAY })
     expect(server.calls).toHaveLength(1)
     first.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-maths' })
     await inMaths
@@ -431,12 +432,20 @@ describe('slips belong to the person who made them', () => {
     expect(isUnsafeToLeave(sessionOf(maths))).toBe(false)
     expect(isUnsafeToLeave(sessionOf(english))).toBe(true)
 
-    // Another person's sessions are their own: nothing of theirs is touched or blocked.
+    // Another person's holds are their own. While this teacher has one out for Amina, a colleague's goes out too.
+    const mine = replacePasswords(english, 'cohort-english', [amina])
+    const mineOut = await nextCall(3)
     const colleague = sessionKey(someone(), 'cohort-maths')
     const theirs = replacePasswords(colleague, 'cohort-maths', [amina])
-    ;(await nextCall(3)).respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-colleague' })
+    const theirsOut = await nextCall(4)
+    expect(server.calls).toHaveLength(4)
+    theirsOut.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-colleague' })
     await theirs
-    expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english'])
+    mineOut.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-english-again' })
+    await mine
+    // And nothing of the colleague's touches this teacher's slips.
+    expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english-again'])
+    expect(sessionOf(colleague).slips.map((slip) => slip.password)).toEqual(['from-colleague'])
   })
 
   it('a hold is given back when the session is dropped, so the pupil is not locked for good', async () => {

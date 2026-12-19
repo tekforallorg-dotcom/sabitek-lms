@@ -19,6 +19,11 @@
  *  - Before every request, a running operation checks that its session is
  *    still the live one. It never carries on under a later sign-in.
  *
+ * All of this is per browser tab. Two tabs open on two cohorts do not know of
+ * each other: a pupil given a new password in both at once ends up with the
+ * later one, and the other tab's slip is out of date. Pressing "New password"
+ * again puts it right.
+ *
  * This module has no React in it, so its behaviour is tested directly
  * (tests/class-list-session.test.ts).
  */
@@ -332,6 +337,8 @@ export function forgetResults(key: string, which: (row: RowResult) => boolean): 
   if (live) write(key, live, (session) => ({ results: session.results.filter((row) => !which(row)) }))
 }
 
+export const ALREADY_ON_ITS_WAY = 'A new password for this pupil is already on its way.'
+
 /** How long the server asked us to wait, in whole seconds, kept within sensible bounds. */
 function waitSeconds(res: Response, json: { retryAfter?: unknown } | null): number {
   const asked = Number(json?.retryAfter ?? res.headers.get('Retry-After') ?? 30)
@@ -375,7 +382,8 @@ export async function replacePasswords(
     seen.add(pupil.userId)
     return true
   })
-  if (mine.length === 0) return { made: 0, failure: null }
+  // Nothing left to ask for: every pupil named already has a new password on its way.
+  if (mine.length === 0) return { made: 0, failure: pupils.length > 0 ? ALREADY_ON_ITS_WAY : null }
   /** What this run still holds. A pupil released once is not this run's to release again. */
   const held = new Set(mine.map((pupil) => pupil.userId))
   for (const id of held) inFlight.add(id)

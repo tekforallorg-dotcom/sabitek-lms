@@ -267,8 +267,9 @@ export default function ClassListPanel({
             {pending.length > 8 ? '...' : ''}.
           </p>
           <p>
-            Carrying on is safe. A pupil whose account was made just before it stopped is not made twice: they get a
-            fresh password instead, shown with the other slips.
+            Carrying on is safe. A pupil whose account was made just before it stopped is not made twice, and their
+            password is not changed: you will be offered a new password for them, because the first one did not reach
+            this page.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" onClick={() => void start([])} className={`${primaryBtn} px-4`}>

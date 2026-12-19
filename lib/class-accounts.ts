@@ -101,19 +101,69 @@ function tidy(text: string): string {
 }
 
 type Separator = ',' | ';' | '\t'
+const SEPARATORS: readonly string[] = [',', ';', '\t']
 
 /**
- * One line of a CSV or pasted table as cells. Quotes keep a separator inside a
- * cell. `separators` says what separates cells on this line.
+ * The text as records, the way a spreadsheet file means them: a new line ends
+ * a record unless it is inside a quoted cell ("12 Allen Road\nIkeja" is one
+ * address, not a second pupil). A quote opens a cell only at the start of a
+ * cell. A quote that is opened and never closed is taken as an ordinary
+ * character, so one stray quote cannot swallow the rest of the list.
  */
-function splitCells(line: string, separators: readonly Separator[]): string[] {
+function toRecords(text: string): string[] {
+  const out: string[] = []
+  let record = ''
+  let quoted = false
+  /** Nothing but spaces since the last separator or the start of the record. */
+  let atCellStart = true
+  /** Where in `record` the open quoted cell began, to undo it if it never closes. */
+  let quoteAt = -1
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted) {
+      record += ch
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          record += '"'
+          i++
+        } else quoted = false
+      }
+      continue
+    }
+    if (ch === '\n') {
+      out.push(record)
+      record = ''
+      atCellStart = true
+      continue
+    }
+    if (ch === '\r') continue
+    record += ch
+    if (ch === '"' && atCellStart) {
+      quoted = true
+      quoteAt = record.length - 1
+      atCellStart = false
+    } else if (SEPARATORS.includes(ch)) atCellStart = true
+    else if (ch !== ' ') atCellStart = false
+  }
+  if (quoted) {
+    // Never closed: it was not a quoted cell. Everything from it on is read line by line.
+    out.push(...(record.slice(0, quoteAt) + record.slice(quoteAt)).split(/\r?\n/))
+  } else out.push(record)
+  return out.filter((one) => one.trim() !== '')
+}
+
+/**
+ * One record as cells, trimmed. Quotes keep a separator (or a new line) inside
+ * a cell. `separators` says what separates cells in this record.
+ */
+function splitCells(record: string, separators: readonly Separator[]): string[] {
   const cells: string[] = []
   let cell = ''
   let quoted = false
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]
+  for (let i = 0; i < record.length; i++) {
+    const ch = record[i]
     if (quoted) {
-      if (ch === '"' && line[i + 1] === '"') {
+      if (ch === '"' && record[i + 1] === '"') {
         cell += '"'
         i++
       } else if (ch === '"') quoted = false
@@ -125,16 +175,16 @@ function splitCells(line: string, separators: readonly Separator[]): string[] {
     } else cell += ch
   }
   cells.push(cell)
-  return cells.map((value) => value.replace(/\s+/g, ' ').trim())
+  return cells.map((value) => value.trim())
 }
 
 /**
- * What separates the cells of one line. A line with a tab in it came from a
- * spreadsheet: only tabs separate, and a comma is part of a cell ("12 Allen
- * Road, Ikeja"). Otherwise commas and semicolons do.
+ * What separates the cells of a record with no heading row above it. A record
+ * with a tab in it came from a spreadsheet: only tabs separate, and a comma is
+ * part of a cell ("12 Allen Road, Ikeja"). Otherwise commas and semicolons do.
  */
-function separatorsOf(line: string): readonly Separator[] {
-  return line.includes('\t') ? ['\t'] : [',', ';']
+function separatorsOf(record: string): readonly Separator[] {
+  return record.includes('\t') ? ['\t'] : [',', ';']
 }
 
 /**
@@ -149,23 +199,53 @@ const FIRST_NAME_HEADING = /^(first|given|fore|christian)( ?names?)?$/i
 const OTHER_NAMES_HEADING = /^(other|middle)( ?names?)?$/i
 const LAST_NAME_HEADING = /^((last|family)( ?names?)?|sur ?names?)$/i
 const FULL_NAME_HEADING = /^(((pupil|student|learner)'?s? ?)?(full ?)?names?|names? of (the )?(pupil|student|learner)s?)$/i
+/** A heading as it is compared: "Other Name(s)" is "Other Names", "First_Name*" is "First Name". */
+const asHeading = (cell: string) =>
+  cell
+    .replace(/\(s\)/gi, 's')
+    .replace(/[_-]+/g, ' ')
+    .replace(/[.:*]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 const isNameHeading = (cell: string) =>
   FIRST_NAME_HEADING.test(cell) || OTHER_NAMES_HEADING.test(cell) || LAST_NAME_HEADING.test(cell) || FULL_NAME_HEADING.test(cell)
 /** A heading that could not be anything but a name heading: it says "name". */
 const isClearNameHeading = (cell: string) => isNameHeading(cell) && /name/i.test(cell)
-/** A line is a heading row when a cell says "name", or when it has both a first-name and a last-name heading. */
+/** A record is a heading row when a cell says "name", or when it has both a first-name and a last-name heading. */
 const isHeadingRow = (cells: string[]) =>
   cells.some(isClearNameHeading) || (cells.some((cell) => FIRST_NAME_HEADING.test(cell)) && cells.some((cell) => LAST_NAME_HEADING.test(cell)))
 /** A row number at the start of a line: `1`, `12.`, `3)`. Up to four digits, not starting with 0: `0803` is the start of a phone number. */
 const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
 /** A name has a letter in it. A phone number, a date or a row number does not. */
 const hasLetter = (text: string) => /\p{L}/u.test(text)
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+/**
+ * Is this record a heading row, and if so, what separates the register's
+ * cells? A file is separated by ONE thing: tabs if there are any; otherwise
+ * commas or semicolons, whichever makes the record a heading row (a heading
+ * can have the other inside it: "Address (Street, Town);First Name;Surname").
+ * `unclear` when both do equally well.
+ */
+function readHeading(record: string): { separators: readonly Separator[]; cells: string[] } | 'unclear' | null {
+  const candidates: Separator[][] = record.includes('\t') ? [['\t']] : [[','], [';']]
+  const readings = candidates
+    .map((separators) => ({ separators, cells: splitCells(record, separators).map(asHeading) }))
+    .filter((reading) => isHeadingRow(reading.cells))
+    .map((reading) => ({ ...reading, score: reading.cells.filter(isNameHeading).length }))
+  if (readings.length === 0) return null
+  if (readings.length === 1) return readings[0]
+  // Neither a comma nor a semicolon in it: the two readings are the same one.
+  if (readings[0].cells.length === 1 && readings[1].cells.length === 1) return readings[0]
+  if (readings[0].score === readings[1].score) return 'unclear'
+  return readings[0].score > readings[1].score ? readings[0] : readings[1]
+}
 
 export interface ParsedClassList {
   rows: ClassListRow[]
   /** Lines that could not be read as a pupil. Nothing is created for them. */
   unreadable: string[]
-  /** The heading row names two columns as the same kind of name, so nothing was read. */
+  /** The heading row does not say clearly which columns hold the names, so nothing was read. */
   unclearHeadings: boolean
   /** Names longer than 60 characters, shown as they will be used. */
   shortened: string[]
@@ -175,99 +255,100 @@ export interface ParsedClassList {
 /**
  * Read a pasted or uploaded class list, one pupil per line.
  *
- * Without a header row:
+ * Without a heading row:
  *
  *     Amina Bello            first word is the first name, the rest the last name
  *     Amina,Bello            (also tab or semicolon; "Bello, Jr" in quotes keeps its comma)
  *     1,Amina,Bello          a row number in front is ignored
  *
- * With a header row, the columns are taken by their headings, wherever they
- * are, and other columns (S/N, sex, class) are ignored:
+ * With a heading row, the columns are taken by their headings, wherever they
+ * are, and other columns (S/N, sex, class, address) are ignored:
  *
- *     S/N,Surname,Other names,Sex
+ *     S/N,Surname,Other Name(s),Sex
  *     1,Bello,Amina,F
  *
- * A line with more than two name cells and no header to say which is which is
- * reported as unreadable instead of being guessed at.
+ * The reader does not guess. A line it cannot place (more than two unlabelled
+ * name cells, more cells than there are headings, a name with no letter in it,
+ * no first name) is reported and creates nothing; headings that do not say
+ * clearly where the names are stop the whole register from being read.
  */
 export function parseClassList(text: string): ParsedClassList {
-  // Lines are not trimmed as a whole: in a pasted spreadsheet a line can begin with an empty
-  // cell (a blank row number), and trimming it away would shift every column. Cells are trimmed.
-  const lines = text
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\r$/, ''))
-    .filter((line) => line.trim() !== '')
+  const records = toRecords(text.replace(/^\uFEFF/, ''))
 
   const rows: ClassListRow[] = []
   const unreadable: string[] = []
   const shortened: string[] = []
   let tooMany = false
 
-  // Which columns hold the names, when the first line is a heading row: a line with at
-  // least one cell that is exactly a name heading. Other columns may be called anything.
+  // Which columns hold the names, when the first record is a heading row.
   let columns: { first: number; last: number; full: number } | null = null
   let start = 0
   let unclearHeadings = false
-  // With a heading row, its separator is the register's: every line is split the same way, and a
-  // line with more cells than there are headings has a stray separator in it and is not guessed at.
+  // With a heading row, its separator is the register's: every record is split the same way, and a
+  // record with more cells than there are headings has a stray separator in it and is not guessed at.
   let headed: { separators: readonly Separator[]; width: number } | null = null
-  if (lines.length > 0) {
-    const cells = splitCells(lines[0], separatorsOf(lines[0]))
-    if (isHeadingRow(cells)) {
-      headed = { separators: separatorsOf(lines[0]), width: cells.length }
-      start = 1
-      const where = (heading: RegExp) => cells.map((cell, index) => (heading.test(cell) ? index : -1)).filter((index) => index >= 0)
-      const firsts = where(FIRST_NAME_HEADING)
-      const others = where(OTHER_NAMES_HEADING)
-      const lasts = where(LAST_NAME_HEADING)
-      const fulls = where(FULL_NAME_HEADING)
-      if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1) {
-        // Two columns headed as the same kind of name: which one is meant cannot be known.
-        unclearHeadings = true
-      } else if (lasts.length === 1) {
-        // A last-name column, and with it the first name: "First name" if there is one; else a
-        // plain "Name" column (as in Name, Surname); else "Other names" (as in Surname, Other names).
-        columns = { first: firsts[0] ?? fulls[0] ?? others[0] ?? -1, last: lasts[0], full: -1 }
-      } else if (firsts.length === 1 && fulls.length === 1) {
-        // "First name" and "Name" with no last-name column: is "Name" the last name, or the whole name?
-        unclearHeadings = true
-      } else if (firsts.length === 1) {
-        columns = { first: firsts[0], last: -1, full: -1 }
-      } else if (fulls.length === 1) {
-        // One column with the whole name. A "Middle name" column beside it is not needed.
-        columns = { first: -1, last: -1, full: fulls[0] }
-      } else {
-        // Only "Other names" or "Middle name": not enough to name a pupil.
-        unclearHeadings = true
-      }
+  const heading = records.length > 0 ? readHeading(records[0]) : null
+  if (heading === 'unclear') {
+    unclearHeadings = true
+    start = 1
+  } else if (heading) {
+    const cells = heading.cells
+    headed = { separators: heading.separators, width: cells.length }
+    start = 1
+    const where = (pattern: RegExp) => cells.map((cell, index) => (pattern.test(cell) ? index : -1)).filter((index) => index >= 0)
+    const firsts = where(FIRST_NAME_HEADING)
+    const others = where(OTHER_NAMES_HEADING)
+    const lasts = where(LAST_NAME_HEADING)
+    const fulls = where(FULL_NAME_HEADING)
+    if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1) {
+      // Two columns headed as the same kind of name: which one is meant cannot be known.
+      unclearHeadings = true
+    } else if (lasts.length === 1) {
+      // A last-name column, and with it the first name: "First name" if there is one; else a
+      // plain "Name" column (as in Name, Surname); else "Other names" (as in Surname, Other names).
+      const first = firsts[0] ?? fulls[0] ?? others[0] ?? -1
+      // A surname column and nothing recognisable for the rest of the name: every pupil of a
+      // family would come out as the same person.
+      if (first < 0) unclearHeadings = true
+      else columns = { first, last: lasts[0], full: -1 }
+    } else if (firsts.length === 1 && fulls.length === 1) {
+      // "First name" and "Name" with no last-name column: is "Name" the last name, or the whole name?
+      unclearHeadings = true
+    } else if (firsts.length === 1) {
+      columns = { first: firsts[0], last: -1, full: -1 }
+    } else if (fulls.length === 1) {
+      // One column with the whole name. A "Middle name" column beside it is not needed.
+      columns = { first: -1, last: -1, full: fulls[0] }
+    } else {
+      // Only "Other names" or "Middle name": not enough to name a pupil.
+      unclearHeadings = true
     }
   }
 
   const fromWords = (value: string): [string, string] => {
-    const words = value.replace(/^\d+[.)]?\s+/, '').split(' ')
+    const words = oneLine(value).replace(/^\d+[.)]?\s+/, '').split(' ')
     return [words[0] ?? '', words.slice(1).join(' ')]
   }
 
-  for (const line of lines.slice(start)) {
-    const cells = splitCells(line, headed ? headed.separators : separatorsOf(line))
+  for (const record of records.slice(start)) {
+    const cells = splitCells(record, headed ? headed.separators : separatorsOf(record))
     let firstName = ''
     let lastName = ''
     let readable = !unclearHeadings && !(headed && cells.length > headed.width)
 
     if (!readable) {
-      // Nothing is read from a register whose headings are unclear.
+      // Nothing is read from a register whose headings are unclear, or from a record with a cell too many.
     } else if (columns) {
-      if (columns.first >= 0 || columns.last >= 0) {
+      if (columns.full >= 0) [firstName, lastName] = fromWords(cells[columns.full] ?? '')
+      else {
         firstName = columns.first >= 0 ? (cells[columns.first] ?? '') : ''
         lastName = columns.last >= 0 ? (cells[columns.last] ?? '') : ''
-        // Only one of the two columns exists, or one is blank on this line: use what is there.
-        if (!firstName && lastName) [firstName, lastName] = fromWords(lastName)
-      } else {
-        ;[firstName, lastName] = fromWords(cells[columns.full] ?? '')
       }
+    } else if (/\n/.test(record)) {
+      // No headings to say which cell is which, and a cell that runs over two lines: not guessed at.
+      readable = false
     } else {
-      // No header. A row number in front is not a name.
+      // No heading row. A row number in front is not a name.
       const named = cells.length > 1 && SERIAL_CELL.test(cells[0]) ? cells.slice(1) : cells
       while (named.length > 1 && named[named.length - 1] === '') named.pop()
       if (named.length === 1) [firstName, lastName] = fromWords(named[0])
@@ -275,9 +356,17 @@ export function parseClassList(text: string): ParsedClassList {
       else readable = false
     }
 
-    // Each part of a name must have a letter in it. A phone number in a name column is not a name.
-    if (!readable || !firstName || !hasLetter(firstName) || (lastName !== '' && !hasLetter(lastName))) {
-      unreadable.push(line.trim().slice(0, 80))
+    // Each part of a name must have a letter in it (a phone number in a name column is not a name),
+    // and a name does not run over two lines.
+    if (
+      !readable ||
+      !firstName ||
+      !hasLetter(firstName) ||
+      (lastName !== '' && !hasLetter(lastName)) ||
+      /\n/.test(firstName) ||
+      /\n/.test(lastName)
+    ) {
+      unreadable.push(oneLine(record).slice(0, 80))
       continue
     }
     if (rows.length >= MAX_CLASS_LIST_ROWS) {
@@ -285,7 +374,7 @@ export function parseClassList(text: string): ParsedClassList {
       continue
     }
     const row = { firstName: tidy(firstName), lastName: tidy(lastName) }
-    if (firstName.length > MAX_NAME_LENGTH || lastName.length > MAX_NAME_LENGTH) shortened.push(fullName(row))
+    if (oneLine(firstName).length > MAX_NAME_LENGTH || oneLine(lastName).length > MAX_NAME_LENGTH) shortened.push(fullName(row))
     rows.push(row)
   }
 

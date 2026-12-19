@@ -32,7 +32,7 @@ describe('authFetch', () => {
     expect(sent).toEqual([{ url: '/api/thing', authorization: 'Bearer the-token' }])
   })
 
-  it('sends the request without a token when nobody is signed in, and the route answers 401', async () => {
+  it('sends the request without a token when nobody is signed in (the route then answers 401)', async () => {
     auth.answer = { data: { session: null }, error: null }
     await authFetch('/api/thing')
     expect(sent).toEqual([{ url: '/api/thing', authorization: null }])

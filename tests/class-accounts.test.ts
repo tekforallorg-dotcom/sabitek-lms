@@ -213,6 +213,37 @@ describe('reading a class list', () => {
     const stray = parseClassList('Address,First Name,Surname\n12 Allen Road, Ikeja,Amina,Bello\n"7 Bank Road, Wuse",Chinedu,Okafor')
     expect(stray.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
     expect(stray.unreadable).toEqual(['12 Allen Road, Ikeja,Amina,Bello'])
+    // A semicolon-separated export whose heading has a comma in it: the register is separated by one thing.
+    expect(parseClassList('Address (Street, Town);First Name;Surname;Class\n12 Allen Road;Amina;Bello;JSS1').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    // Headings as schools write them.
+    expect(parseClassList('S/N,Surname,Other Name(s),Sex,Class\n1,Bello,Amina Zainab,F,JSS1').rows).toEqual([
+      { firstName: 'Amina Zainab', lastName: 'Bello' },
+    ])
+    expect(parseClassList('First Name(s),Surname*\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(parseClassList('GIVEN_NAME(S);FAMILY-NAME\nAmina;Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // A surname column and nothing recognisable for the rest of the name: siblings would come out as one pupil.
+    const surnameOnly = parseClassList('S/N,Surname,Forenames etc,Sex\n1,Bello,Amina,F\n2,Bello,Musa,M')
+    expect(surnameOnly.rows).toEqual([])
+    expect(surnameOnly.unclearHeadings).toBe(true)
+    // A first name missing on one line: that line is reported, not turned into a pupil called by a surname.
+    const noFirst = parseClassList('First name,Surname\n,Bello\nAmina,Bello')
+    expect(noFirst.rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(noFirst.unreadable).toEqual([',Bello'])
+    // An address typed over two lines in a spreadsheet cell is one cell of one pupil, not a second pupil.
+    const multiline = parseClassList('First Name,Surname,Address\nAmina,Bello,"12 Allen Road\nIkeja"\nChinedu,Okafor,"7 Bank Road"')
+    expect(multiline.rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    expect(multiline.unreadable).toEqual([])
+    // A name that runs over two lines is not a name.
+    expect(parseClassList('First Name,Surname\n"Amina\nZainab",Bello').unreadable).toEqual(['"Amina Zainab",Bello'])
+    // One stray quote does not swallow the rest of the list.
+    expect(parseClassList('"Amina Bello\nChinedu Okafor\nFatima Yusuf').rows.map((row) => row.lastName)).toEqual(['Bello', 'Okafor', 'Yusuf'])
+    // Comma and semicolon both make a heading row equally well: the reader says so instead of choosing.
+    expect(parseClassList('First Name,Surname;First Name\nAmina,Bello;Amina').unclearHeadings).toBe(true)
     // Without headings, a tab line with a comma in a cell has three cells, and is not guessed at either.
     expect(parseClassList('12 Allen Road, Ikeja\tAmina\tBello').unreadable).toHaveLength(1)
     // Two columns headed as the same kind of name: nothing is read, and the reader says why.
@@ -1630,11 +1661,28 @@ describe('streak reminders', () => {
     expect(single.recipients).toHaveLength(199)
     expect(single.lookupFailures).toBe(1)
 
+    // A short outage: the two requests for the chunk and the first five single look-ups fail, then it is back.
+    // The people not yet looked up are asked for once more, together, and are reminded.
+    let attempts = 0
+    const pauses: number[] = []
+    const recovered = await collectStreakRecipients({
+      ...w.deps,
+      max: 200,
+      pause: async (ms) => {
+        pauses.push(ms)
+      },
+      people: async (ids) => (++attempts <= 7 ? { data: null, error: { message: 'blip' } } : w.deps.people(ids)),
+    })
+    expect(recovered.recipients).toHaveLength(195)
+    expect(recovered.lookupFailures).toBe(5)
+    expect(pauses).toHaveLength(1)
+
     // The database is down altogether: it gives up after a few single look-ups instead of trying all two hundred.
     let down = 0
     const outage = await collectStreakRecipients({
       ...w.deps,
       max: 200,
+      pause: async () => {},
       people: async () => {
         down++
         return { data: null, error: { message: 'down' } }
@@ -1643,7 +1691,8 @@ describe('streak reminders', () => {
     quiet.mockRestore()
     expect(outage.recipients).toEqual([])
     expect(outage.lookupFailures).toBe(200)
-    expect(down).toBe(2 + 5)
+    // Two for the chunk, five one by one, and one last try for the rest together.
+    expect(down).toBe(2 + 5 + 1)
   })
 
   it('a first page that cannot be read is an error; a later one ends the run with the people already found', async () => {

@@ -21,16 +21,22 @@ export const STREAK_PAGE = 1000
 const PEOPLE_AT_ONCE = 200
 /** One-by-one lookups given up on after this many fail in a row: the database is down, not one row. */
 const GIVE_UP_AFTER = 5
+const RETRY_PAUSE_MS = 500
 
 type PeopleLookup = (ids: string[]) => PromiseLike<{ data: Person[] | null; error: unknown }>
 
 /**
  * The people behind a chunk of streaks. One request for the chunk; if that
  * fails, once more; if it fails again, one request per person, so one bad
- * answer does not cost two hundred people their reminder. Returns who was
- * found and how many could not be looked up.
+ * answer does not cost two hundred people their reminder. If several single
+ * requests fail in a row, the rest are asked for once more together after a
+ * short wait. Returns who was found and how many could not be looked up.
  */
-async function lookUp(people: PeopleLookup, ids: string[]): Promise<{ found: Map<string, Person>; failures: number }> {
+async function lookUp(
+  people: PeopleLookup,
+  ids: string[],
+  pause: (ms: number) => Promise<void>
+): Promise<{ found: Map<string, Person>; failures: number }> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const { data, error } = await people(ids)
     if (!error && data) return { found: new Map(data.map((person) => [person.id, person])), failures: 0 }
@@ -41,7 +47,13 @@ async function lookUp(people: PeopleLookup, ids: string[]): Promise<{ found: Map
   let inARow = 0
   for (let i = 0; i < ids.length; i++) {
     if (inARow >= GIVE_UP_AFTER) {
-      failures += ids.length - i
+      // Several in a row have failed: this looks like the database, not one row. Wait a moment and
+      // ask for everyone who is left in one request. If it is back, nobody else is lost.
+      const rest = ids.slice(i)
+      await pause(RETRY_PAUSE_MS)
+      const { data, error } = await people(rest)
+      if (!error && data) for (const person of data) found.set(person.id, person)
+      else failures += rest.length
       break
     }
     const { data, error } = await people([ids[i]])
@@ -79,8 +91,11 @@ export async function collectStreakRecipients(deps: {
   people: PeopleLookup
   max: number
   pageSize?: number
+  /** Waits before a last retry. Replaced in tests. */
+  pause?: (ms: number) => Promise<void>
 }): Promise<{ recipients: StreakRecipient[]; seen: number; lookupFailures: number; error: unknown }> {
   const pageSize = deps.pageSize ?? STREAK_PAGE
+  const pause = deps.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const recipients: StreakRecipient[] = []
   let seen = 0
   let lookupFailures = 0
@@ -99,7 +114,7 @@ export async function collectStreakRecipients(deps: {
 
     for (let i = 0; i < rows.length && recipients.length < deps.max; i += PEOPLE_AT_ONCE) {
       const chunk = rows.slice(i, i + PEOPLE_AT_ONCE)
-      const { found, failures } = await lookUp(deps.people, chunk.map((row) => row.user_id))
+      const { found, failures } = await lookUp(deps.people, chunk.map((row) => row.user_id), pause)
       lookupFailures += failures
       for (const row of chunk) {
         if (recipients.length >= deps.max) break
