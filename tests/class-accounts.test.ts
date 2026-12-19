@@ -109,223 +109,138 @@ describe('sign-in names', () => {
 })
 
 describe('reading a class list', () => {
+  const names = (text: string, lastNameFirst = false) => parseClassList(text, { lastNameFirst }).rows.map(fullName)
+  const notRead = (text: string) => parseClassList(text).unread
+
   it('reads one pupil per line, first name then the rest', () => {
-    const { rows, unreadable } = parseClassList('Amina Bello\n  Chinedu   Okafor  \n\nMary Jane Smith\nFatima')
+    const { rows, unread } = parseClassList('Amina Bello\n  Chinedu   Okafor  \n\nMary Jane Smith\nFatima')
     expect(rows).toEqual([
       { firstName: 'Amina', lastName: 'Bello' },
       { firstName: 'Chinedu', lastName: 'Okafor' },
       { firstName: 'Mary', lastName: 'Jane Smith' },
       { firstName: 'Fatima', lastName: '' },
     ])
-    expect(unreadable).toEqual([])
+    expect(unread).toEqual([])
+    // Whatever ends the lines: Windows, Unix, or an old Mac file.
+    expect(names('Amina Bello\r\nChinedu Okafor\rFatima Yusuf\n')).toEqual(['Amina Bello', 'Chinedu Okafor', 'Fatima Yusuf'])
+    expect(names('\uFEFFAmina Bello')).toEqual(['Amina Bello'])
   })
 
-  it('reads two columns separated by comma, semicolon or tab, with or without quotes', () => {
-    expect(parseClassList('Amina,Bello\r\n"Chinedu";"Okafor"\nFatima\tYusuf').rows).toEqual([
+  it('reads two cells, first name and last name, separated by comma, semicolon or tab', () => {
+    expect(parseClassList('Amina,Bello\r\nChinedu;Okafor\nFatima\tYusuf\nMary Jane , O\'Neil-Smith').rows).toEqual([
       { firstName: 'Amina', lastName: 'Bello' },
       { firstName: 'Chinedu', lastName: 'Okafor' },
       { firstName: 'Fatima', lastName: 'Yusuf' },
-    ])
-    // A separator inside quotes belongs to the name; a doubled quote is one quote.
-    expect(parseClassList('Amina,"Bello, Jr"\n"Mary ""MJ""",Smith').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello, Jr' },
-      { firstName: 'Mary "MJ"', lastName: 'Smith' },
+      { firstName: 'Mary Jane', lastName: "O'Neil-Smith" },
     ])
     // A pupil with one name, written with an empty second cell.
     expect(parseClassList('Fatima,').rows).toEqual([{ firstName: 'Fatima', lastName: '' }])
+    // Pasted from a spreadsheet, a comma inside a cell is part of the cell.
+    expect(parseClassList('Amina\tBello, Jr').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello, Jr' }])
   })
 
   it('ignores a row number in front of a name', () => {
-    expect(parseClassList('1,Amina,Bello\n2.\tChinedu\tOkafor\n3) Fatima Yusuf\n4. Mary Jane').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-      { firstName: 'Fatima', lastName: 'Yusuf' },
-      { firstName: 'Mary', lastName: 'Jane' },
+    expect(names('1,Amina,Bello\n2.\tChinedu\tOkafor\n3) Fatima Yusuf\n4. Mary Jane')).toEqual([
+      'Amina Bello',
+      'Chinedu Okafor',
+      'Fatima Yusuf',
+      'Mary Jane',
     ])
   })
 
-  it('takes the columns from a heading row, wherever they are, and ignores the others', () => {
-    expect(parseClassList('\uFEFFFirst Name,Last Name\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(parseClassList('Surname,First name\nBello,Amina\nOkafor,Chinedu').rows).toEqual([
+  it('reads a list written surname first when told so', () => {
+    expect(parseClassList('Bello Amina\nOkafor,Chinedu\nYusuf\tFatima\nSmith Mary Jane\nAde', { lastNameFirst: true }).rows).toEqual([
       { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-    ])
-    // A school register: number, surname, other names, sex, class.
-    expect(parseClassList('S/N,Surname,Other names,Sex,Class\n1,Bello,Amina Zainab,F,JSS 1A\n2,Okafor,Chinedu,M,JSS 1A').rows).toEqual([
-      { firstName: 'Amina Zainab', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-    ])
-    // A blank cell stays blank: it is not filled from the next column.
-    expect(parseClassList('First name,Last name,Class\nFatima,,JSS 1A').rows).toEqual([{ firstName: 'Fatima', lastName: '' }])
-    // One name column.
-    expect(parseClassList('No.,Student Name\n1,Amina Bello\n2,Chinedu Okafor').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-    ])
-    expect(parseClassList('Names\nAmina Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    // Columns the reader does not know are simply ignored, as long as the name columns are headed.
-    expect(parseClassList('First Name,Surname,Parent Phone\nAmina,Bello,0803 000 0000').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    expect(parseClassList("Student's name,House\nAmina Bello,Blue").rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    // A column is chosen by its whole heading. "Mother Phone" contains "other" and is not a name column.
-    expect(parseClassList('Mother Phone,First Name,Surname\n08012345678,Amina,Bello').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    expect(parseClassList('Full Name,Mother Phone,Father Name\nAmina Bello,08012345678,Musa Bello').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    expect(parseClassList('Surname,First name,Other names,Lastly seen\nBello,Amina,Zainab,Monday').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    // Headings teachers actually write.
-    expect(parseClassList('Student Full Name,Mother Phone\nAmina Bello,08012345678').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    expect(parseClassList('Name,Surname,Class\nAmina,Bello,JS1').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(parseClassList('Surname,First,Sex\nBello,Amina,F').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(parseClassList('Full Name,Middle Name,Class\nAmina Bello,Zainab,JS1').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    expect(parseClassList('Name of Student,Class\nAmina Bello,JS1').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    // Pasted from a spreadsheet, with the row-number cell left blank: the columns must not shift.
-    expect(parseClassList('S/N\tFirst Name\tSurname\tMother Phone\n\tAmina\tBello\t08012345678\n2\tChinedu\tOkafor\t0802').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-    ])
-    // A part of a name with no letter in it is not a name, wherever it came from.
-    const phones = parseClassList('Amina,08012345678\n0803,Bello\nFatima,Yusuf')
-    expect(phones.rows).toEqual([{ firstName: 'Fatima', lastName: 'Yusuf' }])
-    expect(phones.unreadable).toEqual(['Amina,08012345678', '0803,Bello'])
-    // "First name" beside a plain "Name" and no last-name column: which is which cannot be known.
-    expect(parseClassList('First name,Name\nAmina,Bello').unclearHeadings).toBe(true)
-    expect(parseClassList('Other names,Class\nAmina,JS1').unclearHeadings).toBe(true)
-    // The bare words are headings beside a heading that says "name", or as the pair "First" and "Last".
-    expect(parseClassList('First,Last\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(parseClassList('Last,First,Class\nBello,Amina,JS1').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    // One of the two alone is a pupil's name, not a heading.
-    expect(parseClassList('First,Okafor').rows).toEqual([{ firstName: 'First', lastName: 'Okafor' }])
-    // Pasted from a spreadsheet: tabs separate, and a comma inside a cell is part of the cell.
-    const pasted = parseClassList('Address\tFirst Name\tSurname\tParent Phone\n12 Allen Road, Ikeja\tAmina\tBello\t08031234567')
-    expect(pasted.rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(pasted.unreadable).toEqual([])
-    // A comma-separated register with a stray comma in a cell has one cell too many: it is not guessed at.
-    const stray = parseClassList('Address,First Name,Surname\n12 Allen Road, Ikeja,Amina,Bello\n"7 Bank Road, Wuse",Chinedu,Okafor')
-    expect(stray.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
-    expect(stray.unreadable).toEqual(['12 Allen Road, Ikeja,Amina,Bello'])
-    // A semicolon-separated export whose heading has a comma in it: the register is separated by one thing.
-    expect(parseClassList('Address (Street, Town);First Name;Surname;Class\n12 Allen Road;Amina;Bello;JSS1').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
-    // Headings as schools write them.
-    expect(parseClassList('S/N,Surname,Other Name(s),Sex,Class\n1,Bello,Amina Zainab,F,JSS1').rows).toEqual([
-      { firstName: 'Amina Zainab', lastName: 'Bello' },
-    ])
-    expect(parseClassList('First Name(s),Surname*\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(parseClassList('GIVEN_NAME(S);FAMILY-NAME\nAmina;Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    // A surname column and nothing recognisable for the rest of the name: siblings would come out as one pupil.
-    const surnameOnly = parseClassList('S/N,Surname,Forenames etc,Sex\n1,Bello,Amina,F\n2,Bello,Musa,M')
-    expect(surnameOnly.rows).toEqual([])
-    expect(surnameOnly.unclearHeadings).toBe(true)
-    // A first name missing on one line: that line is reported, not turned into a pupil called by a surname.
-    const noFirst = parseClassList('First name,Surname\n,Bello\nAmina,Bello')
-    expect(noFirst.rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(noFirst.unreadable).toEqual([',Bello'])
-    // An address typed over two lines in a spreadsheet cell is one cell of one pupil, not a second pupil.
-    const multiline = parseClassList('First Name,Surname,Address\nAmina,Bello,"12 Allen Road\nIkeja"\nChinedu,Okafor,"7 Bank Road"')
-    expect(multiline.rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-    ])
-    expect(multiline.unreadable).toEqual([])
-    // A name that runs over two lines is not a name.
-    expect(parseClassList('First Name,Surname\n"Amina\nZainab",Bello').unreadable).toEqual(['"Amina Zainab",Bello'])
-    // One stray quote does not swallow the rest of the list: its own line is reported, the others are read.
-    const strayQuote = parseClassList('"Amina Bello\nChinedu Okafor\nFatima Yusuf')
-    expect(strayQuote.rows).toEqual([
       { firstName: 'Chinedu', lastName: 'Okafor' },
       { firstName: 'Fatima', lastName: 'Yusuf' },
+      { firstName: 'Mary Jane', lastName: 'Smith' },
+      { firstName: 'Ade', lastName: '' },
     ])
-    expect(strayQuote.unreadable).toEqual(['"Amina Bello'])
-    // A quote that opens on one pupil's line and "closes" on the next pupil's: the next pupil is not swallowed.
-    const lost = parseClassList('Name,Address\nAmina Bello,"Ikeja\nChinedu Okafor,"Wuse"\nFatima Yusuf,Kano')
-    expect(lost.rows).toEqual([
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-      { firstName: 'Fatima', lastName: 'Yusuf' },
+  })
+
+  it('takes names only: it does not take a register apart, and says so line by line', () => {
+    // More than two cells: the reader will not pick the name columns out of a register.
+    expect(notRead('1,Bello,Amina,F\nAmina\tBello\tJSS One')).toEqual([
+      { line: '1,Bello,Amina,F', reason: 'columns' },
+      { line: 'Amina Bello JSS One', reason: 'columns' },
     ])
-    expect(lost.unreadable).toEqual(['Amina Bello,"Ikeja'])
-    // A proper two-line address followed by a stray quote: the address stays one cell, and no pupil is invented.
-    const invented = parseClassList('Name,Address,Notes\nAmina Bello,"12 Allen Road\nIkeja","bus\nChinedu Okafor,Wuse,walk')
-    expect(invented.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
-    expect(invented.unreadable).toEqual(['Amina Bello,"12 Allen Road Ikeja","bus'])
-    // A quote in a headed register, with the comma it was meant to protect: reported, not misread.
-    const halfQuoted = parseClassList('First Name,Surname\n"Amina,Bello\nChinedu,Okafor')
-    expect(halfQuoted.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
-    expect(halfQuoted.unreadable).toEqual(['"Amina,Bello'])
-    // Two names typed into one full-name cell, one under the other, are not read as one pupil.
-    const twoInOne = parseClassList('Full Name,Class\n"Amina Bello\nMusa Bello",JSS1\nChinedu Okafor,JSS1')
-    expect(twoInOne.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
-    expect(twoInOne.unreadable).toEqual(['"Amina Bello Musa Bello",JSS1'])
-    // A word processor's curly apostrophe in a heading.
-    expect(parseClassList('Pupil’s Name,Class\nAmina Bello,JS1\nChinedu Okafor,JS2').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
-    ])
-    // "(s)" with a space before it; and a middle name is never taken for the first name.
-    expect(parseClassList('Surname,First Name (s),Middle Name\nBello,Amina,Zainab').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    const middleOnly = parseClassList('Surname,Middle Name\nBello,Zainab')
-    expect(middleOnly.rows).toEqual([])
-    expect(middleOnly.unclearHeadings).toBe(true)
-    // A column that says it is the full name is the full name, even beside Surname and Other names.
-    expect(parseClassList('Surname,Other Name(s),Full Name\nBello,Amina,Amina Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    // A heading that mentions the pupil's name but is not understood stops the register: no guessing.
-    for (const register of ['Name in full,Class\nAmina Bello,JS1', 'Pupil Name & Class\nAmina Bello JS1', 'Surname,Christian & other names\nBello,Amina']) {
-      const declined = parseClassList(register)
-      expect(declined.rows, register).toEqual([])
-      expect(declined.unclearHeadings, register).toBe(true)
+    // A heading row, however it is written, is never a pupil.
+    for (const heading of [
+      'First Name,Surname',
+      'Surname\tOther Name(s)',
+      'FirstName (required);LastName',
+      'Full Name',
+      'Names',
+      'Pupil’s Name,Class',
+      'Pupil\tParent\'s Name',
+      'S/N,Name',
+      'Student,Class',
+      'Name in full',
+      'NAME OF PUPIL',
+    ]) {
+      expect(notRead(heading), heading).toEqual([{ line: heading.replace(/\t/g, ' '), reason: 'heading' }])
+      // And a heading row anywhere means the text is a table, not a list of names: nothing is read from it,
+      // wherever the heading is. In a table, two cells side by side might be a pupil and a parent.
+      for (const text of [`${heading}\nAmina Bello\nChinedu Okafor`, `Amina Bello\n${heading}\nChinedu Okafor`]) {
+        const parsed = parseClassList(text)
+        expect(parsed.rows, text).toEqual([])
+        expect(parsed.looksLikeRegister, text).toBe(true)
+      }
     }
-    // A first line that is plainly a heading row but names no name column.
-    expect(parseClassList('S/N,Pupil,Class\n1,Amina Bello,JS1').unclearHeadings).toBe(true)
-    // Somebody else's name is just another column.
-    expect(parseClassList("First Name,Surname,Father's Name,Name of Guardian\nAmina,Bello,Musa Bello,Aisha Bello").rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
+    expect(parseClassList('Amina Bello\nChinedu,JSS2').looksLikeRegister).toBe(false)
+    // A class, a phone number or an admission number in a name cell: the line is not a name.
+    expect(notRead('Chinedu,JSS2\nAmina,08012345678\n0803,Bello\nFatima Yusuf 2B\n12345\n---\n,,')).toEqual([
+      { line: 'Chinedu,JSS2', reason: 'not_a_name' },
+      { line: 'Amina,08012345678', reason: 'not_a_name' },
+      { line: '0803,Bello', reason: 'not_a_name' },
+      { line: 'Fatima Yusuf 2B', reason: 'not_a_name' },
+      { line: '12345', reason: 'not_a_name' },
+      { line: '---', reason: 'not_a_name' },
+      { line: ',,', reason: 'no_first_name' },
     ])
-    // Two class exports joined together: the heading row in the middle is not a pupil.
-    expect(parseClassList('First Name,Surname,Class\nAmina,Bello,JS1\nFirst Name,Surname,Class\nChinedu,Okafor,JS2').rows).toEqual([
-      { firstName: 'Amina', lastName: 'Bello' },
-      { firstName: 'Chinedu', lastName: 'Okafor' },
+    // A spreadsheet file's punctuation: quote marks, or commas and semicolons together.
+    expect(notRead('"Amina","Bello"\nAmina Bello,"12 Allen Road\nIkeja"\nAmina,Bello;JSS')).toEqual([
+      { line: '"Amina","Bello"', reason: 'punctuation' },
+      { line: 'Amina Bello,"12 Allen Road', reason: 'punctuation' },
+      { line: 'Ikeja"', reason: 'punctuation' },
+      { line: 'Amina,Bello;JSS', reason: 'punctuation' },
     ])
-    // If the second heading row puts the columns in another order, nothing can be trusted: nothing is read.
-    const moved = parseClassList('First Name,Surname\nAmina,Bello\nSurname,First Name\nOkafor,Chinedu')
-    expect(moved.rows).toEqual([])
-    expect(moved.unclearHeadings).toBe(true)
-    // The same in a list that began without headings.
-    expect(parseClassList('Amina Bello\nFirst Name,Surname\nChinedu,Okafor').unclearHeadings).toBe(true)
-    // Comma and semicolon both make a heading row equally well: the reader says so instead of choosing.
-    expect(parseClassList('First Name,Surname;First Name\nAmina,Bello;Amina').unclearHeadings).toBe(true)
-    // Without headings, a tab line with a comma in a cell has three cells, and is not guessed at either.
-    expect(parseClassList('12 Allen Road, Ikeja\tAmina\tBello').unreadable).toHaveLength(1)
-    // Two columns headed as the same kind of name: nothing is read, and the reader says why.
-    const unclear = parseClassList('Surname,Surname,First name\nBello,Musa,Amina')
-    expect(unclear.rows).toEqual([])
-    expect(unclear.unclearHeadings).toBe(true)
-    expect(unclear.unreadable).toEqual(['Bello,Musa,Amina'])
-    expect(parseClassList('Amina,Bello').unclearHeadings).toBe(false)
-    // A pupil whose name happens to contain "name" is not a heading.
-    expect(parseClassList('Namena Bello').rows).toEqual([{ firstName: 'Namena', lastName: 'Bello' }])
-    expect(parseClassList('Namena,Bello').rows).toEqual([{ firstName: 'Namena', lastName: 'Bello' }])
+    expect(notRead(',Bello')).toEqual([{ line: ',Bello', reason: 'no_first_name' }])
+    // A pupil whose name merely contains one of those words inside it is a pupil.
+    expect(names('Namena Bello\nClassic Ade\nSexton Obi')).toEqual(['Namena Bello', 'Classic Ade', 'Sexton Obi'])
   })
 
-  it('does not guess when there are more than two name cells and no heading to say which is which', () => {
-    const { rows, unreadable } = parseClassList('Amina,Bello\n1,Bello,Amina,F\nBello,Amina,Zainab')
-    expect(rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(unreadable).toEqual(['1,Bello,Amina,F', 'Bello,Amina,Zainab'])
-  })
-
-  it('reports lines that are not names instead of making accounts from them', () => {
-    const { rows, unreadable } = parseClassList('Amina Bello\n12345\n,,\n---')
-    expect(rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
-    expect(unreadable).toEqual(['12345', ',,', '---'])
+  it('every register Astra showed being misread now creates nothing it should not', () => {
+    // Each of these once produced a wrong pupil without a word. Now the only pupils read are real names
+    // standing alone on a line, and everything else is listed as not read.
+    const cases: Array<[string, string[]]> = [
+      ['Mother Phone,First Name,Surname\n08012345678,Amina,Bello', []],
+      ['Address\tFirst Name\tSurname\tParent Phone\n12 Allen Road, Ikeja\tAmina\tBello\t08031234567', []],
+      ['Address (Street, Town);First Name;Surname;Class\n12 Allen Road;Amina;Bello;JSS1', []],
+      ['S/N,Surname,Other Name(s),Sex,Class\n1,Bello,Amina Zainab,F,JSS1', []],
+      ['First Name,Surname,Address\nAmina,Bello,"12 Allen Road\nIkeja"', []],
+      ['Full Name,Class\n"Amina Bello\nMusa Bello",JSS1', []],
+      ['Pupil’s Name,Class\nAmina Bello,JS1\nChinedu Okafor,JS2', []],
+      ['Surname,First Name (s),Middle Name\nBello,Amina,Zainab', []],
+      ['Surname,Other Name(s),Full Name\nBello,Amina,Amina Bello', []],
+      ['Name,Address\nAmina Bello,"Ikeja\nChinedu Okafor,"Wuse"\nFatima Yusuf,Kano', []],
+      ['First Name,Surname,Class\nAmina,Bello,JS1\nFirst Name,Surname,Class\nChinedu,Okafor,JS2', []],
+      ['Name,Class\nAmina Bello,JSS1\nClass,Name in full\nJSS2,Chinedu Okafor', []],
+      ['Pupil\tParent\'s Name\nAmina Bello\tMusa Bello\nChinedu Okafor\tAda Okafor', []],
+      ['Surname,FirstName (required),Other Names\nBello,Amina,Zainab', []],
+      ['First Name,Surname,Class\nAmina,Bello,JSS1\nChinedu,JSS2', []],
+      ['First Name,Surname,Parent/Guardian Name\nAmina,Bello,Musa Bello', []],
+    ]
+    for (const [register, expected] of cases) {
+      const parsed = parseClassList(register)
+      expect(parsed.rows.map(fullName), register).toEqual(expected)
+      // Every one of them has a heading row, so every one is refused whole, and the teacher is told.
+      expect(parsed.looksLikeRegister, register).toBe(true)
+    }
+    // What is left that no reader can tell apart: a list with NO headings where two cells of letters sit
+    // side by side ("Fatima Yusuf, Kano"). Those are a first and a last name as far as the text says.
+    // The teacher is shown every name, and the sign-in name it gives, before anything is created.
+    expect(names('Fatima Yusuf,Kano')).toEqual(['Fatima Yusuf Kano'])
   })
 
   it('says when a name was too long and was cut', () => {
@@ -337,8 +252,9 @@ describe('reading a class list', () => {
   })
 
   it('stops at the limit and says so', () => {
-    const many = Array.from({ length: MAX_CLASS_LIST_ROWS + 5 }, (_, i) => `Pupil Number${i}`).join('\n')
-    const { rows, tooMany } = parseClassList(many)
+    const many = Array.from({ length: MAX_CLASS_LIST_ROWS + 5 }, (_, i) => `Pupil${'x'.repeat(i % 7)} Bello`).join('\n')
+    const { rows, tooMany, unread } = parseClassList(many.replace(/Pupil/g, 'Ade'))
+    expect(unread).toEqual([])
     expect(rows).toHaveLength(MAX_CLASS_LIST_ROWS)
     expect(tooMany).toBe(true)
     expect(parseClassList('Amina Bello').tooMany).toBe(false)
@@ -1705,54 +1621,48 @@ describe('streak reminders', () => {
     expect(w.pages).toEqual([null])
   })
 
-  it('a look-up that fails is narrowed down: a few people who cannot be looked up cost only themselves', async () => {
+  it('a group look-up that fails falls back to one person at a time, as the job always did: a failure costs one person', async () => {
     const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
     const w = world(Array.from({ length: 200 }, (_, i) => learner(i)))
     const everyoneBut = (...missing: number[]) => w.table.filter((_, i) => !missing.includes(i)).map((p) => p.id)
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const noPause = async () => {}
 
     // Any request that includes one of six particular people fails, every time.
     const bad = new Set([0, 1, 2, 3, 4, 5].map((i) => w.table[i].id))
     const six = await collectStreakRecipients({
       ...w.deps,
       max: 200,
-      pause: noPause,
       people: async (ids) => (ids.some((id) => bad.has(id)) ? { data: null, error: { message: 'bad row' } } : w.deps.people(ids)),
     })
     expect(six.recipients.map((r) => r.userId)).toEqual(everyoneBut(0, 1, 2, 3, 4, 5))
     expect(six.lookupFailures).toBe(6)
 
-    // One person in the middle.
-    const one = await collectStreakRecipients({
+    // Every request for more than one person fails; single look-ups work. Everyone is still found.
+    const singles = await collectStreakRecipients({
       ...w.deps,
       max: 200,
-      pause: noPause,
-      people: async (ids) => (ids.includes(w.table[77].id) ? { data: null, error: { message: 'bad row' } } : w.deps.people(ids)),
+      people: async (ids) => (ids.length > 1 ? { data: null, error: { message: 'too big' } } : w.deps.people(ids)),
     })
-    expect(one.recipients.map((r) => r.userId)).toEqual(everyoneBut(77))
-    expect(one.lookupFailures).toBe(1)
+    expect(singles.recipients.map((r) => r.userId)).toEqual(everyoneBut())
+    expect(singles.lookupFailures).toBe(0)
 
-    // A hiccup: the first seven requests fail whatever they ask for, then the database is back. Nobody is lost.
+    // A hiccup: the first seven requests fail whatever they ask for, then the database is back. The group
+    // request and six single look-ups are lost; the other 194 people are reminded.
     let attempts = 0
     const hiccup = await collectStreakRecipients({
       ...w.deps,
       max: 200,
-      pause: noPause,
       people: async (ids) => (++attempts <= 7 ? { data: null, error: { message: 'blip' } } : w.deps.people(ids)),
     })
-    expect(hiccup.recipients.map((r) => r.userId)).toEqual(everyoneBut())
-    expect(hiccup.lookupFailures).toBe(0)
+    expect(hiccup.recipients.map((r) => r.userId)).toEqual(everyoneBut(0, 1, 2, 3, 4, 5))
+    expect(hiccup.lookupFailures).toBe(6)
 
-    // The database is down altogether: it stops after a bounded number of failed requests, pausing once on the way.
+    // The database is down altogether: after one chunk in which nobody could be looked up, it stops.
+    const big = world(Array.from({ length: 1040 }, (_, i) => learner(i)))
     let down = 0
-    const pauses: number[] = []
     const outage = await collectStreakRecipients({
-      ...w.deps,
+      ...big.deps,
       max: 200,
-      pause: async (ms) => {
-        pauses.push(ms)
-      },
       people: async () => {
         down++
         return { data: null, error: { message: 'down' } }
@@ -1761,8 +1671,9 @@ describe('streak reminders', () => {
     quiet.mockRestore()
     expect(outage.recipients).toEqual([])
     expect(outage.lookupFailures).toBe(200)
-    expect(down).toBe(120)
-    expect(pauses).toHaveLength(1)
+    // One request for the chunk of two hundred, then each of them once. Not a thousand more.
+    expect(down).toBe(201)
+    expect(big.pages).toEqual([null])
   })
 
   it('a first page that cannot be read is an error; a later one ends the run with the people already found', async () => {

@@ -7,7 +7,7 @@ import SabiLoader from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
 import { authFetch } from '@/lib/auth-fetch'
 import { supabase } from '@/lib/supabase'
-import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase } from '@/lib/class-accounts'
+import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase, type UnreadReason } from '@/lib/class-accounts'
 import {
   EMPTY,
   clearSlips,
@@ -42,6 +42,15 @@ interface ClassList {
   seat_limit: number | null
   seats_used: number
   pupils: Pupil[]
+}
+
+/** Why a line of the list was not read, in the teacher's words. */
+const WHY_NOT_READ: Record<UnreadReason, string> = {
+  columns: 'has more than two columns. Paste only the name columns.',
+  heading: 'looks like a heading or another column, not a name. Remove it.',
+  not_a_name: 'has something in it that is not a name (a class, a number).',
+  punctuation: 'has quote marks or mixed punctuation. Type the name plainly.',
+  no_first_name: 'has no first name.',
 }
 
 const nameOf = (row: { first_name: string; last_name: string }) =>
@@ -117,7 +126,9 @@ export default function ClassListPanel({
     }
   }, [cohortId, key, version])
 
-  const parsed = useMemo(() => parseClassList(text), [text])
+  /** The list is written surname first ("Bello Amina"). */
+  const [lastNameFirst, setLastNameFirst] = useState(false)
+  const parsed = useMemo(() => parseClassList(text, { lastNameFirst }), [text, lastNameFirst])
   const site = typeof window === 'undefined' ? 'www.sabitek.app' : window.location.host
 
   const onFile = async (file: File | undefined) => {
@@ -310,9 +321,18 @@ export default function ClassListPanel({
                 Use a file
               </Button>
               <span>
-                First name then last name. A spreadsheet saved as CSV works too: give it a heading row (Surname, First
-                name) if it has more than two columns. Up to {MAX_CLASS_LIST_ROWS} pupils.
+                Names only: first name then last name, one pupil per line. From a spreadsheet, copy just the name
+                columns and paste them here. Up to {MAX_CLASS_LIST_ROWS} pupils.
               </span>
+              <label className="flex items-center gap-2 text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={lastNameFirst}
+                  onChange={(event) => setLastNameFirst(event.target.checked)}
+                  className="h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-600/20"
+                />
+                This list has surnames first
+              </label>
             </div>
           </div>
 
@@ -339,23 +359,36 @@ export default function ClassListPanel({
             </div>
           )}
 
-          {(parsed.unreadable.length > 0 || parsed.shortened.length > 0 || parsed.tooMany || parsed.unclearHeadings) && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-1">
-              {parsed.unclearHeadings && (
-                <p>
-                  We could not tell which columns hold each pupil&apos;s name, so nothing was read. Head one column
-                  &quot;First name&quot; and one &quot;Surname&quot;, or head one column &quot;Full name&quot;, and
-                  keep one heading row at the top.
-                </p>
-              )}
+          {parsed.looksLikeRegister && (
+            <div className="bg-red-50 border border-red-100 rounded-xl p-4 text-sm text-red-600 flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 flex-shrink-0" />
+              <span>
+                This looks like a table with headings, so nothing was read from it. Paste only the pupils&apos; names:
+                in your spreadsheet, select the name cells (not the heading row, not the other columns), copy, and
+                paste here.
+              </span>
+            </div>
+          )}
+
+          {!parsed.looksLikeRegister && (parsed.unread.length > 0 || parsed.shortened.length > 0 || parsed.tooMany) && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-2">
               {parsed.tooMany && <p>Only the first {MAX_CLASS_LIST_ROWS} pupils were read. Add the rest as a second list.</p>}
-              {parsed.unreadable.length > 0 && (
-                <p>
-                  {parsed.unreadable.length} {parsed.unreadable.length === 1 ? 'line was' : 'lines were'} not read as a
-                  name, and no account will be made for {parsed.unreadable.length === 1 ? 'it' : 'them'}:{' '}
-                  {parsed.unreadable.slice(0, 5).join(' | ')}
-                  {parsed.unreadable.length > 5 ? ' ...' : ''}
-                </p>
+              {parsed.unread.length > 0 && (
+                <div>
+                  <p>
+                    {parsed.unread.length} {parsed.unread.length === 1 ? 'line was' : 'lines were'} not read, and no
+                    account will be made for {parsed.unread.length === 1 ? 'it' : 'them'}. This box takes names only.
+                  </p>
+                  <ul className="mt-2 space-y-1">
+                    {parsed.unread.slice(0, 8).map((item, index) => (
+                      <li key={`${index}-${item.line}`} className="flex flex-wrap gap-x-2">
+                        <span className="font-mono text-xs text-amber-900 break-all">{item.line}</span>
+                        <span className="text-xs">{WHY_NOT_READ[item.reason]}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {parsed.unread.length > 8 && <p className="mt-1 text-xs">and {parsed.unread.length - 8} more.</p>}
+                </div>
               )}
               {parsed.shortened.length > 0 && (
                 <p>

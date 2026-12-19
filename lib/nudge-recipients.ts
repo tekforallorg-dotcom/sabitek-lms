@@ -19,40 +19,33 @@ export interface StreakRecipient {
 /** The data API returns at most this many rows per request. */
 export const STREAK_PAGE = 1000
 const PEOPLE_AT_ONCE = 200
-/** Failed requests one run will make while narrowing look-ups down. Past this, the database is down, not a few rows. */
-const FAILED_REQUESTS_PER_RUN = 120
-const RETRY_PAUSE_MS = 500
-
 type PeopleLookup = (ids: string[]) => PromiseLike<{ data: Person[] | null; error: unknown }>
 
 /**
- * The people behind some streaks. One request for all of them; if that fails,
- * the group is halved and each half asked for again, down to single people. A
- * few rows that cannot be read cost only themselves, not the two hundred
- * people asked for with them, and a short hiccup costs nobody (the halves are
- * asked for after it has passed). `budget` is how many more failed requests
- * the run will make: when the database is down altogether it gives up instead
- * of asking for everyone one by one.
+ * The people behind some streaks. One request for all of them. If that fails,
+ * each person is looked up on their own, which is what this job did for
+ * everyone before it read them in groups: a failure then costs one person, not
+ * the group. `nobody` is true when the group request and every single look-up
+ * failed: the database is not answering at all.
  */
 async function lookUp(
   people: PeopleLookup,
-  ids: string[],
-  budget: { failedRequests: number },
-  found: Map<string, Person> = new Map()
-): Promise<{ found: Map<string, Person>; failures: number }> {
-  if (ids.length === 0) return { found, failures: 0 }
-  if (budget.failedRequests <= 0) return { found, failures: ids.length }
-  const { data, error } = await people(ids)
-  if (!error && data) {
-    for (const person of data) found.set(person.id, person)
-    return { found, failures: 0 }
+  ids: string[]
+): Promise<{ found: Map<string, Person>; failures: number; nobody: boolean }> {
+  const found = new Map<string, Person>()
+  const group = await people(ids)
+  if (!group.error && group.data) {
+    for (const person of group.data) found.set(person.id, person)
+    return { found, failures: 0, nobody: false }
   }
-  budget.failedRequests--
-  if (ids.length === 1) return { found, failures: 1 }
-  const half = Math.ceil(ids.length / 2)
-  const left = await lookUp(people, ids.slice(0, half), budget, found)
-  const right = await lookUp(people, ids.slice(half), budget, found)
-  return { found, failures: left.failures + right.failures }
+  console.error('nudges: failed to load a page of users, looking them up one by one:', group.error)
+  let failures = 0
+  for (const id of ids) {
+    const { data, error } = await people([id])
+    if (error || !data) failures++
+    else for (const person of data) found.set(person.id, person)
+  }
+  return { found, failures, nobody: failures === ids.length }
 }
 
 /**
@@ -78,12 +71,8 @@ export async function collectStreakRecipients(deps: {
   people: PeopleLookup
   max: number
   pageSize?: number
-  /** Waits before a last retry. Replaced in tests. */
-  pause?: (ms: number) => Promise<void>
 }): Promise<{ recipients: StreakRecipient[]; seen: number; lookupFailures: number; error: unknown }> {
   const pageSize = deps.pageSize ?? STREAK_PAGE
-  const pause = deps.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-  const budget = { failedRequests: FAILED_REQUESTS_PER_RUN }
   const recipients: StreakRecipient[] = []
   let seen = 0
   let lookupFailures = 0
@@ -102,14 +91,11 @@ export async function collectStreakRecipients(deps: {
 
     for (let i = 0; i < rows.length && recipients.length < deps.max; i += PEOPLE_AT_ONCE) {
       const chunk = rows.slice(i, i + PEOPLE_AT_ONCE)
-      const ids = chunk.map((row) => row.user_id)
-      let { found, failures } = await lookUp(deps.people, ids, budget)
-      if (failures === ids.length && ids.length > 1) {
-        // Nobody at all could be looked up. Wait a moment and try the chunk once more before giving up on it.
-        await pause(RETRY_PAUSE_MS)
-        ;({ found, failures } = await lookUp(deps.people, ids, budget))
-      }
+      const { found, failures, nobody } = await lookUp(deps.people, chunk.map((row) => row.user_id))
       lookupFailures += failures
+      // Not one person could be looked up, together or singly: the database is down. Stop here
+      // with whoever was found before, instead of asking for a thousand more people one by one.
+      if (nobody) return { recipients, seen, lookupFailures, error: null }
       for (const row of chunk) {
         if (recipients.length >= deps.max) break
         const person = found.get(row.user_id)
