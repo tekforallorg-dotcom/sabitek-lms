@@ -23,7 +23,8 @@ export interface ClassListContext {
 
 export type ClassListAccess =
   | { ok: true; context: ClassListContext }
-  | { ok: false; reason: 'not_found' | 'forbidden' | 'not_approved' }
+  /** `unavailable`: a lookup failed, so nothing is known about this person's access either way. */
+  | { ok: false; reason: 'not_found' | 'forbidden' | 'not_approved' | 'unavailable' }
 
 /**
  * The cohort, the institution that owns it, and whether this person may work
@@ -44,18 +45,24 @@ export async function loadClassListContext(
   cohortId: string,
   roles: readonly string[]
 ): Promise<ClassListAccess> {
-  const { data: cohort } = await supabaseAdmin
+  // A lookup that fails says nothing about who may do what. It is reported as
+  // "unavailable" (the routes answer with a server error), never as "not found"
+  // or "no access": the page drops a person's unsaved slips when it is told
+  // they have no access, and must not do that because the database hiccupped.
+  const { data: cohort, error: cohortError } = await supabaseAdmin
     .from('cohorts')
     .select('id, name, status, seat_limit, default_sponsorship, program_id')
     .eq('id', cohortId)
     .maybeSingle()
+  if (cohortError) return { ok: false, reason: 'unavailable' }
   if (!cohort) return { ok: false, reason: 'not_found' }
 
-  const { data: program } = await supabaseAdmin
+  const { data: program, error: programError } = await supabaseAdmin
     .from('programs')
     .select('institution_id')
     .eq('id', cohort.program_id)
     .maybeSingle()
+  if (programError) return { ok: false, reason: 'unavailable' }
   if (!program?.institution_id) return { ok: false, reason: 'not_found' }
 
   const [institutionRes, profileRes, membershipRes] = await Promise.all([
@@ -69,6 +76,7 @@ export async function loadClassListContext(
       .eq('status', 'active')
       .maybeSingle(),
   ])
+  if (institutionRes.error || profileRes.error || membershipRes.error) return { ok: false, reason: 'unavailable' }
   const institution = institutionRes.data
   if (!institution) return { ok: false, reason: 'not_found' }
 
@@ -243,17 +251,23 @@ export async function createClassAccount(input: {
 
     if (enrollError) {
       console.error('Class account could not join the cohort:', enrollError.message)
-      // The pupil may have been enrolled all the same, if only the answer was lost. Look before removing anything.
+      // The pupil may have been enrolled all the same, if only the answer was lost.
       const record = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
       if (record.data) return { ok: true, userId, email, password }
-      // Could not tell whether they are enrolled: leave the account alone and say so.
-      if (record.error) return { ok: false, reason: 'failed', leftBehind: userId }
+      // No record yet, or it could not be read. The enrolment may still be finishing, so an
+      // empty answer now proves nothing: the account is NOT removed. It is left alone and
+      // written down for someone to look at. (Sending the pupil again finds it, if it did enrol.)
+      return { ok: false, reason: 'failed', leftBehind: userId }
     }
 
-    // Known not to be enrolled. Do not leave an account nobody can find: remove it again.
-    const removed = await removeAccount(userId)
+    // The database answered, and the answer was not "enrolled": the pupil is known not to be
+    // in the class through this request. Remove the account again, unless something else has
+    // given it a seat in the meantime.
     const reason =
       outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : ('failed' as const)
+    const seated = await supabaseAdmin.from('cohort_members').select('id').eq('user_id', userId).limit(1)
+    if (seated.error || (seated.data?.length ?? 0) > 0) return { ok: false, reason, leftBehind: userId }
+    const removed = await removeAccount(userId)
     return removed ? { ok: false, reason } : { ok: false, reason, leftBehind: userId }
   }
 

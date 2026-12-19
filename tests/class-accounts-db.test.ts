@@ -522,6 +522,11 @@ describe('after the migration', () => {
         [school.institution, staff]
       )
       await expect(db.query(`update public.institution_members set user_id = $1 where id = $2`, [pupil, row.id])).rejects.toThrow(refused)
+      // An account under a school sign-in name whose class record is not written yet (it has just been made).
+      const unrecorded = await classAccount(fresh('justmade'))
+      await expect(
+        db.query(`insert into public.institution_members (institution_id, user_id, role) values ($1, $2, 'viewer')`, [school.institution, unrecorded])
+      ).rejects.toThrow(refused)
       // Ordinary staff rows are untouched by the rule.
       await db.query(`update public.institution_members set role = 'program_manager' where id = $1`, [row.id])
       await db.query(`delete from public.institution_members where id = $1`, [row.id])

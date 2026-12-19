@@ -8,12 +8,24 @@ import { toast } from '@/components/ui/toast'
 import { authFetch } from '@/lib/auth-fetch'
 import { supabase } from '@/lib/supabase'
 import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase } from '@/lib/class-accounts'
+import {
+  EMPTY,
+  clearSlips,
+  discardPending,
+  dropSessions,
+  forgetResults,
+  markSaved,
+  replacePasswords,
+  sessionKey,
+  sessionOf,
+  signedInPersonChanged,
+  slipsSaved,
+  startImport,
+  subscribe,
+  type PendingRow,
+  type RowResult,
+} from '@/lib/class-list-session'
 import { unguessableName } from '@/lib/upload-name'
-
-/** Pupils per request. Must not be more than the route accepts. */
-const BATCH = 10
-/** How many times in a row one batch waits when the server says "slow down". */
-const MAX_WAITS = 3
 
 interface Pupil {
   user_id: string
@@ -32,206 +44,12 @@ interface ClassList {
   pupils: Pupil[]
 }
 
-type RowResult = {
-  key: string
-  first_name: string
-  last_name: string
-  status: 'created' | 'already_created' | 'already_in_class' | 'class_full' | 'failed'
-  user_id?: string
-  sign_in_name?: string | null
-  /** Only in the server's answer. It is moved to a slip and never kept on a result row. */
-  password?: string
-}
-
-/** A pupil waiting to be sent. `key` stays the same however often the pupil is sent, so no second account is made. */
-interface PendingRow {
-  key: string
-  firstName: string
-  lastName: string
-  allowSameName: boolean
-}
-
-/** A sign-in slip: what a pupil needs to get in. Shown once, then printed or downloaded. */
-interface Slip {
-  name: string
-  signInName: string
-  password: string
-}
-
-/**
- * One person's import into one cohort, kept outside the component. Starting
- * passwords exist only in the server's answer, so they must not disappear
- * because the panel was taken off the screen (another tab of the page) while
- * accounts were still being made. The import keeps running and its slips are
- * here when the panel comes back.
- *
- * They belong to the person who made them. Everything here is dropped when
- * that person signs out or someone else signs in, and when the server says
- * this person may no longer see the class list. They are also gone when the
- * page is reloaded or closed, which the browser is asked to warn about for as
- * long as anything here is unsaved, whichever part of the page is showing.
- */
-interface Session {
-  pending: PendingRow[]
-  results: RowResult[]
-  slips: Slip[]
-  /** Slips have been printed or downloaded since the last one was added. */
-  saved: boolean
-  progress: { done: number; total: number; waitSeconds?: number } | null
-  /** Why the import stopped with pupils still waiting. */
-  stopped: string | null
-}
-
-const EMPTY: Session = { pending: [], results: [], slips: [], saved: true, progress: null, stopped: null }
-/** Keyed by person and cohort: `<user id>:<cohort id>`. */
-const sessions = new Map<string, Session>()
-const listeners = new Set<() => void>()
-
-const sessionOf = (key: string) => sessions.get(key) ?? EMPTY
-const isUnsafeToLeave = (session: Session) =>
-  !!session.progress || session.pending.length > 0 || (session.slips.length > 0 && !session.saved)
-
-function warnBeforeLeaving(event: BeforeUnloadEvent) {
-  event.preventDefault()
-}
-let guarding = false
-/** One warning for the whole page, on for as long as any import here has something unsaved. */
-function syncLeaveGuard() {
-  if (typeof window === 'undefined') return
-  const needed = [...sessions.values()].some(isUnsafeToLeave)
-  if (needed && !guarding) window.addEventListener('beforeunload', warnBeforeLeaving)
-  if (!needed && guarding) window.removeEventListener('beforeunload', warnBeforeLeaving)
-  guarding = needed
-}
-
-function notify() {
-  syncLeaveGuard()
-  listeners.forEach((listener) => listener())
-}
-function change(key: string, next: (session: Session) => Partial<Session>) {
-  // A session that was dropped (its owner signed out) is not brought back by an import still finishing.
-  if (dropped.has(key)) return
-  const current = sessionOf(key)
-  sessions.set(key, { ...current, ...next(current) })
-  notify()
-}
-/** Keys whose sessions were dropped. An import still running for one of them stops at its next step. */
-const dropped = new Set<string>()
-function drop(matching: (key: string) => boolean) {
-  for (const key of [...sessions.keys()]) {
-    if (!matching(key)) continue
-    sessions.delete(key)
-    dropped.add(key)
-  }
-  notify()
-}
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
+const nameOf = (row: { first_name: string; last_name: string }) =>
+  fullName({ firstName: row.first_name, lastName: row.last_name })
 
 // Slips belong to the person who made them: when the signed-in person changes, they go.
 if (typeof window !== 'undefined') {
-  supabase.auth.onAuthStateChange((_event, authSession) => {
-    const current = authSession?.user?.id
-    drop((key) => !current || !key.startsWith(`${current}:`))
-  })
-}
-
-const nameOf = (row: { first_name: string; last_name: string }) =>
-  fullName({ firstName: row.first_name, lastName: row.last_name })
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-/**
- * Send the waiting pupils in small batches. Each batch's answer is put on the
- * page at once (slips first), so a failure later never loses passwords
- * already received. When it stops early, the pupils not yet answered stay
- * waiting with their keys, and sending them again cannot make a pupil twice.
- */
-async function runImport(key: string, cohortId: string): Promise<{ created: number }> {
-  if (sessionOf(key).progress) return { created: 0 }
-  const total = sessionOf(key).pending.length
-  let done = 0
-  let created = 0
-  let waits = 0
-  change(key, () => ({ progress: { done, total }, stopped: null }))
-  const stop = (reason: string) => change(key, () => ({ stopped: reason }))
-
-  for (;;) {
-    // The person signed out, or lost access: nothing more is sent for them.
-    if (dropped.has(key)) return { created }
-    const { pending } = sessionOf(key)
-    if (pending.length === 0) break
-    // One request carries one answer to "are same names different pupils?".
-    const allowSameName = pending[0].allowSameName
-    const run = pending.findIndex((row) => row.allowSameName !== allowSameName)
-    const batch = pending.slice(0, Math.min(BATCH, run === -1 ? pending.length : run))
-
-    let res: Response
-    try {
-      res = await authFetch(`/api/cohorts/${cohortId}/class-list`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pupils: batch.map((row) => ({ first_name: row.firstName, last_name: row.lastName, key: row.key })),
-          allow_same_name: allowSameName,
-        }),
-      })
-    } catch {
-      stop('The connection dropped.')
-      break
-    }
-    const json = await res.json().catch(() => null)
-
-    if (res.status === 429 && waits < MAX_WAITS) {
-      // The server asked us to slow down. Wait as long as it said, then send the same pupils again.
-      waits++
-      const asked = Number(json?.retryAfter ?? res.headers.get('Retry-After') ?? 30)
-      const seconds = Math.min(65, Math.max(1, Number.isFinite(asked) ? Math.ceil(asked) : 30))
-      for (let left = seconds; left > 0; left--) {
-        change(key, () => ({ progress: { done, total, waitSeconds: left } }))
-        await sleep(1000)
-      }
-      change(key, () => ({ progress: { done, total } }))
-      continue
-    }
-    if (!res.ok) {
-      stop(json?.error || 'The server refused the class list.')
-      break
-    }
-    waits = 0
-
-    const answers: RowResult[] = Array.isArray(json?.results) ? json.results : []
-    const answered = new Set(answers.map((row) => row.key))
-    if (answered.size === 0) {
-      stop('The server did not answer for these pupils.')
-      break
-    }
-    const fresh: Slip[] = answers
-      .filter((row) => row.status === 'created' && row.sign_in_name && row.password)
-      .map((row) => ({ name: nameOf(row), signInName: row.sign_in_name as string, password: row.password as string }))
-    created += fresh.length
-    done += answered.size
-    // A password lives in its slip and nowhere else: clearing the slips clears every copy.
-    const kept = answers.map((row) => {
-      const copy = { ...row }
-      delete copy.password
-      return copy
-    })
-
-    change(key, (session) => ({
-      slips: [...session.slips.filter((slip) => !fresh.some((made) => made.signInName === slip.signInName)), ...fresh],
-      saved: fresh.length > 0 ? false : session.saved,
-      results: [...session.results.filter((row) => !answered.has(row.key)), ...kept],
-      pending: session.pending.filter((row) => !answered.has(row.key)),
-      progress: { done, total },
-    }))
-  }
-
-  change(key, () => ({ progress: null }))
-  return { created }
+  supabase.auth.onAuthStateChange((_event, authSession) => signedInPersonChanged(authSession?.user?.id ?? null))
 }
 
 const primaryBtn = 'bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-colors'
@@ -250,22 +68,23 @@ export default function ClassListPanel({
   /** Called after pupils were added, so the page around this panel can load its member list again. */
   onChanged?: () => void
 }) {
-  const key = `${userId}:${cohortId}`
+  const key = sessionKey(userId, cohortId)
   const session = useSyncExternalStore(
     subscribe,
     () => sessionOf(key),
     () => EMPTY
   )
-  const { pending, results, slips, saved, progress, stopped } = session
+  const { pending, results, slips, progress, stopped } = session
+  const saved = slipsSaved(session)
+  const replacing = session.replacing > 0
 
   const [list, setList] = useState<ClassList | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [text, setText] = useState('')
   const [resetting, setResetting] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
-  /** After the print dialog closes: did the slips actually print? */
-  const [askPrinted, setAskPrinted] = useState(false)
-  const [replacing, setReplacing] = useState(false)
+  /** After the print dialog closes: did the slips (as they stood then) actually print? */
+  const [askPrinted, setAskPrinted] = useState<number | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
   /** Bumped to load the list again after pupils are added. */
@@ -280,8 +99,10 @@ export default function ClassListPanel({
         const json = await res.json().catch(() => null)
         if (cancelled) return
         if (!res.ok) {
-          // This person may not see this class list (any more): nothing made here stays on their screen.
-          if (res.status === 401 || res.status === 403) drop((existing) => existing === key)
+          // The server says this person may not see this class list (any more): nothing made
+          // here stays on their screen. Any other failure (the server or the connection had
+          // a problem) says nothing about access, and their slips stay.
+          if (res.status === 401 || res.status === 403) dropSessions((existing) => existing === key)
           setLoadError(json?.error || 'Could not load the class list')
           return
         }
@@ -310,10 +131,7 @@ export default function ClassListPanel({
   }
 
   const start = async (rows: PendingRow[]) => {
-    // A new import by this person for this cohort starts clean, even after an earlier one was dropped.
-    dropped.delete(key)
-    change(key, (current) => ({ pending: [...current.pending, ...rows] }))
-    const { created } = await runImport(key, cohortId)
+    const { created } = await startImport(key, cohortId, rows)
     if (created > 0) {
       toast.success(`${created} ${created === 1 ? 'account' : 'accounts'} created`)
       reload()
@@ -324,40 +142,22 @@ export default function ClassListPanel({
   const createFromText = () => {
     const rows = parsed.rows.map((row) => ({ ...row, key: unguessableUuid(), allowSameName: false }))
     setText('')
-    change(key, () => ({ results: [] }))
+    forgetResults(key, () => true)
     void start(rows)
   }
 
   /** Send again some pupils that were answered without an account, under the same keys. */
   const sendAgain = (rows: RowResult[], allowSameName: boolean) => {
     const keys = new Set(rows.map((row) => row.key))
-    change(key, (current) => ({ results: current.results.filter((row) => !keys.has(row.key)) }))
+    forgetResults(key, (row) => keys.has(row.key))
     void start(rows.map((row) => ({ key: row.key, firstName: row.first_name, lastName: row.last_name, allowSameName })))
   }
 
   const discardWaiting = () => {
     // Put the names back in the box, so nothing typed is lost.
-    setText(pending.map((row) => fullName(row)).join('\n'))
-    change(key, () => ({ pending: [], stopped: null }))
+    setText(discardPending(key).map((row) => fullName(row)).join('\n'))
     reload()
   }
-
-  /** Ask the server for a new password for one pupil. Returns the slip, or the reason it could not be done. */
-  const replacePassword = async (pupilId: string, name: string): Promise<Slip | string> => {
-    try {
-      const res = await authFetch(`/api/cohorts/${cohortId}/class-list/${pupilId}/password`, { method: 'POST' })
-      const json = await res.json().catch(() => null)
-      if (!res.ok) return json?.error || 'Could not set a new password'
-      return { name, signInName: json.sign_in_name, password: json.password }
-    } catch {
-      return 'Could not set a new password'
-    }
-  }
-  const addSlips = (made: Slip[]) =>
-    change(key, (current) => ({
-      slips: [...current.slips.filter((slip) => !made.some((one) => one.signInName === slip.signInName)), ...made],
-      saved: made.length > 0 ? false : current.saved,
-    }))
 
   /**
    * Pupils whose accounts exist but whose passwords never reached this page
@@ -365,38 +165,22 @@ export default function ClassListPanel({
    * each a new password, through the same checked route as "New password".
    */
   const replaceForMissing = async (rows: RowResult[]) => {
-    setReplacing(true)
-    const made: Slip[] = []
-    const done = new Set<string>()
-    let failure: string | null = null
-    for (const row of rows) {
-      if (!row.user_id) continue
-      const answer = await replacePassword(row.user_id, nameOf(row))
-      if (typeof answer === 'string') {
-        failure = answer
-        break
-      }
-      made.push(answer)
-      done.add(row.key)
-    }
-    addSlips(made)
-    change(key, (current) => ({ results: current.results.filter((row) => !done.has(row.key)) }))
-    setReplacing(false)
+    const { made, failure } = await replacePasswords(
+      key,
+      cohortId,
+      rows.filter((row) => row.user_id).map((row) => ({ userId: row.user_id as string, name: nameOf(row), resultKey: row.key }))
+    )
     if (failure) toast.error(failure)
-    else if (made.length > 0) toast.success(`${made.length} new ${made.length === 1 ? 'password' : 'passwords'} ready`)
+    else if (made > 0) toast.success(`${made} new ${made === 1 ? 'password' : 'passwords'} ready`)
   }
 
   const resetPassword = async (pupil: Pupil) => {
     setConfirming(null)
     setResetting(pupil.user_id)
-    const answer = await replacePassword(pupil.user_id, pupil.full_name)
+    const { made, failure } = await replacePasswords(key, cohortId, [{ userId: pupil.user_id, name: pupil.full_name }])
     setResetting(null)
-    if (typeof answer === 'string') {
-      toast.error(answer)
-      return
-    }
-    addSlips([answer])
-    toast.success(`New password ready for ${pupil.full_name}`)
+    if (failure) toast.error(failure)
+    else if (made > 0) toast.success(`New password ready for ${pupil.full_name}`)
   }
 
   const downloadSlips = () => {
@@ -410,13 +194,15 @@ export default function ClassListPanel({
     link.download = `class-list-${cohortName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`
     link.click()
     URL.revokeObjectURL(url)
-    change(key, () => ({ saved: true }))
+    markSaved(key, session.slipsRevision)
   }
 
   const printSlips = () => {
+    // The slips as they stand now are what goes to the printer. The dialog can be cancelled, and more
+    // slips can arrive while it is open, so only these count as saved, and only when the teacher says so.
+    const printing = session.slipsRevision
     window.print()
-    // The print dialog can be cancelled, so the slips only count as saved when the teacher says they printed.
-    setAskPrinted(true)
+    setAskPrinted(printing)
   }
 
   if (!list && !loadError && slips.length === 0 && pending.length === 0) {
@@ -555,8 +341,14 @@ export default function ClassListPanel({
             </div>
           )}
 
-          {(parsed.unreadable.length > 0 || parsed.shortened.length > 0 || parsed.tooMany) && (
+          {(parsed.unreadable.length > 0 || parsed.shortened.length > 0 || parsed.tooMany || parsed.unclearHeadings) && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-1">
+              {parsed.unclearHeadings && (
+                <p>
+                  The heading row names two columns as the same kind of name, so nothing was read. Keep one first-name
+                  column and one last-name column, or one full-name column.
+                </p>
+              )}
               {parsed.tooMany && <p>Only the first {MAX_CLASS_LIST_ROWS} pupils were read. Add the rest as a second list.</p>}
               {parsed.unreadable.length > 0 && (
                 <p>
@@ -645,7 +437,7 @@ export default function ClassListPanel({
               variant="outline"
               size="sm"
               disabled={replacing}
-              onClick={() => change(key, (current) => ({ results: current.results.filter((row) => row.status !== 'already_created') }))}
+              onClick={() => forgetResults(key, (row) => row.status === 'already_created')}
               className={secondaryBtn}
             >
               I have their slips
@@ -678,7 +470,7 @@ export default function ClassListPanel({
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => change(key, () => ({ slips: [] }))}
+                  onClick={() => clearSlips(key)}
                   className={secondaryBtn}
                 >
                   Clear from this page
@@ -686,21 +478,21 @@ export default function ClassListPanel({
               )}
             </div>
           </div>
-          {askPrinted && (
+          {askPrinted !== null && (
             <div className="px-4 py-3 border-b border-gray-200 bg-amber-50 text-sm text-amber-800 flex flex-wrap items-center gap-3">
               <span className="flex-1 min-w-0">Did the slips print?</span>
               <Button
                 type="button"
                 size="sm"
                 onClick={() => {
-                  change(key, () => ({ saved: true }))
-                  setAskPrinted(false)
+                  markSaved(key, askPrinted)
+                  setAskPrinted(null)
                 }}
                 className={`${primaryBtn} px-4`}
               >
                 Yes, they printed
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => setAskPrinted(false)} className={secondaryBtn}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setAskPrinted(null)} className={secondaryBtn}>
                 No
               </Button>
             </div>

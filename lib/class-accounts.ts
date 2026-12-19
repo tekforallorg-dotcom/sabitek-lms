@@ -123,17 +123,16 @@ function splitCells(line: string): string[] {
   return cells.map((value) => value.replace(/\s+/g, ' ').trim())
 }
 
-const SERIAL_HEADER = /^(s\/?n\.?|no\.?|#|number|serial( no\.?| number)?)$/i
-const FIRST_HEADER = /first|given|fore|other/i
-const LAST_HEADER = /last|surname|family/i
-/** A heading that names a name column: "Name", "First name", "Surname", "Student names". A pupil called Namena does not match. */
-const NAME_HEADER = /\b(names?|surname)\b/i
 /**
- * A cell that is nothing but a name heading: "First Name", "Surname", "Other
- * names", "Student's name". One of these makes its line a heading row, whatever
- * the other columns are called ("Parent phone", "House", anything).
+ * Name headings, matched against the WHOLE cell. "Other names" is a name
+ * column; "Mother Phone" is not, though it contains "other".
  */
-const NAME_HEADING_CELL = /^((first|last|other|given|fore|middle|full|family|pupil'?s?|student'?s?|learner'?s?) ?)?names?$|^surname$/i
+const FIRST_NAME_HEADING = /^(first|given|fore|christian) ?names?$/i
+const OTHER_NAMES_HEADING = /^(other|middle) ?names?$/i
+const LAST_NAME_HEADING = /^((last|family|sur) ?names?|surname)$/i
+const FULL_NAME_HEADING = /^((full|pupil'?s?|student'?s?|learner'?s?) ?)?names?$/i
+const isNameHeading = (cell: string) =>
+  FIRST_NAME_HEADING.test(cell) || OTHER_NAMES_HEADING.test(cell) || LAST_NAME_HEADING.test(cell) || FULL_NAME_HEADING.test(cell)
 /** A row number at the start of a line: `1`, `12.`, `3)`. */
 const SERIAL_CELL = /^\d+[.)]?$/
 
@@ -141,6 +140,8 @@ export interface ParsedClassList {
   rows: ClassListRow[]
   /** Lines that could not be read as a pupil. Nothing is created for them. */
   unreadable: string[]
+  /** The heading row names two columns as the same kind of name, so nothing was read. */
+  unclearHeadings: boolean
   /** Names longer than 60 characters, shown as they will be used. */
   shortened: string[]
   tooMany: boolean
@@ -176,22 +177,26 @@ export function parseClassList(text: string): ParsedClassList {
   const shortened: string[] = []
   let tooMany = false
 
-  // Which columns hold the names, when the first line is a header.
+  // Which columns hold the names, when the first line is a heading row: a line with at
+  // least one cell that is exactly a name heading. Other columns may be called anything.
   let columns: { first: number; last: number; full: number } | null = null
   let start = 0
+  let unclearHeadings = false
   if (lines.length > 0) {
     const cells = splitCells(lines[0])
-    // A heading row: at least one cell is exactly a name heading. Other columns may be called anything.
-    const looksLikeHeader = cells.some((cell) => NAME_HEADING_CELL.test(cell))
-    if (looksLikeHeader) {
-      const first = cells.findIndex((cell) => FIRST_HEADER.test(cell) && !LAST_HEADER.test(cell))
-      const last = cells.findIndex((cell) => LAST_HEADER.test(cell))
-      const full = cells.findIndex(
-        (cell) => NAME_HEADER.test(cell) && !FIRST_HEADER.test(cell) && !LAST_HEADER.test(cell) && !SERIAL_HEADER.test(cell)
-      )
-      if (first >= 0 || last >= 0 || full >= 0) {
-        columns = { first, last, full }
-        start = 1
+    if (cells.some(isNameHeading)) {
+      start = 1
+      const where = (heading: RegExp) => cells.map((cell, index) => (heading.test(cell) ? index : -1)).filter((index) => index >= 0)
+      const firsts = where(FIRST_NAME_HEADING)
+      const others = where(OTHER_NAMES_HEADING)
+      const lasts = where(LAST_NAME_HEADING)
+      const fulls = where(FULL_NAME_HEADING)
+      // Two columns headed as the same kind of name: which one is meant cannot be known.
+      if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1 || (firsts.length === 0 && others.length > 1)) {
+        unclearHeadings = true
+      } else {
+        // "First name" is used when there is one; "Other names" (as in Surname, Other names) when there is not.
+        columns = { first: firsts[0] ?? others[0] ?? -1, last: lasts[0] ?? -1, full: fulls[0] ?? -1 }
       }
     }
   }
@@ -205,9 +210,11 @@ export function parseClassList(text: string): ParsedClassList {
     const cells = splitCells(line)
     let firstName = ''
     let lastName = ''
-    let readable = true
+    let readable = !unclearHeadings
 
-    if (columns) {
+    if (!readable) {
+      // Nothing is read from a register whose headings are unclear.
+    } else if (columns) {
       if (columns.first >= 0 || columns.last >= 0) {
         firstName = columns.first >= 0 ? (cells[columns.first] ?? '') : ''
         lastName = columns.last >= 0 ? (cells[columns.last] ?? '') : ''
@@ -238,7 +245,7 @@ export function parseClassList(text: string): ParsedClassList {
     rows.push(row)
   }
 
-  return { rows, unreadable, shortened, tooMany }
+  return { rows, unreadable, unclearHeadings, shortened, tooMany }
 }
 
 /**

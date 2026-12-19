@@ -168,6 +168,22 @@ describe('reading a class list', () => {
       { firstName: 'Amina', lastName: 'Bello' },
     ])
     expect(parseClassList("Student's name,House\nAmina Bello,Blue").rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // A column is chosen by its whole heading. "Mother Phone" contains "other" and is not a name column.
+    expect(parseClassList('Mother Phone,First Name,Surname\n08012345678,Amina,Bello').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    expect(parseClassList('Full Name,Mother Phone,Father Name\nAmina Bello,08012345678,Musa Bello').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    expect(parseClassList('Surname,First name,Other names,Lastly seen\nBello,Amina,Zainab,Monday').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    // Two columns headed as the same kind of name: nothing is read, and the reader says why.
+    const unclear = parseClassList('Surname,Surname,First name\nBello,Musa,Amina')
+    expect(unclear.rows).toEqual([])
+    expect(unclear.unclearHeadings).toBe(true)
+    expect(unclear.unreadable).toEqual(['Bello,Musa,Amina'])
+    expect(parseClassList('Amina,Bello').unclearHeadings).toBe(false)
     // A pupil whose name happens to contain "name" is not a heading.
     expect(parseClassList('Namena Bello').rows).toEqual([{ firstName: 'Namena', lastName: 'Bello' }])
     expect(parseClassList('Namena,Bello').rows).toEqual([{ firstName: 'Namena', lastName: 'Bello' }])
@@ -866,14 +882,17 @@ describe('creating a class list', () => {
     expect(accountOf('chinedu.okafor@gss-wuse.class.sabitek.app')!.password).toBe(second.password)
     expect(db.state.tables.class_accounts.filter((r) => r.user_id === second.user_id)).toHaveLength(1)
 
-    // Whether the pupil was enrolled cannot be established: the account is left alone and written down.
+    // The answer is lost and the record cannot be read either: the account is left alone and written down.
     db.state.loseEnrollAnswer = true
     db.state.failRecordLookup = true
     const third = (await (await createList(boss.token, { pupils: pupils('Fatima Yusuf') })).json()).results[0]
     quiet.mockRestore()
-    expect(third.status).toBe('failed')
+    // It was written down as uncertain. A second look, by the pupil's key, then found that the pupil
+    // is enrolled after all: the teacher is told the account exists and can give it a new password.
     const kept = accountOf('fatima.yusuf@gss-wuse.class.sabitek.app')!
     expect(kept).toBeDefined()
+    expect(third).toMatchObject({ status: 'already_created', user_id: kept.id })
+    expect(third.password).toBeUndefined()
     expect(db.state.tables.audit_logs.find((l) => l.action === 'class_list.cleanup_failed')).toMatchObject({
       after: { institution_id: SCHOOL, user_ids: [kept.id] },
     })
@@ -969,41 +988,98 @@ describe('creating a class list', () => {
     expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
   })
 
-  it('removes the account again if the pupil could not be put in the cohort: profile first, then the account', async () => {
+  it('a definite "no" from the database removes the account again: profile first, then the account', async () => {
     const boss = admin()
-    db.state.failEnroll = true
-    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
-    quiet.mockRestore()
+    const original = db.supabaseAdmin.rpc
+    db.supabaseAdmin.rpc = async () => ({ data: 'no_cohort', error: null })
+    let res
+    try {
+      res = await createList(boss.token, { pupils: pupils('Amina Bello') })
+    } finally {
+      db.supabaseAdmin.rpc = original
+    }
     expect(res.status).toBe(200)
     expect((await res.json()).results[0].status).toBe('failed')
-    // Nothing is left: no account, no profile, no seat, no record.
+    // Nothing is left: no account, no profile, no seat, no record, nothing to tidy up.
     expect(classAccounts()).toEqual([])
     expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
     expect(db.state.tables.cohort_members).toEqual([])
     expect(db.state.tables.audit_logs).toEqual([])
     // The name is free for the next attempt.
-    db.state.failEnroll = false
     const retry = await createList(boss.token, { pupils: pupils('Amina Bello') })
     expect((await retry.json()).results[0]).toMatchObject({ status: 'created', sign_in_name: 'amina.bello@gss-wuse' })
   })
 
-  it('an account that could not be removed is written down for someone to tidy up', async () => {
+  it('an account is not removed when something else has given it a seat, or when it cannot be removed: it is written down', async () => {
+    const boss = admin()
+    const original = db.supabaseAdmin.rpc
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      // The database says "class full", but the account has a seat (another route put it in a cohort).
+      db.supabaseAdmin.rpc = async (_name: string, args: Row) => {
+        db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: SECOND_COHORT, user_id: args.p_user_id, status: 'active' })
+        return { data: 'class_full', error: null }
+      }
+      const seated = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+      expect(seated.status).toBe('class_full')
+      expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')).toBeDefined()
+
+      // The database says "class full" and the account cannot be deleted.
+      db.supabaseAdmin.rpc = async () => ({ data: 'class_full', error: null })
+      db.state.failAccountDelete = true
+      await createList(boss.token, { pupils: pupils('Chinedu Okafor') })
+    } finally {
+      db.supabaseAdmin.rpc = original
+      quiet.mockRestore()
+    }
+    const left = [accountOf('amina.bello@gss-wuse.class.sabitek.app')!, accountOf('chinedu.okafor@gss-wuse.class.sabitek.app')!]
+    expect(db.state.tables.audit_logs.map((l) => [l.action, (l.after as Row).user_ids])).toEqual([
+      ['class_list.cleanup_failed', [left[0].id]],
+      ['class_list.cleanup_failed', [left[1].id]],
+    ])
+  })
+
+  it('when the database gives no answer at all, the account is left alone and written down, never removed on a guess', async () => {
     const boss = admin()
     db.state.failEnroll = true
-    db.state.failAccountDelete = true
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    await createList(boss.token, { pupils: pupils('Amina Bello') })
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello', 'Chinedu Okafor') })
     quiet.mockRestore()
-    const left = classAccounts()
-    expect(left).toHaveLength(1)
-    expect(db.state.tables.audit_logs).toEqual([
-      expect.objectContaining({
-        actor_user_id: boss.id,
-        action: 'class_list.cleanup_failed',
-        after: { institution_id: SCHOOL, user_ids: [left[0].id] },
-      }),
+    expect((await res.json()).results.map((r: Row) => r.status)).toEqual(['failed', 'failed'])
+    // The enrolment may still have been finishing when the answer was lost. Both accounts are still there.
+    const kept = classAccounts()
+    expect(kept).toHaveLength(2)
+    // Each was written down as it happened, so a failure further down the list could not lose the first.
+    expect(db.state.tables.audit_logs.map((l) => [l.action, (l.after as Row).user_ids])).toEqual([
+      ['class_list.cleanup_failed', [kept[0].id]],
+      ['class_list.cleanup_failed', [kept[1].id]],
     ])
+  })
+
+  it('a database fault while checking who is asking is a server error, not "no access"', async () => {
+    const boss = admin()
+    const from = db.supabaseAdmin.from
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (const failing of ['cohorts', 'programs', 'institutions', 'users', 'institution_members']) {
+        db.supabaseAdmin.from = (table: string) => {
+          const query = from(table)
+          if (table === failing) {
+            const broken = { data: null, error: { message: 'connection lost' } }
+            Object.assign(query, { maybeSingle: async () => broken, then: (resolve: (value: unknown) => unknown) => Promise.resolve(broken).then(resolve) })
+          }
+          return query
+        }
+        // The page drops a person's unsaved slips on 401 or 403. A hiccup must be neither.
+        expect((await readList(boss.token)).status, failing).toBe(500)
+        expect((await createList(boss.token, { pupils: pupils('Amina Bello') })).status, failing).toBe(500)
+        expect((await newPassword(boss.token, '00000000-0000-4000-8000-000000000099')).status, failing).toBe(500)
+      }
+    } finally {
+      db.supabaseAdmin.from = from
+      quiet.mockRestore()
+    }
+    expect(classAccounts()).toEqual([])
   })
 })
 
@@ -1240,6 +1316,10 @@ describe('accounts the server makes for staff', () => {
     expect(text).not.toContain('listUsers')
     expect(text).toContain("if (isClassEmail(email))")
     expect(text).toContain('if (await isClassListAccount(userId))')
+    // A profile's address is a copy; the workspace goes to the account only if it still signs in with it.
+    const check = text.indexOf("if ((account.user.email || '').toLowerCase() !== email)")
+    expect(check).toBeGreaterThan(text.indexOf('supabaseAdmin.auth.admin.getUserById(userId)'))
+    expect(check).toBeLessThan(text.indexOf("from('institution_members')"))
   })
 
   it('registering from a team invite is NOT given a pass: it confirms an address nobody has proved they own', () => {
@@ -1339,22 +1419,25 @@ describe('the rest of the app knows about class-list accounts', () => {
     expect(page).toContain('${csvCell(r.name)},${csvCell(r.email)}')
     const panel = source('components/institution/ClassListPanel.tsx')
     // The page sends no more per request than the route accepts.
-    expect(panel).toContain('const BATCH = 10')
+    expect(source('lib/class-list-session.ts')).toContain('export const BATCH = 10')
     expect(source('app/api/cohorts/[id]/class-list/route.ts')).toContain('const BATCH = 10')
     // Slips are written with the same safe cells.
     expect(panel).toContain(".map(csvCell).join(',')")
     // The warning before leaving belongs to the page, not to the panel being on screen.
-    expect(panel).toContain("window.addEventListener('beforeunload', warnBeforeLeaving)")
-    expect(panel).not.toMatch(/useEffect\(\(\) => \{[^}]*beforeunload/)
+    expect(panel).not.toContain('beforeunload')
+    expect(source('lib/class-list-session.ts')).toContain("window.addEventListener('beforeunload', warnBeforeLeaving)")
     // Slips are kept per person and dropped when the signed-in person changes or loses access.
+    // (How slips are kept, dropped and guarded is tested in tests/class-list-session.test.ts.)
     expect(page).toContain('userId={user.id}')
-    expect(panel).toContain('const key = `${userId}:${cohortId}`')
-    expect(panel).toContain('supabase.auth.onAuthStateChange(')
-    expect(panel).toContain('if (res.status === 401 || res.status === 403) drop(')
-    // A password is kept in its slip only, and printing counts only when the teacher says it printed.
-    expect(panel).toContain('delete copy.password')
+    expect(panel).toContain('const key = sessionKey(userId, cohortId)')
+    expect(panel).toContain('supabase.auth.onAuthStateChange((_event, authSession) => signedInPersonChanged(authSession?.user?.id ?? null))')
+    expect(panel).toContain('if (res.status === 401 || res.status === 403) dropSessions(')
     expect(panel).toContain('Did the slips print?')
-    // Reminders skip pupils with no mailbox before counting anyone.
-    expect(source('app/api/cron/nudges/route.ts')).toContain('isClassEmail(u.email)')
+    // Reminders: pupils with no mailbox are left out before the run's allowance is counted, in all three loops.
+    const nudges = source('app/api/cron/nudges/route.ts')
+    expect(nudges.match(/isClassEmail\(/g)!.length).toBeGreaterThanOrEqual(3)
+    const allowance = nudges.indexOf('const batch = deliverable.slice(0, MAX_PER_RUN)')
+    expect(allowance).toBeGreaterThan(nudges.indexOf('return !!address && !isClassEmail(address)'))
+    expect(nudges).not.toContain('rows.slice(0, MAX_PER_RUN)')
   })
 })

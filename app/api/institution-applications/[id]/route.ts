@@ -97,6 +97,20 @@ async function provisionWorkspace(application: {
 
   if (existingProfileByEmail) {
     userId = existingProfileByEmail.id
+    // A profile's address is a copy taken when the account was made. The account itself may
+    // have changed its address since, so the copy is not trusted on its own: the workspace
+    // goes to this account only if the sign-in service says it still uses this address.
+    const { data: account, error: accountError } = await supabaseAdmin.auth.admin.getUserById(userId)
+    if (accountError || !account?.user) {
+      console.error('Failed to read the applicant\'s account:', accountError)
+      return { success: false, error: 'Failed to look up the applicant. Please try again.' }
+    }
+    if ((account.user.email || '').toLowerCase() !== email) {
+      return {
+        success: false,
+        error: 'The account on file for this address now signs in with a different address. Ask the applicant to apply again with the address they sign in with.',
+      }
+    }
     if (await isClassListAccount(userId)) {
       return { success: false, error: 'That account is a pupil\'s school sign-in account. It cannot own an organisation.' }
     }
@@ -122,7 +136,18 @@ async function provisionWorkspace(application: {
       app_metadata: { provisioned_by: 'server' },
     })
 
-    if (createError || !newAuth.user) await withdrawSignupPass(email, passId)
+    if (createError || !newAuth.user) {
+      await withdrawSignupPass(email, passId)
+      // An account already signs in with this address, though no profile carries it (it
+      // changed its address to this one). It is not handed a workspace on the strength of a
+      // typed address: say so plainly instead of failing without a reason.
+      if (createError && (createError.code === 'email_exists' || /already (been )?registered/i.test(createError.message || ''))) {
+        return {
+          success: false,
+          error: 'An account already signs in with this address but could not be matched to a profile. Ask the applicant to sign in and apply from their account.',
+        }
+      }
+    }
     if (createError || !newAuth.user) {
       console.error('Failed to create auth user:', createError)
       return { success: false, error: 'Failed to create user account.' }

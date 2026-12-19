@@ -203,36 +203,41 @@ export async function GET(request: NextRequest) {
     }
 
     const rows = streaks || []
-    if (rows.length > MAX_PER_RUN) {
-      console.log(
-        `nudges: ${rows.length} eligible streaks, capping at ${MAX_PER_RUN} this run`
-      )
+
+    // Who each streak belongs to, read in a few requests instead of one per person.
+    const people = new Map<string, { email: string | null; full_name: string | null }>()
+    let failed = 0
+    for (let i = 0; i < rows.length; i += 200) {
+      const ids = rows.slice(i, i + 200).map((row) => row.user_id)
+      const { data: found, error: peopleError } = await supabaseAdmin.from('users').select('id, email, full_name').in('id', ids)
+      if (peopleError) {
+        console.error('nudges: failed to load a page of users:', peopleError)
+        failed += ids.length
+        continue
+      }
+      for (const person of found || []) people.set(person.id, person)
     }
-    const batch = rows.slice(0, MAX_PER_RUN)
+
+    // A pupil with a school sign-in name has no mailbox. They are not recipients, so they are
+    // left out BEFORE the run's allowance is counted (a school of pupils must not use it up and
+    // crowd out people who can be reminded), and they are not failures.
+    const deliverable = rows.filter((row) => {
+      const address = people.get(row.user_id)?.email?.trim()
+      return !!address && !isClassEmail(address)
+    })
+    if (deliverable.length > MAX_PER_RUN) {
+      console.log(`nudges: ${deliverable.length} people to remind, capping at ${MAX_PER_RUN} this run`)
+    }
+    const batch = deliverable.slice(0, MAX_PER_RUN)
 
     let sent = 0
-    let failed = 0
 
     // Sequential so a single failure never aborts the batch.
     for (const streak of batch) {
       try {
-        const { data: user, error: userError } = await supabaseAdmin
-          .from('users')
-          .select('email, full_name')
-          .eq('id', streak.user_id)
-          .maybeSingle()
-
-        if (userError) {
-          console.error(`nudges: failed to load user ${streak.user_id}:`, userError)
-          failed++
-          continue
-        }
-
+        const user = people.get(streak.user_id)
         const email = user?.email?.trim()
-        if (!email) {
-          // No email on file, nothing to send. Not a failure.
-          continue
-        }
+        if (!email) continue
 
         const firstName = (user?.full_name || '').trim().split(/\s+/)[0] || 'there'
 

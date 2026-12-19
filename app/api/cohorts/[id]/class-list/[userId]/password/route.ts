@@ -43,6 +43,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const access = await loadClassListContext(auth.user.id, cohortId, CLASS_LIST_STAFF)
     if (!access.ok) {
+      if (access.reason === 'unavailable') return ApiErrors.internal('We could not check your access just now. Please try again.')
       if (access.reason === 'not_found') return ApiErrors.notFound('Cohort not found')
       if (access.reason === 'not_approved') return ApiErrors.forbidden('This organisation has not been approved yet')
       return ApiErrors.forbidden('You do not have access to this class list')
@@ -70,13 +71,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.internal('Could not set a new password. Please try again.')
     }
 
-    await supabaseAdmin.from('audit_logs').insert({
+    const { error: logError } = await supabaseAdmin.from('audit_logs').insert({
       actor_user_id: auth.user.id,
       action: 'class_list.password_reset',
       entity_type: 'user',
       entity_id: userId,
       after: { cohort_id: cohortId, institution_id: institution.id },
     })
+    // The password is already changed and must still reach the teacher. What could not be written down is in the server log.
+    if (logError) console.error('Class list password entry not written:', logError.message, auth.user.id, userId)
 
     return NextResponse.json(
       { user_id: userId, sign_in_name: displaySignInName(account.email), password },

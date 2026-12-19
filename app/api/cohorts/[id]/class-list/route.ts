@@ -51,6 +51,8 @@ function privateJson(body: unknown, status = 200) {
 }
 
 function refusal(access: Extract<ClassListAccess, { ok: false }>, forbidden: string) {
+  // Access could not be checked. A server error, not "no access": the page keeps the person's slips.
+  if (access.reason === 'unavailable') return ApiErrors.internal('We could not check your access just now. Please try again.')
   if (access.reason === 'not_found') return ApiErrors.notFound('Cohort not found')
   if (access.reason === 'not_approved') return ApiErrors.forbidden('This organisation has not been approved yet')
   return ApiErrors.forbidden(forbidden)
@@ -175,7 +177,21 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const results: RowResult[] = []
     const createdIds: string[] = []
-    const leftBehind: string[] = []
+
+    /**
+     * An account that exists but is not known to be enrolled, or could not be removed. Written
+     * down the moment it happens, so a failure further down the list cannot lose it. Never a password.
+     */
+    const recordLeftBehind = async (userId: string) => {
+      const { error: logError } = await supabaseAdmin.from('audit_logs').insert({
+        actor_user_id: auth.user.id,
+        action: 'class_list.cleanup_failed',
+        entity_type: 'cohort',
+        entity_id: cohortId,
+        after: { institution_id: institution.id, user_ids: [userId] },
+      })
+      if (logError) console.error('Class list clean-up entry not written:', logError.message, userId)
+    }
 
     for (const pupil of pupils) {
       const row: Row = { key: pupil.key, first_name: pupil.first_name, last_name: pupil.last_name }
@@ -228,9 +244,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         continue
       }
 
-      if (created.leftBehind) leftBehind.push(created.leftBehind)
-      if (created.reason === 'same_key') {
-        // The same pupil was being created by another request at the same moment. Answer with that account.
+      if (created.leftBehind) await recordLeftBehind(created.leftBehind)
+      if (created.reason === 'same_key' || created.reason === 'failed') {
+        // The same pupil may have been created by another request at the same moment (the
+        // database said so, or this request simply lost a race for the name). If the key
+        // now has an account, answer with that account.
         const winner = await findClassAccountByKey(institution.id, pupil.key)
         results.push(winner ? await answerForExisting(row, winner, expected) : { ...row, status: 'failed' })
       } else if (created.reason === 'same_name') {
@@ -242,7 +260,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    // Who made which accounts, and anything that could not be tidied up. Never a password.
+    // Who made which accounts. Never a password.
     const entries = []
     if (createdIds.length > 0) {
       entries.push({
@@ -255,15 +273,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           count: createdIds.length,
           user_ids: createdIds,
         },
-      })
-    }
-    if (leftBehind.length > 0) {
-      entries.push({
-        actor_user_id: auth.user.id,
-        action: 'class_list.cleanup_failed',
-        entity_type: 'cohort',
-        entity_id: cohortId,
-        after: { institution_id: institution.id, user_ids: leftBehind },
       })
     }
     if (entries.length > 0) {

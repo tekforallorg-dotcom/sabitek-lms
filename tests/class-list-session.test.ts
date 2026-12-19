@@ -1,0 +1,391 @@
+/**
+ * The class-list import as the browser runs it: batches, slips, interruptions,
+ * and what happens to one person's passwords when the signed-in person changes.
+ * The server is replaced by a pretend one whose answers the test releases by hand.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+interface Call {
+  url: string
+  body: { pupils: Array<{ first_name: string; last_name: string; key: string }>; allow_same_name?: boolean } | null
+  signal: AbortSignal | undefined
+  respond: (status: number, body: unknown, headers?: Record<string, string>) => void
+  fail: () => void
+}
+
+const server = vi.hoisted(() => ({ calls: [] as Call[] }))
+
+vi.mock('@/lib/auth-fetch', () => ({
+  authFetch: (url: string, init: RequestInit = {}) =>
+    new Promise<Response>((resolve, reject) => {
+      const call: Call = {
+        url,
+        body: init.body ? JSON.parse(String(init.body)) : null,
+        signal: init.signal ?? undefined,
+        respond: (status, body, headers = {}) =>
+          resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })),
+        fail: () => reject(new TypeError('Failed to fetch')),
+      }
+      // A cancelled request never delivers an answer, as in a browser.
+      init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      server.calls.push(call)
+    }),
+}))
+
+import {
+  BATCH,
+  clearSlips,
+  discardPending,
+  dropSessions,
+  forgetResults,
+  isUnsafeToLeave,
+  markSaved,
+  replacePasswords,
+  sessionKey,
+  sessionOf,
+  signedInPersonChanged,
+  slipsSaved,
+  startImport,
+  type PendingRow,
+} from '@/lib/class-list-session'
+
+const COHORT = 'cohort-1'
+let people = 0
+/** A fresh person for each test: sessions live for the whole test run. */
+const someone = () => `user-${++people}`
+
+const rows = (count: number, prefix = 'Pupil'): PendingRow[] =>
+  Array.from({ length: count }, (_, i) => ({ key: `${prefix}-key-${i}`, firstName: prefix, lastName: `Number${i}`, allowSameName: false }))
+
+/** The answer the server gives when it makes every pupil in a request. */
+const created = (call: Call) => ({
+  results: call.body!.pupils.map((p) => ({
+    ...p,
+    status: 'created',
+    user_id: `id-${p.key}`,
+    sign_in_name: `${p.first_name}.${p.last_name}@gss-wuse`.toLowerCase(),
+    password: `pw-${p.key}`,
+  })),
+})
+
+const until = (condition: () => boolean) => vi.waitFor(() => expect(condition()).toBe(true))
+const nextCall = async (count: number) => {
+  await until(() => server.calls.length >= count)
+  return server.calls[count - 1]
+}
+
+beforeEach(() => {
+  server.calls.length = 0
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('importing a class list', () => {
+  it('sends ten at a time and puts each batch\'s slips in the session as its answer arrives', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(25))
+
+    const first = await nextCall(1)
+    expect(first.url).toBe(`/api/cohorts/${COHORT}/class-list`)
+    expect(first.body!.pupils).toHaveLength(BATCH)
+    expect(sessionOf(key).progress).toEqual({ done: 0, total: 25 })
+    first.respond(201, created(first))
+
+    const second = await nextCall(2)
+    // The first ten slips are already there, before the second batch has answered.
+    expect(sessionOf(key).slips).toHaveLength(10)
+    expect(sessionOf(key).pending).toHaveLength(15)
+    expect(sessionOf(key).progress).toEqual({ done: 10, total: 25 })
+    second.respond(201, created(second))
+    const third = await nextCall(3)
+    expect(third.body!.pupils).toHaveLength(5)
+    third.respond(201, created(third))
+
+    expect(await done).toEqual({ created: 25 })
+    const session = sessionOf(key)
+    expect(session.slips).toHaveLength(25)
+    expect(session.slips[0]).toEqual({ name: 'Pupil Number0', signInName: 'pupil.number0@gss-wuse', password: 'pw-Pupil-key-0' })
+    expect(session.pending).toEqual([])
+    expect(session.progress).toBeNull()
+    // A password is in its slip and nowhere else.
+    expect(JSON.stringify(session.results)).not.toContain('pw-')
+    expect(session.results.every((row) => row.status === 'created')).toBe(true)
+  })
+
+  it('a dropped connection stops it with the unanswered pupils still waiting, and carrying on sends them under the same keys', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(20))
+    const first = await nextCall(1)
+    first.respond(201, created(first))
+    const second = await nextCall(2)
+    second.fail()
+    expect(await done).toEqual({ created: 10 })
+
+    let session = sessionOf(key)
+    expect(session.stopped).toBe('The connection dropped.')
+    expect(session.pending.map((row) => row.key)).toEqual(second.body!.pupils.map((p) => p.key))
+    expect(session.slips).toHaveLength(10)
+    expect(isUnsafeToLeave(session)).toBe(true)
+
+    // Carry on. The server had made those ten before the answer was lost: it says so, and changes nothing.
+    const again = startImport(key, COHORT, [])
+    const third = await nextCall(3)
+    expect(third.body!.pupils.map((p) => p.key)).toEqual(second.body!.pupils.map((p) => p.key))
+    third.respond(200, {
+      results: third.body!.pupils.map((p) => ({ ...p, status: 'already_created', user_id: `id-${p.key}`, sign_in_name: 'x@gss-wuse' })),
+    })
+    expect(await again).toEqual({ created: 0 })
+    session = sessionOf(key)
+    expect(session.pending).toEqual([])
+    expect(session.slips).toHaveLength(10)
+    expect(session.results.filter((row) => row.status === 'already_created')).toHaveLength(10)
+  })
+
+  it('waits when the server says "slow down", then sends the same pupils again', async () => {
+    vi.useFakeTimers()
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(3))
+    await vi.waitFor(() => expect(server.calls).toHaveLength(1))
+    server.calls[0].respond(429, { error: 'Too many requests', retryAfter: 4 })
+    await vi.waitFor(() => expect(sessionOf(key).progress?.waitSeconds).toBe(4))
+    await vi.advanceTimersByTimeAsync(4000)
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2))
+    expect(server.calls[1].body).toEqual(server.calls[0].body)
+    server.calls[1].respond(201, created(server.calls[1]))
+    expect(await done).toEqual({ created: 3 })
+    expect(sessionOf(key).slips).toHaveLength(3)
+  })
+
+  it('a refusal from the server stops it and says why; rows it would not create are kept as results, not lost', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(2))
+    const call = await nextCall(1)
+    call.respond(403, { error: 'This organisation has not been approved yet' })
+    await done
+    expect(sessionOf(key).stopped).toBe('This organisation has not been approved yet')
+    expect(sessionOf(key).pending).toHaveLength(2)
+    // Putting the names back in the box takes them out of the import.
+    expect(discardPending(key)).toHaveLength(2)
+    expect(sessionOf(key).pending).toEqual([])
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+  })
+
+  it('one request never mixes "same names are different pupils" with pupils that were not confirmed as such', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const mixed = [...rows(2, 'Plain'), { ...rows(1, 'Forced')[0], allowSameName: true }]
+    const done = startImport(key, COHORT, mixed)
+    const first = await nextCall(1)
+    expect(first.body).toMatchObject({ allow_same_name: false })
+    expect(first.body!.pupils).toHaveLength(2)
+    first.respond(201, created(first))
+    const second = await nextCall(2)
+    expect(second.body).toMatchObject({ allow_same_name: true })
+    expect(second.body!.pupils).toHaveLength(1)
+    second.respond(201, created(second))
+    await done
+  })
+})
+
+describe('slips belong to the person who made them', () => {
+  it('signing out in the middle of an import cancels its request, sends nothing more, and throws its answer away', async () => {
+    const person = someone()
+    const key = sessionKey(person, COHORT)
+    const done = startImport(key, COHORT, rows(20))
+    const first = await nextCall(1)
+    first.respond(201, created(first))
+    const second = await nextCall(2)
+    expect(sessionOf(key).slips).toHaveLength(10)
+
+    signedInPersonChanged(null)
+    expect(second.signal?.aborted).toBe(true)
+    expect(sessionOf(key).slips).toEqual([])
+    expect(sessionOf(key).pending).toEqual([])
+    expect(await done).toEqual({ created: 10 })
+    expect(server.calls).toHaveLength(2)
+    // Nothing of it comes back.
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+  })
+
+  it('an answer that arrives after signing out and back in is not written into the new session', async () => {
+    const person = someone()
+    const key = sessionKey(person, COHORT)
+    const old = startImport(key, COHORT, rows(3, 'Old'))
+    const first = await nextCall(1)
+
+    // The same person signs out and back in, and starts a new import for the same cohort.
+    signedInPersonChanged(null)
+    signedInPersonChanged(person)
+    const fresh = startImport(key, COHORT, rows(2, 'New'))
+    const second = await nextCall(2)
+    expect(second.body!.pupils.map((p) => p.first_name)).toEqual(['New', 'New'])
+
+    // The old request was cancelled. Even if its answer had been on its way, it has nowhere to go.
+    expect(first.signal?.aborted).toBe(true)
+    first.respond(201, created(first))
+    await old
+    expect(sessionOf(key).slips).toEqual([])
+    expect(sessionOf(key).pending.map((row) => row.firstName)).toEqual(['New', 'New'])
+
+    second.respond(201, created(second))
+    expect(await fresh).toEqual({ created: 2 })
+    expect(sessionOf(key).slips.map((slip) => slip.name)).toEqual(['New Number0', 'New Number1'])
+    // The old import sent nothing further.
+    expect(server.calls).toHaveLength(2)
+  })
+
+  it('someone else signing in drops the first person\'s sessions and leaves their own alone', async () => {
+    const first = someone()
+    const second = someone()
+    const firstKey = sessionKey(first, COHORT)
+    const secondKey = sessionKey(second, COHORT)
+    const one = startImport(firstKey, COHORT, rows(1, 'First'))
+    ;(await nextCall(1)).respond(201, created(server.calls[0]))
+    await one
+    const two = startImport(secondKey, COHORT, rows(1, 'Second'))
+    ;(await nextCall(2)).respond(201, created(server.calls[1]))
+    await two
+
+    signedInPersonChanged(second)
+    expect(sessionOf(firstKey).slips).toEqual([])
+    expect(sessionOf(secondKey).slips).toHaveLength(1)
+    // The same person's token being renewed changes nothing.
+    signedInPersonChanged(second)
+    expect(sessionOf(secondKey).slips).toHaveLength(1)
+  })
+
+  it('after signing out and back in, a new password still reaches the page', async () => {
+    const person = someone()
+    const key = sessionKey(person, COHORT)
+    // A teacher (who cannot import) replaces a password, signs out, signs back in, and replaces another.
+    const before = replacePasswords(key, COHORT, [{ userId: 'pupil-a', name: 'Amina Bello' }])
+    ;(await nextCall(1)).respond(200, { user_id: 'pupil-a', sign_in_name: 'amina.bello@gss-wuse', password: 'first-new' })
+    expect(await before).toEqual({ made: 1, failure: null })
+    signedInPersonChanged(null)
+    signedInPersonChanged(person)
+    expect(sessionOf(key).slips).toEqual([])
+
+    const after = replacePasswords(key, COHORT, [{ userId: 'pupil-b', name: 'Chinedu Okafor' }])
+    const call = await nextCall(2)
+    expect(call.url).toBe(`/api/cohorts/${COHORT}/class-list/pupil-b/password`)
+    call.respond(200, { user_id: 'pupil-b', sign_in_name: 'chinedu.okafor@gss-wuse', password: 'second-new' })
+    expect(await after).toEqual({ made: 1, failure: null })
+    expect(sessionOf(key).slips).toEqual([{ name: 'Chinedu Okafor', signInName: 'chinedu.okafor@gss-wuse', password: 'second-new' }])
+  })
+
+  it('a run of password replacements stops when its person signs out: it never carries on under whoever signs in next', async () => {
+    const person = someone()
+    const next = someone()
+    const key = sessionKey(person, COHORT)
+    const pupils = ['a', 'b', 'c'].map((id) => ({ userId: `pupil-${id}`, name: `Pupil ${id}`, resultKey: `key-${id}` }))
+    const done = replacePasswords(key, COHORT, pupils)
+    const first = await nextCall(1)
+    expect(sessionOf(key).replacing).toBe(1)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
+
+    // Another member of staff signs in on the same computer while the first answer is still out.
+    signedInPersonChanged(next)
+    expect(first.signal?.aborted).toBe(true)
+    expect(await done).toEqual({ made: 0, failure: 'Could not set a new password' })
+    // Pupils b and c were never asked about, under anybody's sign-in.
+    expect(server.calls).toHaveLength(1)
+    expect(sessionOf(key).slips).toEqual([])
+    expect(sessionOf(sessionKey(next, COHORT)).slips).toEqual([])
+  })
+
+  it('replacements for pupils whose slips were lost: each slip is kept as it arrives, the first refusal stops the run', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done0 = startImport(key, COHORT, rows(3))
+    const import0 = await nextCall(1)
+    import0.respond(200, {
+      results: import0.body!.pupils.map((p) => ({ ...p, status: 'already_created', user_id: `id-${p.key}`, sign_in_name: 'x@gss-wuse' })),
+    })
+    await done0
+    const missing = sessionOf(key).results
+    expect(missing).toHaveLength(3)
+
+    const done = replacePasswords(key, COHORT, missing.map((row) => ({ userId: row.user_id!, name: 'A Pupil', resultKey: row.key })))
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'one@gss-wuse', password: 'pw-one' })
+    await until(() => sessionOf(key).slips.length === 1)
+    // The pupil who now has a slip is no longer listed as missing one.
+    expect(sessionOf(key).results).toHaveLength(2)
+    ;(await nextCall(3)).respond(403, { error: 'Only class-list accounts can be given a new password here' })
+    expect(await done).toEqual({ made: 1, failure: 'Only class-list accounts can be given a new password here' })
+    expect(server.calls).toHaveLength(3)
+    expect(sessionOf(key).slips.map((slip) => slip.password)).toEqual(['pw-one'])
+    expect(sessionOf(key).results).toHaveLength(2)
+    expect(sessionOf(key).replacing).toBe(0)
+    forgetResults(key, () => true)
+    expect(sessionOf(key).results).toEqual([])
+  })
+
+  it('dropping one cohort\'s session (the server refused the class list) leaves the same person\'s other cohorts alone', async () => {
+    const person = someone()
+    const here = sessionKey(person, COHORT)
+    const there = sessionKey(person, 'cohort-2')
+    const a = startImport(here, COHORT, rows(1, 'Here'))
+    ;(await nextCall(1)).respond(201, created(server.calls[0]))
+    await a
+    const b = startImport(there, 'cohort-2', rows(1, 'There'))
+    ;(await nextCall(2)).respond(201, created(server.calls[1]))
+    await b
+    dropSessions((key) => key === here)
+    expect(sessionOf(here).slips).toEqual([])
+    expect(sessionOf(there).slips).toHaveLength(1)
+  })
+})
+
+describe('leaving the page', () => {
+  it('is unsafe while an import runs, while pupils wait, while a password is on its way, and while slips are unsaved', async () => {
+    const key = sessionKey(someone(), COHORT)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+    const done = startImport(key, COHORT, rows(1))
+    const call = await nextCall(1)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
+    call.respond(201, created(call))
+    await done
+    // Finished, but the slip has not been printed or downloaded.
+    expect(slipsSaved(sessionOf(key))).toBe(false)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
+    markSaved(key, sessionOf(key).slipsRevision)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+    clearSlips(key)
+    expect(sessionOf(key).slips).toEqual([])
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+  })
+
+  it('"yes, they printed" covers the slips that were there when printing began, not ones that arrived since', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(20))
+    const first = await nextCall(1)
+    first.respond(201, created(first))
+    const second = await nextCall(2)
+    // The teacher prints the first ten while the second batch is still out...
+    const printing = sessionOf(key).slipsRevision
+    second.respond(201, created(second))
+    await done
+    expect(sessionOf(key).slips).toHaveLength(20)
+    // ...and answers "yes, they printed" after it has arrived.
+    markSaved(key, printing)
+    expect(slipsSaved(sessionOf(key))).toBe(false)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
+    markSaved(key, sessionOf(key).slipsRevision)
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(false)
+  })
+
+  it('a new password for a pupil replaces their earlier slip and makes the slips unsaved again', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(1))
+    const call = await nextCall(1)
+    call.respond(201, created(call))
+    await done
+    markSaved(key, sessionOf(key).slipsRevision)
+    const slip = sessionOf(key).slips[0]
+
+    const replaced = replacePasswords(key, COHORT, [{ userId: 'id-Pupil-key-0', name: slip.name }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: slip.signInName, password: 'brand-new' })
+    await replaced
+    expect(sessionOf(key).slips).toEqual([{ ...slip, password: 'brand-new' }])
+    expect(slipsSaved(sessionOf(key))).toBe(false)
+  })
+})

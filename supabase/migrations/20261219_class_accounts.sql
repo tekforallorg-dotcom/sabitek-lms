@@ -235,7 +235,10 @@ create function public.refuse_class_account_as_staff()
  set search_path to 'public'
 as $function$
 begin
-  if exists (select 1 from class_accounts ca where ca.user_id = new.user_id) then
+  -- By its record, or (for the moment between its account being made and its
+  -- record being written) by its reserved address.
+  if exists (select 1 from class_accounts ca where ca.user_id = new.user_id)
+     or exists (select 1 from users u where u.id = new.user_id and is_class_email(u.email)) then
     raise exception 'A school sign-in account cannot be given a staff role'
       using errcode = 'P0001';
   end if;
