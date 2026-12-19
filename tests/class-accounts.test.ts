@@ -200,11 +200,21 @@ describe('reading a class list', () => {
     // "First name" beside a plain "Name" and no last-name column: which is which cannot be known.
     expect(parseClassList('First name,Name\nAmina,Bello').unclearHeadings).toBe(true)
     expect(parseClassList('Other names,Class\nAmina,JS1').unclearHeadings).toBe(true)
-    // The bare words are headings only beside a heading that says "name".
-    expect(parseClassList('First,Last\nAmina,Bello').rows).toEqual([
-      { firstName: 'First', lastName: 'Last' },
-      { firstName: 'Amina', lastName: 'Bello' },
-    ])
+    // The bare words are headings beside a heading that says "name", or as the pair "First" and "Last".
+    expect(parseClassList('First,Last\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(parseClassList('Last,First,Class\nBello,Amina,JS1').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // One of the two alone is a pupil's name, not a heading.
+    expect(parseClassList('First,Okafor').rows).toEqual([{ firstName: 'First', lastName: 'Okafor' }])
+    // Pasted from a spreadsheet: tabs separate, and a comma inside a cell is part of the cell.
+    const pasted = parseClassList('Address\tFirst Name\tSurname\tParent Phone\n12 Allen Road, Ikeja\tAmina\tBello\t08031234567')
+    expect(pasted.rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(pasted.unreadable).toEqual([])
+    // A comma-separated register with a stray comma in a cell has one cell too many: it is not guessed at.
+    const stray = parseClassList('Address,First Name,Surname\n12 Allen Road, Ikeja,Amina,Bello\n"7 Bank Road, Wuse",Chinedu,Okafor')
+    expect(stray.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
+    expect(stray.unreadable).toEqual(['12 Allen Road, Ikeja,Amina,Bello'])
+    // Without headings, a tab line with a comma in a cell has three cells, and is not guessed at either.
+    expect(parseClassList('12 Allen Road, Ikeja\tAmina\tBello').unreadable).toHaveLength(1)
     // Two columns headed as the same kind of name: nothing is read, and the reader says why.
     const unclear = parseClassList('Surname,Surname,First name\nBello,Musa,Amina')
     expect(unclear.rows).toEqual([])
@@ -1505,61 +1515,135 @@ describe('the rest of the app knows about class-list accounts', () => {
     const nudges = source('app/api/cron/nudges/route.ts')
     expect(nudges).toContain('await collectStreakRecipients({')
     expect(nudges).toContain(".order('user_id')")
-    expect(nudges).toContain('.range(from, to)')
+    expect(nudges).toContain("page.gt('user_id', afterUserId)")
+    expect(nudges).not.toContain('.range(')
   })
 })
 
 describe('streak reminders', () => {
-  /** A pretend streak table and people table, handed out a page at a time like the real ones. */
-  function world(people: Array<{ id: string; email: string | null }>) {
-    const pages: Array<[number, number]> = []
+  type Who = { id: string; email: string | null }
+  /** A pretend streak table and people table. Streaks are handed out in order of id, after a given id. */
+  function world(people: Who[]) {
+    const table = [...people].sort((a, b) => (a.id < b.id ? -1 : 1))
+    const pages: Array<string | null> = []
+    const lookups: string[][] = []
     return {
+      table,
       pages,
+      lookups,
       deps: {
-        streakPage: async (from: number, to: number) => {
-          pages.push([from, to])
-          // At most 1,000 rows per request, whatever is asked for.
-          const rows = people.slice(from, Math.min(to, from + 999) + 1).map((p) => ({ user_id: p.id, current_streak: 5 }))
+        streakPage: async (after: string | null, limit: number) => {
+          pages.push(after)
+          const rows = table
+            .filter((p) => after === null || p.id > after)
+            .slice(0, Math.min(limit, 1000))
+            .map((p) => ({ user_id: p.id, current_streak: 5 }))
           return { data: rows, error: null }
         },
-        people: async (ids: string[]) => ({
-          data: people.filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, email: p.email, full_name: `Person ${p.id}` })),
-          error: null,
-        }),
+        people: async (ids: string[]) => {
+          lookups.push(ids)
+          return {
+            data: table.filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, email: p.email, full_name: `Person ${p.id}` })),
+            error: null as unknown,
+          }
+        },
       },
     }
   }
-  const pupil = (i: number) => ({ id: `pupil-${i}`, email: `pupil${i}@gss-wuse.class.sabitek.app` })
-  const learner = (i: number) => ({ id: `learner-${i}`, email: `learner${i}@example.com` })
+  const pad = (i: number) => String(i).padStart(5, '0')
+  // Pupils sort before ordinary learners here, so they fill the first page.
+  const pupil = (i: number): Who => ({ id: `a-pupil-${pad(i)}`, email: `pupil${i}@gss-wuse.class.sabitek.app` })
+  const learner = (i: number): Who => ({ id: `b-learner-${pad(i)}`, email: `learner${i}@example.com` })
 
   it('a thousand pupils with streaks do not keep forty ordinary learners from being reminded', async () => {
     const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
-    // The pupils fill the whole first page; the ordinary learners come after them.
-    const everyone = [...Array.from({ length: 1000 }, (_, i) => pupil(i)), ...Array.from({ length: 40 }, (_, i) => learner(i))]
-    const { deps, pages } = world(everyone)
+    const { deps, pages } = world([...Array.from({ length: 1000 }, (_, i) => pupil(i)), ...Array.from({ length: 40 }, (_, i) => learner(i))])
     const result = await collectStreakRecipients({ ...deps, max: 200 })
     expect(result.error).toBeNull()
     expect(result.recipients.map((r) => r.email)).toEqual(Array.from({ length: 40 }, (_, i) => `learner${i}@example.com`))
-    expect(result.recipients[0]).toEqual({ userId: 'learner-0', email: 'learner0@example.com', fullName: 'Person learner-0', streakDays: 5 })
-    // It read on past the first page to find them, and pupils were not counted as failures.
-    expect(pages).toEqual([
-      [0, 999],
-      [1000, 1999],
-    ])
+    expect(result.recipients[0]).toEqual({ userId: 'b-learner-00000', email: 'learner0@example.com', fullName: 'Person b-learner-00000', streakDays: 5 })
+    // It read on past the first page to find them, asking for "after the last pupil", and pupils were not failures.
+    expect(pages).toEqual([null, 'a-pupil-00999'])
     expect(result.lookupFailures).toBe(0)
     expect(result.seen).toBe(1040)
   })
 
+  it('people who stop matching while the pages are being read do not push anyone else out', async () => {
+    const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
+    const w = world([...Array.from({ length: 1000 }, (_, i) => pupil(i)), ...Array.from({ length: 40 }, (_, i) => learner(i))])
+    let first = true
+    const result = await collectStreakRecipients({
+      ...w.deps,
+      max: 200,
+      streakPage: async (after, limit) => {
+        const page = await w.deps.streakPage(after, limit)
+        if (first) {
+          first = false
+          // Thirty pupils study today while the first page is being worked through: they no longer match.
+          w.table.splice(0, 30)
+        }
+        return page
+      },
+    })
+    // Counting rows ("start at row 1,000") would now step over thirty ordinary learners. All forty are still found.
+    expect(result.recipients).toHaveLength(40)
+  })
+
   it('stops at the allowance, counting only people who can be reminded', async () => {
     const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
-    const everyone = Array.from({ length: 900 }, (_, i) => (i % 3 === 0 ? pupil(i) : learner(i)))
-    const { deps, pages } = world([...everyone, { id: 'no-address', email: null }])
-    const result = await collectStreakRecipients({ ...deps, max: 200 })
+    const mixed: Who[] = Array.from({ length: 900 }, (_, i) => (i % 3 === 0 ? pupil(i) : { id: `a-zlearner-${pad(i)}`, email: `learner${i}@example.com` }))
+    // Someone with no address on file, early in the order: skipped, not counted, not a failure.
+    const everyone = [{ id: 'a-0-no-address', email: null }, ...mixed]
+    const w = world(everyone)
+    const result = await collectStreakRecipients({ ...w.deps, max: 200 })
     expect(result.recipients).toHaveLength(200)
     expect(result.recipients.every((r) => r.email.endsWith('@example.com'))).toBe(true)
-    // In the table's order, and no further than needed.
-    expect(result.recipients.map((r) => r.userId)).toEqual(everyone.filter((p) => p.id.startsWith('learner')).slice(0, 200).map((p) => p.id))
-    expect(pages).toEqual([[0, 999]])
+    expect(result.recipients.map((r) => r.userId)).toEqual(
+      w.table.filter((p) => p.email?.endsWith('@example.com')).slice(0, 200).map((p) => p.id)
+    )
+    expect(result.lookupFailures).toBe(0)
+    expect(w.pages).toEqual([null])
+  })
+
+  it('one failed look-up of two hundred people is tried again, then person by person: one bad answer does not cost them all', async () => {
+    const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
+    const w = world(Array.from({ length: 200 }, (_, i) => learner(i)))
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    // The request for the whole chunk fails once and then works.
+    let calls = 0
+    const once = await collectStreakRecipients({
+      ...w.deps,
+      max: 200,
+      people: async (ids) => (++calls === 1 ? { data: null, error: { message: 'timeout' } } : w.deps.people(ids)),
+    })
+    expect(once.recipients).toHaveLength(200)
+    expect(once.lookupFailures).toBe(0)
+
+    // The request for the whole chunk keeps failing, but single look-ups work, except for one person.
+    const single = await collectStreakRecipients({
+      ...w.deps,
+      max: 200,
+      people: async (ids) =>
+        ids.length > 1 || ids[0] === 'b-learner-00007' ? { data: null, error: { message: 'bad row' } } : w.deps.people(ids),
+    })
+    expect(single.recipients).toHaveLength(199)
+    expect(single.lookupFailures).toBe(1)
+
+    // The database is down altogether: it gives up after a few single look-ups instead of trying all two hundred.
+    let down = 0
+    const outage = await collectStreakRecipients({
+      ...w.deps,
+      max: 200,
+      people: async () => {
+        down++
+        return { data: null, error: { message: 'down' } }
+      },
+    })
+    quiet.mockRestore()
+    expect(outage.recipients).toEqual([])
+    expect(outage.lookupFailures).toBe(200)
+    expect(down).toBe(2 + 5)
   })
 
   it('a first page that cannot be read is an error; a later one ends the run with the people already found', async () => {
@@ -1571,13 +1655,12 @@ describe('streak reminders', () => {
     })
     expect(broken.error).toEqual({ message: 'down' })
 
-    const everyone = [...Array.from({ length: 1000 }, (_, i) => (i < 10 ? learner(i) : pupil(i))), learner(5000)]
-    const { deps } = world(everyone)
+    const w = world([...Array.from({ length: 10 }, (_, i) => ({ id: `a-early-${pad(i)}`, email: `early${i}@example.com` })), ...Array.from({ length: 990 }, (_, i) => pupil(i)), learner(1)])
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const partial = await collectStreakRecipients({
-      ...deps,
+      ...w.deps,
       max: 200,
-      streakPage: async (from, to) => (from === 0 ? deps.streakPage(from, to) : { data: null, error: { message: 'down' } }),
+      streakPage: async (after, limit) => (after === null ? w.deps.streakPage(after, limit) : { data: null, error: { message: 'down' } }),
     })
     quiet.mockRestore()
     expect(partial.error).toBeNull()

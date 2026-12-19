@@ -100,8 +100,13 @@ function tidy(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH)
 }
 
-/** One line of a CSV or pasted table as cells. Commas, semicolons and tabs separate; quotes keep a separator inside a cell. */
-function splitCells(line: string): string[] {
+type Separator = ',' | ';' | '\t'
+
+/**
+ * One line of a CSV or pasted table as cells. Quotes keep a separator inside a
+ * cell. `separators` says what separates cells on this line.
+ */
+function splitCells(line: string, separators: readonly Separator[]): string[] {
   const cells: string[] = []
   let cell = ''
   let quoted = false
@@ -114,7 +119,7 @@ function splitCells(line: string): string[] {
       } else if (ch === '"') quoted = false
       else cell += ch
     } else if (ch === '"' && cell.trim() === '') quoted = true
-    else if (ch === ',' || ch === ';' || ch === '\t') {
+    else if ((separators as readonly string[]).includes(ch)) {
       cells.push(cell)
       cell = ''
     } else cell += ch
@@ -124,12 +129,21 @@ function splitCells(line: string): string[] {
 }
 
 /**
+ * What separates the cells of one line. A line with a tab in it came from a
+ * spreadsheet: only tabs separate, and a comma is part of a cell ("12 Allen
+ * Road, Ikeja"). Otherwise commas and semicolons do.
+ */
+function separatorsOf(line: string): readonly Separator[] {
+  return line.includes('\t') ? ['\t'] : [',', ';']
+}
+
+/**
  * Name headings, matched against the WHOLE cell. "Other names" is a name
  * column; "Mother Phone" is not, though it contains "other".
  *
  * A heading with the word "name" in it (or "Surname") is enough to make its
  * line a heading row. The bare words ("First", "Last", "Other") are read as
- * headings only in a row that has one of those.
+ * headings beside one of those, or as the pair "First" and "Last" together.
  */
 const FIRST_NAME_HEADING = /^(first|given|fore|christian)( ?names?)?$/i
 const OTHER_NAMES_HEADING = /^(other|middle)( ?names?)?$/i
@@ -139,6 +153,9 @@ const isNameHeading = (cell: string) =>
   FIRST_NAME_HEADING.test(cell) || OTHER_NAMES_HEADING.test(cell) || LAST_NAME_HEADING.test(cell) || FULL_NAME_HEADING.test(cell)
 /** A heading that could not be anything but a name heading: it says "name". */
 const isClearNameHeading = (cell: string) => isNameHeading(cell) && /name/i.test(cell)
+/** A line is a heading row when a cell says "name", or when it has both a first-name and a last-name heading. */
+const isHeadingRow = (cells: string[]) =>
+  cells.some(isClearNameHeading) || (cells.some((cell) => FIRST_NAME_HEADING.test(cell)) && cells.some((cell) => LAST_NAME_HEADING.test(cell)))
 /** A row number at the start of a line: `1`, `12.`, `3)`. Up to four digits, not starting with 0: `0803` is the start of a phone number. */
 const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
 /** A name has a letter in it. A phone number, a date or a row number does not. */
@@ -192,9 +209,13 @@ export function parseClassList(text: string): ParsedClassList {
   let columns: { first: number; last: number; full: number } | null = null
   let start = 0
   let unclearHeadings = false
+  // With a heading row, its separator is the register's: every line is split the same way, and a
+  // line with more cells than there are headings has a stray separator in it and is not guessed at.
+  let headed: { separators: readonly Separator[]; width: number } | null = null
   if (lines.length > 0) {
-    const cells = splitCells(lines[0])
-    if (cells.some(isClearNameHeading)) {
+    const cells = splitCells(lines[0], separatorsOf(lines[0]))
+    if (isHeadingRow(cells)) {
+      headed = { separators: separatorsOf(lines[0]), width: cells.length }
       start = 1
       const where = (heading: RegExp) => cells.map((cell, index) => (heading.test(cell) ? index : -1)).filter((index) => index >= 0)
       const firsts = where(FIRST_NAME_HEADING)
@@ -229,10 +250,10 @@ export function parseClassList(text: string): ParsedClassList {
   }
 
   for (const line of lines.slice(start)) {
-    const cells = splitCells(line)
+    const cells = splitCells(line, headed ? headed.separators : separatorsOf(line))
     let firstName = ''
     let lastName = ''
-    let readable = !unclearHeadings
+    let readable = !unclearHeadings && !(headed && cells.length > headed.width)
 
     if (!readable) {
       // Nothing is read from a register whose headings are unclear.

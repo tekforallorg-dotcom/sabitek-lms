@@ -53,6 +53,8 @@ export interface Slip {
   name: string
   signInName: string
   password: string
+  /** The pupil's account. A newer password for the same account replaces this slip wherever it is. */
+  userId?: string
 }
 
 export interface Session {
@@ -93,6 +95,13 @@ interface Live {
 }
 
 const lives = new Map<string, Live>()
+/**
+ * Pupils with a new password on its way, per signed-in person, across all
+ * their cohorts. A pupil can be in two cohorts of a school, and both list them:
+ * the "one at a time per pupil" rule must hold between the two.
+ */
+const replacingByPerson = new Map<string, Set<string>>()
+const personOf = (key: string) => key.slice(0, key.indexOf(':'))
 const listeners = new Set<() => void>()
 let generations = 0
 let revisions = 0
@@ -174,11 +183,34 @@ export function signedInPersonChanged(userId: string | null): void {
 const nameOf = (row: { first_name: string; last_name: string }) => `${row.first_name} ${row.last_name}`.replace(/\s+/g, ' ').trim()
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+const sameAccount = (slip: Slip, other: Slip) =>
+  slip.signInName === other.signInName || (!!slip.userId && slip.userId === other.userId)
+
 function withSlips(session: Session, made: Slip[]): Partial<Session> {
   if (made.length === 0) return {}
   return {
-    slips: [...session.slips.filter((slip) => !made.some((one) => one.signInName === slip.signInName)), ...made],
+    slips: [...session.slips.filter((slip) => !made.some((one) => sameAccount(slip, one))), ...made],
     slipsRevision: ++revisions,
+  }
+}
+
+/**
+ * A new password was issued for these accounts in one of this person's
+ * cohorts. A slip for the same account in another of their cohorts now shows a
+ * password that no longer works: it is taken away.
+ */
+function retireSlipsElsewhere(key: string, made: Slip[]): void {
+  const person = personOf(key)
+  for (const [otherKey, other] of lives) {
+    if (otherKey === key || personOf(otherKey) !== person) continue
+    if (!other.session.slips.some((slip) => made.some((one) => sameAccount(slip, one)))) continue
+    write(otherKey, other, (session) => {
+      const slips = session.slips.filter((slip) => !made.some((one) => sameAccount(slip, one)))
+      // If what was saved is all that is left, it stays saved; otherwise the set has changed.
+      const stillSaved = slipsSaved(session)
+      const revision = ++revisions
+      return { slips, slipsRevision: revision, savedRevision: stillSaved ? revision : session.savedRevision }
+    })
   }
 }
 
@@ -250,7 +282,12 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
     }
     const fresh: Slip[] = answers
       .filter((row) => row.status === 'created' && row.sign_in_name && row.password)
-      .map((row) => ({ name: nameOf(row), signInName: row.sign_in_name as string, password: row.password as string }))
+      .map((row) => ({
+        name: nameOf(row),
+        signInName: row.sign_in_name as string,
+        password: row.password as string,
+        userId: row.user_id,
+      }))
     created += fresh.length
     done += answered.size
     // A password lives in its slip and nowhere else: clearing the slips clears every copy.
@@ -321,13 +358,34 @@ export async function replacePasswords(
 ): Promise<{ made: number; failure: string | null }> {
   const live = open(key)
   if (live.session.progress) return { made: 0, failure: 'Wait for the accounts to finish being created.' }
+
   // Claimed before anything is sent, so the page warns before leaving while a password is on its
-  // way, and so nothing else starts a second replacement for the same pupil.
-  const mine = pupils.filter((pupil) => !live.session.replacingFor.includes(pupil.userId))
+  // way, and so nothing else (here, or in another of this person's cohorts) starts a second
+  // replacement for the same pupil.
+  const person = personOf(key)
+  let busy = replacingByPerson.get(person)
+  if (!busy) {
+    busy = new Set()
+    replacingByPerson.set(person, busy)
+  }
+  const inFlight = busy
+  const seen = new Set<string>()
+  const mine = pupils.filter((pupil) => {
+    if (seen.has(pupil.userId) || inFlight.has(pupil.userId)) return false
+    seen.add(pupil.userId)
+    return true
+  })
   if (mine.length === 0) return { made: 0, failure: null }
-  write(key, live, (session) => ({ replacingFor: [...session.replacingFor, ...mine.map((pupil) => pupil.userId)] }))
-  const release = (userId: string) =>
+  /** What this run still holds. A pupil released once is not this run's to release again. */
+  const held = new Set(mine.map((pupil) => pupil.userId))
+  for (const id of held) inFlight.add(id)
+  write(key, live, (session) => ({ replacingFor: [...session.replacingFor, ...held] }))
+  const release = (userId: string) => {
+    if (!held.delete(userId)) return
+    inFlight.delete(userId)
+    if (inFlight.size === 0 && replacingByPerson.get(person) === inFlight) replacingByPerson.delete(person)
     write(key, live, (session) => ({ replacingFor: session.replacingFor.filter((id) => id !== userId) }))
+  }
 
   let made = 0
   let failure: string | null = null
@@ -358,11 +416,12 @@ export async function replacePasswords(
           failure = json?.error || 'Could not set a new password'
           break
         }
-        const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password }
+        const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password, userId: pupil.userId }
         write(key, live, (session) => ({
           ...withSlips(session, [slip]),
           results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,
         }))
+        retireSlipsElsewhere(key, [slip])
         made++
         break
       }
@@ -370,8 +429,8 @@ export async function replacePasswords(
       if (failure || !isLive(key, live)) break
     }
   } finally {
-    // Whatever was claimed and not reached is given back.
-    write(key, live, (session) => ({ replacingFor: session.replacingFor.filter((id) => !mine.some((pupil) => pupil.userId === id)) }))
+    // Whatever this run still holds (it stopped early, or was dropped) is given back. Never more.
+    for (const id of [...held]) release(id)
   }
   return { made, failure }
 }

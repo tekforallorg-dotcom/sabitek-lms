@@ -49,14 +49,16 @@ export async function GET(request: NextRequest) {
       error: streaksError,
     } = await collectStreakRecipients({
       max: MAX_PER_RUN,
-      streakPage: (from, to) =>
-        supabaseAdmin
+      streakPage: (afterUserId, limit) => {
+        const page = supabaseAdmin
           .from('study_streaks')
           .select('user_id, current_streak')
           .gte('current_streak', 3)
           .eq('last_study_date', yesterday)
           .order('user_id')
-          .range(from, to),
+          .limit(limit)
+        return afterUserId ? page.gt('user_id', afterUserId) : page
+      },
       people: (ids) => supabaseAdmin.from('users').select('id, email, full_name').in('id', ids),
     })
 
