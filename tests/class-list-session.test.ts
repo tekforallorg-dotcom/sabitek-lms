@@ -74,6 +74,8 @@ const created = (call: Call) => ({
 })
 
 const until = (condition: () => boolean) => vi.waitFor(() => expect(condition()).toBe(true))
+/** The attempt a request for a new password was sent under. */
+const attemptOf = (call: Call) => (call.body as unknown as { attempt: string }).attempt
 const nextCall = async (count: number) => {
   await until(() => server.calls.length >= count)
   return server.calls[count - 1]
@@ -291,6 +293,10 @@ describe('importing a class list', () => {
     // And she cannot be sent again or left out by the buttons for the others.
     leaveOut(key, () => true)
     expect(sessionOf(key).results.filter((row) => row.status === 'already_created')).toEqual(notice)
+    expect(await retryResults(key, COHORT, (row) => row.status === 'already_created')).toEqual({ created: 0 })
+    expect(server.calls).toHaveLength(2)
+    expect(sessionOf(key).pending).toEqual([])
+    expect(sessionOf(key).results.filter((row) => row.status === 'already_created')).toEqual(notice)
   })
 
   it('nothing new is sent while an import is stopped with pupils waiting', async () => {
@@ -325,9 +331,16 @@ describe('importing a class list', () => {
     // The teacher replaces the first pupil's password; the connection drops after the server changed it.
     const pupil = { userId: 'id-Pupil-key-0', name: 'Pupil Number0' }
     const lost = replacePasswords(key, COHORT, [pupil])
-    ;(await nextCall(2)).fail()
+    const lostCall = await nextCall(2)
+    // While it is on its way her old slip is already off the page, so it cannot be printed; it is kept
+    // aside, and the slips still on the page are still the saved ones.
+    expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-Pupil-key-1'])
+    expect(sessionOf(key).onHold.map((held) => held.slip.userId)).toEqual(['id-Pupil-key-0'])
+    expect(slipsSaved(sessionOf(key))).toBe(true)
+    lostCall.fail()
     expect(await lost).toEqual({ made: 0, failure: 'Could not set a new password' })
     let session = sessionOf(key)
+    expect(session.onHold).toEqual([])
     // Her old slip may no longer work: it is gone, and she is listed as needing a new password.
     expect(session.slips.map((slip) => slip.userId)).toEqual(['id-Pupil-key-1'])
     expect(session.passwordUnknown).toEqual([pupil])
@@ -336,11 +349,19 @@ describe('importing a class list', () => {
     // A server error leaves it unknown in the same way; a refusal (4xx) changes nothing.
     const other = { userId: 'id-Pupil-key-1', name: 'Pupil Number1' }
     const refused = replacePasswords(key, COHORT, [other])
-    ;(await nextCall(3)).respond(403, { error: 'No' })
+    const refusedCall = await nextCall(3)
+    expect(sessionOf(key).slips).toEqual([])
+    refusedCall.respond(403, { error: 'No' })
     await refused
+    // Refused outright: the old password still works, so its slip is back, and it is still a saved one.
     expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-Pupil-key-1'])
+    expect(sessionOf(key).onHold).toEqual([])
+    expect(slipsSaved(sessionOf(key))).toBe(true)
     const broke = replacePasswords(key, COHORT, [other])
-    ;(await nextCall(4)).respond(500, { error: 'Something went wrong' })
+    const brokeCall = await nextCall(4)
+    // A refusal settles its attempt; the next replacement is a new one.
+    expect(attemptOf(brokeCall)).not.toBe(attemptOf(refusedCall))
+    brokeCall.respond(500, { error: 'Something went wrong' })
     await broke
     session = sessionOf(key)
     expect(session.slips).toEqual([])
@@ -348,12 +369,26 @@ describe('importing a class list', () => {
 
     // Asking again settles it.
     const again = replacePasswords(key, COHORT, session.passwordUnknown)
-    ;(await nextCall(5)).respond(200, { sign_in_name: 'pupil.number0@gss-wuse', password: 'new-0' })
-    ;(await nextCall(6)).respond(200, { sign_in_name: 'pupil.number1@gss-wuse', password: 'new-1' })
+    const fifth = await nextCall(5)
+    // Each goes out under the SAME attempt as the request whose answer was lost. The server gives one
+    // attempt one password, so if that first request is still running and lands later, it sets this one.
+    expect(attemptOf(fifth)).toBe(attemptOf(lostCall))
+    fifth.respond(200, { sign_in_name: 'pupil.number0@gss-wuse', password: 'new-0' })
+    const sixth = await nextCall(6)
+    expect(attemptOf(sixth)).toBe(attemptOf(brokeCall))
+    sixth.respond(200, { sign_in_name: 'pupil.number1@gss-wuse', password: 'new-1' })
     expect(await again).toEqual({ made: 2, failure: null })
+    // A third press soon after is still that attempt: the slow first request could yet land.
+    const third = replacePasswords(key, COHORT, [pupil])
+    const seventh = await nextCall(7)
+    expect(attemptOf(seventh)).toBe(attemptOf(lostCall))
+    seventh.respond(200, { sign_in_name: 'pupil.number0@gss-wuse', password: 'new-0' })
+    await third
     session = sessionOf(key)
     expect(session.passwordUnknown).toEqual([])
-    expect(session.slips.map((slip) => slip.password)).toEqual(['new-0', 'new-1'])
+    // One slip each, with the password the server gave.
+    expect(session.slips.map((slip) => slip.password).sort()).toEqual(['new-0', 'new-1'])
+    expect(session.onHold).toEqual([])
   })
 
   it('a new list takes over earlier pupils of the same name one for one, under their keys, and keeps every other unsettled pupil', async () => {
@@ -669,13 +704,39 @@ describe('slips belong to the person who made them', () => {
     expect(server.calls).toHaveLength(4)
     theirsOut.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-colleague' })
     await theirs
-    // The colleague's new password has not touched this teacher's slip, which is still the one they hold.
-    expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english'])
+    // The colleague's new password has not touched this teacher's page. Their own slip is off the page
+    // only because their own replacement is on its way (it is kept aside, not thrown away).
+    expect(sessionOf(english).slips).toEqual([])
+    expect(sessionOf(english).onHold.map((held) => held.slip.password)).toEqual(['from-english'])
     mineOut.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-english-again' })
     await mine
     // And nothing of the colleague's touches this teacher's slips.
     expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english-again'])
     expect(sessionOf(colleague).slips.map((slip) => slip.password)).toEqual(['from-colleague'])
+  })
+
+  it('a lost answer in one cohort is settled by a new password from another, under the same attempt', async () => {
+    const person = someone()
+    const maths = sessionKey(person, 'cohort-maths')
+    const english = sessionKey(person, 'cohort-english')
+    const amina = { userId: 'pupil-a', name: 'Amina Bello' }
+
+    const lost = replacePasswords(maths, 'cohort-maths', [amina])
+    const lostCall = await nextCall(1)
+    lostCall.fail()
+    await lost
+    expect(sessionOf(maths).passwordUnknown).toEqual([amina])
+    expect(isUnsafeToLeave(sessionOf(maths))).toBe(true)
+
+    const inEnglish = replacePasswords(english, 'cohort-english', [amina])
+    const second = await nextCall(2)
+    expect(attemptOf(second)).toBe(attemptOf(lostCall))
+    second.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-english' })
+    await inEnglish
+    // She has a working password on a slip now. The other cohort's page stops asking for one.
+    expect(sessionOf(maths).passwordUnknown).toEqual([])
+    expect(isUnsafeToLeave(sessionOf(maths))).toBe(false)
+    expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english'])
   })
 
   it('a hold is given back when the session is dropped, so the pupil is not locked for good', async () => {

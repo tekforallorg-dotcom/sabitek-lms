@@ -159,7 +159,8 @@ const CLASS_LABEL =
 /**
  * The words of a cell as headings are compared: lower case, no possessive, no
  * digits, brackets or other marks, and "S/N" and "S/No." read as "serial".
- * Letters stay whole letters: "Noé" is the word "noe", not the heading "no".
+ * Letters stay whole letters with their accents: "Noé" is not the heading
+ * "no", and "Åge" is not the heading "age".
  */
 function headingWords(cell: string): string[] {
   return cell
@@ -168,9 +169,8 @@ function headingWords(cell: string): string[] {
     .replace(/'s\b/g, '')
     .replace(/\(s\)/g, 's')
     .replace(/\bs\s*\/\s*no?\b/g, ' serial ')
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .replace(/[^\p{L}#]+/gu, ' ')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}#]+/gu, ' ')
     .trim()
     .split(' ')
     .filter(Boolean)
@@ -304,6 +304,8 @@ export interface ParsedClassList {
  */
 export function parseClassList(text: string, options: { lastNameFirst?: boolean } = {}): ParsedClassList {
   const lines = text
+    // One way of writing each letter, so the same name pasted from two places is the same text.
+    .normalize('NFC')
     // Invisible characters a copied text can carry, and the hyphens a word processor writes.
     .replace(/[\uFEFF\u200B\u2060]/g, '')
     .replace(/[\u2010\u2011]/g, '-')
@@ -429,7 +431,8 @@ export function fullName(row: ClassListRow): string {
 
 /** A name in the one form used to compare names: spaces tidied, lower-cased. Stored with each class account. */
 export function nameKey(name: string): string {
-  return name.replace(/\s+/g, ' ').trim().toLowerCase()
+  // The same letters written two ways (one "é", or "e" and an accent mark) are the same name.
+  return name.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 export function sameName(a: string, b: string): boolean {

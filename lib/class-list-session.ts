@@ -98,6 +98,11 @@ export interface Session {
    * password does arrive.
    */
   passwordUnknown: Array<{ userId: string; name: string }>
+  /**
+   * Slips taken off the page while their pupil's new password is on its way,
+   * with whether each had been printed or downloaded. See `holdSlips`.
+   */
+  onHold: Array<{ slip: Slip; saved: boolean }>
 }
 
 export const EMPTY: Session = {
@@ -110,6 +115,7 @@ export const EMPTY: Session = {
   stopped: null,
   replacingFor: [],
   passwordUnknown: [],
+  onHold: [],
 }
 
 interface Live {
@@ -518,16 +524,74 @@ function waitSeconds(res: Response, json: { retryAfter?: unknown } | null): numb
   return Math.min(65, Math.max(1, Number.isFinite(asked) ? Math.ceil(asked) : 30))
 }
 
+/** Every live session of the person this key belongs to (their other cohorts too). */
+function sessionsOfPerson(key: string): Array<[string, Live]> {
+  const person = personOf(key)
+  return [...lives].filter(([otherKey]) => personOf(otherKey) === person)
+}
+
+/**
+ * While a pupil's new password is on its way, the slip with the old one is
+ * taken off the page, in every cohort this person has open: the old password
+ * may stop working at any moment, and a slip on the page can be printed. The
+ * slip is kept aside, with whether it had been saved, and comes back only if
+ * the server refuses the replacement outright.
+ */
+function holdSlips(key: string, userIds: Set<string>): void {
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.slips.some((slip) => !!slip.userId && userIds.has(slip.userId))) continue
+    write(otherKey, other, (session) => {
+      const taken = session.slips.filter((slip) => !!slip.userId && userIds.has(slip.userId))
+      // If what was saved is all that is left, it stays saved; otherwise the set has changed.
+      const stillSaved = slipsSaved(session)
+      const revision = ++revisions
+      return {
+        slips: session.slips.filter((slip) => !taken.includes(slip)),
+        onHold: [...session.onHold, ...taken.map((slip) => ({ slip, saved: stillSaved }))],
+        slipsRevision: revision,
+        savedRevision: stillSaved ? revision : session.savedRevision,
+      }
+    })
+  }
+}
+
+/** The replacement was refused outright (or never asked for): the old password still works, and its slip comes back. */
+function restoreSlips(key: string, userId: string): void {
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.onHold.some((held) => held.slip.userId === userId)) continue
+    write(otherKey, other, (session) => {
+      const back = session.onHold.filter((held) => held.slip.userId === userId)
+      // Saved only if everything on the page is saved and every slip coming back had been saved too.
+      const stillSaved = slipsSaved(session) && back.every((held) => held.saved)
+      const revision = ++revisions
+      return {
+        slips: [...session.slips, ...back.map((held) => held.slip)],
+        onHold: session.onHold.filter((held) => held.slip.userId !== userId),
+        slipsRevision: revision,
+        savedRevision: stillSaved ? revision : session.savedRevision,
+      }
+    })
+  }
+}
+
+/** A new password arrived, or the old one can no longer be trusted: the slip kept aside is thrown away. */
+function dropHeldSlips(key: string, userId: string): void {
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.onHold.some((held) => held.slip.userId === userId)) continue
+    write(otherKey, other, (session) => ({ onHold: session.onHold.filter((held) => held.slip.userId !== userId) }))
+  }
+}
+
 /**
  * A new password was asked for and no answer came: it may or may not have been
  * set. Every slip for this pupil, in this cohort and this person's others, is
- * taken off the page, because it may no longer work, and the pupil is listed as
+ * gone from the page (it was taken off when the replacement started, and is now
+ * thrown away), because it may no longer work, and the pupil is listed as
  * needing a new password until one arrives.
  */
 function passwordMayHaveChanged(key: string, pupil: { userId: string; name: string }): void {
-  const person = personOf(key)
-  for (const [otherKey, other] of lives) {
-    if (personOf(otherKey) !== person) continue
+  dropHeldSlips(key, pupil.userId)
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
     const mine = otherKey === key
     if (!mine && !other.session.slips.some((slip) => slip.userId === pupil.userId)) continue
     write(otherKey, other, (session) => {
@@ -547,6 +611,32 @@ function passwordMayHaveChanged(key: string, pupil: { userId: string; name: stri
     })
   }
 }
+
+/** A new password arrived for this pupil: nobody's page needs to keep asking for one. */
+function passwordKnown(key: string, userId: string): void {
+  dropHeldSlips(key, userId)
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.passwordUnknown.some((one) => one.userId === userId)) continue
+    write(otherKey, other, (session) => ({ passwordUnknown: session.passwordUnknown.filter((one) => one.userId !== userId) }))
+  }
+}
+
+/**
+ * The attempt a replacement is sent under. The server gives one attempt one
+ * password, however often it is asked. When an attempt's answer is lost, the
+ * request may still be running on the server and may set its password later.
+ * So for two minutes after that (longer than a request can run), every
+ * replacement this person asks for that pupil goes out under the SAME attempt:
+ * whichever request lands last, the password is the one on the slip.
+ */
+const ATTEMPT_KEPT_MS = 2 * 60_000
+const attempts = new Map<string, { attempt: string; until: number }>()
+function attemptFor(person: string, userId: string): string {
+  const kept = attempts.get(`${person}:${userId}`)
+  return kept && Date.now() < kept.until ? kept.attempt : globalThis.crypto.randomUUID()
+}
+const keepAttempt = (person: string, userId: string, attempt: string) =>
+  attempts.set(`${person}:${userId}`, { attempt, until: Date.now() + ATTEMPT_KEPT_MS })
 
 /**
  * Give pupils a new password, one after another, through the checked password
@@ -591,8 +681,13 @@ export async function replacePasswords(
   const held = new Set(mine.map((pupil) => pupil.userId))
   for (const id of held) inFlight.add(id)
   write(key, live, (session) => ({ replacingFor: [...session.replacingFor, ...held] }))
+  // The old slips leave the page before anything is sent.
+  holdSlips(key, held)
+  /** Pupils whose old slip must not come back: a new password arrived, or the old one can no longer be trusted. */
+  const changed = new Set<string>()
   const release = (userId: string) => {
     if (!held.delete(userId)) return
+    if (!changed.has(userId) && isLive(key, live)) restoreSlips(key, userId)
     inFlight.delete(userId)
     if (inFlight.size === 0 && replacingByPerson.get(person) === inFlight) replacingByPerson.delete(person)
     write(key, live, (session) => ({ replacingFor: session.replacingFor.filter((id) => id !== userId) }))
@@ -604,16 +699,25 @@ export async function replacePasswords(
     for (const pupil of mine) {
       if (!isLive(key, live)) break
       let waits = 0
+      const attempt = attemptFor(person, pupil.userId)
+      /** No clear answer: the password may have changed, now or when the request finishes on the server. */
+      const unsure = () => {
+        changed.add(pupil.userId)
+        keepAttempt(person, pupil.userId, attempt)
+        passwordMayHaveChanged(key, pupil)
+      }
       for (;;) {
         let res: Response
         try {
           res = await authFetch(`/api/cohorts/${cohortId}/class-list/${pupil.userId}/password`, {
             method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ attempt }),
             signal: live.controller.signal,
           })
         } catch {
           // Sent, and no answer: the password may have been changed.
-          if (isLive(key, live)) passwordMayHaveChanged(key, pupil)
+          if (isLive(key, live)) unsure()
           failure = 'Could not set a new password'
           break
         }
@@ -621,7 +725,7 @@ export async function replacePasswords(
         if (!isLive(key, live)) break
         // A 4xx is a refusal before anything was changed. Anything else without a password in it
         // (a server error, an answer that cannot be read) leaves the password unknown.
-        if (!(res.status >= 400 && res.status < 500) && !(res.ok && json?.password)) passwordMayHaveChanged(key, pupil)
+        if (!(res.status >= 400 && res.status < 500) && !(res.ok && json?.password)) unsure()
         if (res.status === 429 && waits < MAX_WAITS) {
           waits++
           await sleep(waitSeconds(res, json) * 1000)
@@ -633,11 +737,12 @@ export async function replacePasswords(
           break
         }
         const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password, userId: pupil.userId }
+        changed.add(pupil.userId)
         write(key, live, (session) => ({
           ...withSlips(session, [slip]),
           results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,
-          passwordUnknown: session.passwordUnknown.filter((one) => one.userId !== pupil.userId),
         }))
+        passwordKnown(key, pupil.userId)
         retireSlipsElsewhere(key, [slip])
         made++
         break

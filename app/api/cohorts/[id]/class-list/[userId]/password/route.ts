@@ -10,6 +10,7 @@ import {
   resettableClassAccount,
   loadClassListContext,
   newStartingPassword,
+  passwordForAttempt,
 } from '@/lib/class-accounts.server'
 
 type RouteParams = { params: Promise<{ id: string; userId: string }> }
@@ -28,6 +29,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * resettableClassAccount). It must never work on an ordinary account, or on a
  * class account that has since been given a staff role anywhere: that would
  * let staff take over someone who holds more than a pupil's own work.
+ *
+ * The page sends an `attempt` (a random id it made). One attempt always gives
+ * one password. If the answer is lost, the page asks again under the same
+ * attempt, and the two requests set the same password, so it does not matter
+ * which of them the sign-in service applies last.
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
@@ -64,7 +70,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.forbidden('Only class-list accounts can be given a new password here')
     }
 
-    const password = newStartingPassword()
+    const sent = await request.json().catch(() => null)
+    const attempt = typeof sent?.attempt === 'string' && UUID.test(sent.attempt) ? sent.attempt : null
+    const password = attempt ? passwordForAttempt(userId, attempt) : newStartingPassword()
     const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password })
     if (error) {
       console.error('Class account password reset failed:', error.message)

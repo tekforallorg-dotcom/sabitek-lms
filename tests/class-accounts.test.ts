@@ -291,6 +291,12 @@ describe('reading a class list', () => {
     ])
     // Nor does a name whose letters, without their accents, would spell a heading word.
     expect(names('Léa\nNoé\nHugo')).toEqual(['Léa', 'Noé', 'Hugo'])
+    expect(names('Lars\nÅge\nIngrid')).toEqual(['Lars', 'Åge', 'Ingrid'])
+    // The same name written two ways (one "é", or "e" and an accent mark) is one name: it reads to the
+    // same text and has the same key, so a second paste from another source is seen as the same pupil.
+    expect(parseClassList('Jose\u0301 Silva').rows).toEqual(parseClassList('Jos\u00e9 Silva').rows)
+    expect(parseClassList('Jose\u0301 Silva').rows[0].firstName).toHaveLength(4)
+    expect(nameKey('Jose\u0301 Silva')).toBe(nameKey('Jos\u00e9 Silva'))
     // Nor does a heading word that is a person's name, standing alone.
     expect(names('Christian\nJunior\nChristian,Okafor\nChristian Junior\nAmina Bello')).toEqual([
       'Christian',
@@ -682,6 +688,10 @@ const db = vi.hoisted(() => {
               error: { status: 422, code: 'email_exists', message: 'A user with this email address has already been registered' },
             }
           }
+          // An id belongs to one account: the table's primary key.
+          if (input.id && state.authUsers.some((u) => u.id === input.id)) {
+            return { data: { user: null }, error: { status: 500, code: 'unexpected_failure', message: 'Database error creating new user' } }
+          }
           // The sign-up gate. It runs before the app metadata is written, so that is not what it looks at.
           const passes = (state.tables.signup_passes ||= [])
           // A pass names the address and the id the account will have. Both must match.
@@ -846,12 +856,13 @@ async function readList(token: string, cohort = COHORT) {
     { params: Promise.resolve({ id: cohort }) }
   )
 }
-async function newPassword(token: string | null, userId: string, cohort = COHORT) {
+async function newPassword(token: string | null, userId: string, cohort = COHORT, attempt?: string) {
   const { POST } = await import('@/app/api/cohorts/[id]/class-list/[userId]/password/route')
   return POST(
     new NextRequest(`https://www.sabitek.app/api/cohorts/${cohort}/class-list/${userId}/password`, {
       method: 'POST',
       headers: token ? { authorization: `Bearer ${token}` } : {},
+      ...(attempt ? { body: JSON.stringify({ attempt }) } : {}),
     }),
     { params: Promise.resolve({ id: cohort, userId }) }
   )
@@ -951,7 +962,7 @@ describe('creating a class list', () => {
     expect(classAccounts()).toEqual([])
 
     const server = source('lib/class-accounts.server.ts')
-    const pass1 = server.indexOf("await issueSignupPass(email, 'class_account')")
+    const pass1 = server.indexOf("await issueSignupPass(email, 'class_account', userId)")
     expect(pass1).toBeGreaterThan(-1)
     expect(pass1).toBeLessThan(server.indexOf('auth.admin.createUser('))
     expect(server).toContain('id: userId,')
@@ -1073,26 +1084,45 @@ describe('creating a class list', () => {
     expect(db.state.tables.class_accounts).toHaveLength(1)
     const only = classAccounts()[0]
     expect(answers.map((r) => r.user_id)).toEqual([only.id, only.id])
-    // One answer made the account and carries its password. The other says it exists and carries none.
-    expect(answers.map((r) => r.status).sort()).toEqual(['already_created', 'created'])
+    // Both requests were after the SAME account (its id comes from the pupil's key), so there was never a
+    // second one to remove. One answer made it and carries its password. The other carries none: it says
+    // the account exists, or, if the first had not finished, that it could not tell.
     const made = answers.find((r) => r.status === 'created')!
     expect(made.password).toBe(only.password)
-    expect(answers.find((r) => r.status === 'already_created')!.password).toBeUndefined()
-    // The loser's account was removed again, profile and all.
+    const other = answers.find((r) => r !== made)!
+    expect(['already_created', 'failed']).toContain(other.status)
+    expect(other.password).toBeUndefined()
     expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toHaveLength(1)
+    // Sending the pupil again says the account exists, and changes nothing.
+    const again = (await (await createList(boss.token, { pupils: sent })).json()).results[0]
+    expect(again).toMatchObject({ status: 'already_created', user_id: only.id })
+    expect(classAccounts()).toHaveLength(1)
+    expect(classAccounts()[0].password).toBe(made.password)
   })
 
   it('an answer lost on the way back does not cost a pupil their account', async () => {
     const boss = admin()
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    // The sign-in service made the account, but its answer never arrived.
+    // The sign-in service made the account, but its answer never arrived. The request cannot know that
+    // the account has ITS password (another request for the same pupil could have made it), so it hands
+    // none out, removes nothing, and writes the account down.
+    const amina = pupils('Amina Bello')
     db.state.loseCreateAnswer = true
-    const first = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+    const lost = (await (await createList(boss.token, { pupils: amina })).json()).results[0]
     db.state.loseCreateAnswer = false
-    expect(first).toMatchObject({ status: 'created', sign_in_name: 'amina.bello@gss-wuse' })
+    expect(lost.status).toBe('failed')
+    expect(lost.password).toBeUndefined()
+    const left = accountOf('amina.bello@gss-wuse.class.sabitek.app')!
+    expect(db.state.tables.audit_logs.filter((l) => l.action === 'class_list.cleanup_failed').map((l) => (l.after as Row).user_ids)).toEqual([[left.id]])
+    // Sending the pupil again finds that account by its id: no second account, no "amina.bello2". It is
+    // given a password this request knows, and enrolled.
+    const first = (await (await createList(boss.token, { pupils: amina })).json()).results[0]
+    expect(first).toMatchObject({ status: 'created', sign_in_name: 'amina.bello@gss-wuse', user_id: left.id })
+    expect(classAccounts()).toHaveLength(1)
     expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')).toMatchObject({ id: first.user_id, password: first.password })
     expect(db.state.tables.cohort_members.filter((m) => m.user_id === first.user_id)).toHaveLength(1)
+    db.state.tables.audit_logs = db.state.tables.audit_logs.filter((l) => l.action !== 'class_list.cleanup_failed')
 
     // The database enrolled the pupil, but its answer never arrived: the account is kept, not removed.
     db.state.loseEnrollAnswer = true
@@ -1265,9 +1295,10 @@ describe('creating a class list', () => {
 
   it('when the database gives no answer at all, the account is left alone and written down, never removed on a guess', async () => {
     const boss = admin()
+    const sent = pupils('Amina Bello', 'Chinedu Okafor')
     db.state.failEnroll = true
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const res = await createList(boss.token, { pupils: pupils('Amina Bello', 'Chinedu Okafor') })
+    const res = await createList(boss.token, { pupils: sent })
     quiet.mockRestore()
     expect((await res.json()).results.map((r: Row) => r.status)).toEqual(['failed', 'failed'])
     // The enrolment may still have been finishing when the answer was lost. Both accounts are still there.
@@ -1278,6 +1309,40 @@ describe('creating a class list', () => {
       ['class_list.cleanup_failed', [kept[0].id]],
       ['class_list.cleanup_failed', [kept[1].id]],
     ])
+
+    // The teacher checks again, and this time the database answers. The SAME two accounts are enrolled:
+    // nobody becomes "amina.bello2", and no account is left without a seat.
+    db.state.failEnroll = false
+    const unseen = kept.map((account) => account.password)
+    const again = (await (await createList(boss.token, { pupils: sent })).json()).results
+    expect(again.map((r: Row) => [r.status, r.sign_in_name, r.user_id])).toEqual([
+      ['created', 'amina.bello@gss-wuse', kept[0].id],
+      ['created', 'chinedu.okafor@gss-wuse', kept[1].id],
+    ])
+    expect(classAccounts()).toHaveLength(2)
+    expect(db.state.tables.cohort_members.map((m) => m.user_id).sort()).toEqual([kept[0].id, kept[1].id].sort())
+    // Each has the password the teacher was just given, not the one nobody ever saw.
+    expect(classAccounts().map((account) => account.password)).toEqual(again.map((r: Row) => r.password))
+    expect(again.map((r: Row) => r.password)).not.toEqual(unseen)
+  })
+
+  it('an account under a pupil\'s id that is not a class account of the school is never taken over', async () => {
+    const boss = admin()
+    const [sent] = pupils('Amina Bello')
+    const { classAccountId } = await import('@/lib/class-accounts.server')
+    const id = classAccountId(SCHOOL, sent.key)
+    // Cannot happen by accident (the id is keyed with the server's secret); if it ever did, hands off.
+    db.state.authUsers.push({ id, email: 'head@example.org', password: 'theirs', app_metadata: {}, user_metadata: {}, last_sign_in_at: null })
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const row = (await (await createList(boss.token, { pupils: [sent] })).json()).results[0]
+    quiet.mockRestore()
+    expect(row.status).toBe('failed')
+    expect(db.state.authUsers.find((u) => u.id === id)).toMatchObject({ email: 'head@example.org', password: 'theirs' })
+    expect(db.state.tables.cohort_members).toEqual([])
+    // The id depends on the school as well as the key, and is the same every time.
+    expect(classAccountId(SCHOOL, sent.key)).toBe(id)
+    expect(classAccountId(OTHER_SCHOOL, sent.key)).not.toBe(id)
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
   })
 
   it('a sign-in service that cannot answer is a server error, not "signed out"', async () => {
@@ -1392,6 +1457,27 @@ describe('giving a pupil a new password', () => {
     const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
     return { boss, pupil: made as { user_id: string; password: string; sign_in_name: string } }
   }
+
+  it('one attempt gives one password, so a request that lands late sets the same one as its retry', async () => {
+    const { boss, pupil } = await onePupil()
+    const attempt = newKey()
+    // The first request's answer is lost; the page asks again under the same attempt.
+    const first = await (await newPassword(boss.token, pupil.user_id, COHORT, attempt)).json()
+    const retry = await (await newPassword(boss.token, pupil.user_id, COHORT, attempt)).json()
+    expect(retry.password).toBe(first.password)
+    expect(first.password).toMatch(/^[a-z]+-[a-z]+-[a-z]+-\d{3}$/)
+    expect(first.password).not.toBe(pupil.password)
+    expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(first.password)
+    // Another attempt is another password, and so is the same attempt for another pupil.
+    const other = await (await newPassword(boss.token, pupil.user_id, COHORT, newKey())).json()
+    expect(other.password).not.toBe(first.password)
+    const { passwordForAttempt } = await import('@/lib/class-accounts.server')
+    expect(passwordForAttempt(pupil.user_id, attempt)).toBe(first.password)
+    expect(passwordForAttempt(newKey(), attempt)).not.toBe(first.password)
+    // Something that is not an attempt id is ignored: the password is simply a new random one.
+    const plain = await (await newPassword(boss.token, pupil.user_id, COHORT, 'not-an-id')).json()
+    expect(plain.password).toMatch(/^[a-z]+-[a-z]+-[a-z]+-\d{3}$/)
+  })
 
   it('a teacher of the school replaces the password and gets the new one once', async () => {
     const { pupil } = await onePupil()

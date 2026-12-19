@@ -150,9 +150,11 @@ export default function ClassListPanel({
   /** Say what an import, a retry or a carry-on made, and load the class again. */
   const report = async (work: Promise<{ created: number }>) => {
     const { created } = await work
+    // The class is loaded again whatever came back: a pupil found to exist already was made by an
+    // earlier request, and must show in the class below.
+    reload()
     if (created > 0) {
       toast.success(`${created} ${created === 1 ? 'account' : 'accounts'} created`)
-      reload()
       onChanged?.()
     }
   }
