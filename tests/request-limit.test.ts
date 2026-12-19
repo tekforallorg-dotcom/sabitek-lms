@@ -17,10 +17,12 @@ import {
 import {
   CLASS_CODE_LOOKUP_DEADLINE_MS,
   HANDLER_READINGS,
+  MAX_CLASS_CODE_LENGTH,
   MAX_CHECKS_RUNNING,
   VERIFY_BUDGET,
   VERIFY_WAIT_MS,
   addressOf,
+  addressesWithGuesses,
   beginClassCodeCheck,
   createCallerResolver,
   decideRequest,
@@ -32,6 +34,8 @@ import {
   userIdFromAuthResult,
   wrongClassCodesSoFar,
   type Caller,
+  type ClassCodeGate,
+  type GuessOutcome,
 } from '@/lib/request-identity'
 
 // ── The database and sign-in service, replaced for the route tests further down ──
@@ -48,15 +52,29 @@ const db = vi.hoisted(() => ({
     error: unknown
   }>,
   cohortLookups: 0,
+  /** The query steps of the latest cohort lookup, in order: select, eq, abortSignal, ... */
+  cohortLookupSteps: [] as string[],
+}))
+
+// The sign-up gate builds its own database client. Replaced, so these tests never reach a real database.
+vi.mock('@/lib/auth-gating', () => ({
+  resolveSignupGate: async (inviteToken?: string) => ({ allowed: !!inviteToken, reason: inviteToken ? 'invite_valid' : 'invite_required' }),
 }))
 
 vi.mock('@/lib/supabase-admin', () => {
   const query = (table: string) => {
     const chain: Record<string, unknown> = {}
-    for (const step of ['select', 'eq', 'in', 'limit', 'order', 'abortSignal']) chain[step] = () => chain
+    const steps: string[] = []
+    for (const step of ['select', 'eq', 'in', 'limit', 'order', 'abortSignal']) {
+      chain[step] = () => {
+        steps.push(step)
+        return chain
+      }
+    }
     const answer = () => {
       if (table === 'cohorts') {
         db.cohortLookups++
+        db.cohortLookupSteps = steps
         return db.cohortLookup()
       }
       return Promise.resolve({ data: null, error: null })
@@ -454,7 +472,12 @@ describe('who a request is counted against', () => {
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
     const caller = await callers.resolve(headersFor(address, `Bearer ${token('x')} ${token('y')}`))
-    expect(caller.kind).toBe('unverified')
+    expect(caller).toEqual({ kind: 'unverified', key: `ip:${address}`, ambiguous: true })
+    expect(await callers.resolve(headersFor(address, `Bearer ${'a'.repeat(9000)}`))).toEqual({
+      kind: 'unverified',
+      key: `ip:${address}`,
+      ambiguous: true,
+    })
     expect(verifyToken).not.toHaveBeenCalled()
   })
 
@@ -946,6 +969,19 @@ describe('deciding a request', () => {
     expect(usedSoFar(`ip:${address}:/api/cohorts/join:write`)).toBe(1)
   })
 
+  it('a read sent with a header the limiter declined to read (two tokens, or far too long) is held to thirty as well', async () => {
+    const address = freshAddress()
+    const declined = async (): Promise<Caller> => ({ kind: 'unverified', key: `ip:${address}`, ambiguous: true })
+    const verdicts = []
+    for (let i = 0; i < 35; i++) verdicts.push(await run('/api/auth/resolve-route', 'GET', address, declined))
+    expect(verdicts.filter((v) => v?.allowed)).toHaveLength(30)
+    // A write with such a header is refused outright, as for any token that was not checked.
+    expect((await run('/api/cohorts/join', 'POST', address, declined))?.allowed).toBe(false)
+    // A token that simply could not be checked right now still reads under the school's allowance.
+    const unchecked = await run('/api/learner/dashboard-data', 'GET', address, asUnverified(address))
+    expect(unchecked).toMatchObject({ allowed: true, limit: RATE_LIMIT_SHARED_READ.limit })
+  })
+
   it('still serves reads when a token could not be checked', async () => {
     const address = freshAddress()
     expect((await run('/api/learner/dashboard-data', 'GET', address, asUnverified(address)))?.allowed).toBe(true)
@@ -967,92 +1003,131 @@ describe('deciding a request', () => {
 })
 
 describe('wrong class codes', () => {
-  const wrong = (headers: Headers, code: string, scope?: string) => {
-    const guess = beginClassCodeCheck(headers, code, { scope })
-    if (guess.allowed) guess.settle('wrong')
-    return guess.allowed
+  type Options = { scope?: string; now?: () => number }
+  const settle = (gate: ClassCodeGate, outcome: GuessOutcome) => {
+    if (gate.verdict === 'check') gate.settle(outcome)
   }
+  /** Send one code and report it wrong. Returns what the gate said. */
+  const wrong = (headers: Headers, code: string, options?: Options) => {
+    const gate = beginClassCodeCheck(headers, code, options)
+    settle(gate, 'wrong')
+    return gate.verdict
+  }
+  const right = (headers: Headers, code: string, options?: Options) => {
+    const gate = beginClassCodeCheck(headers, code, options)
+    settle(gate, 'right')
+    return gate.verdict
+  }
+  const verdict = (headers: Headers, code: string, options?: Options) => beginClassCodeCheck(headers, code, options).verdict
 
   it('thirty different wrong class codes from one address, whoever sends them, then no more tries', () => {
     const headers = headersFor(freshAddress())
-    for (let i = 0; i < 30; i++) expect(wrong(headers, `WRONG${i}`)).toBe(true)
-    expect(beginClassCodeCheck(headers, 'ANOTHER1').allowed).toBe(false)
+    for (let i = 0; i < 30; i++) expect(wrong(headers, `WRONG${i}`)).toBe('check')
+    expect(verdict(headers, 'ANOTHER1')).toBe('refused')
     expect(wrongClassCodesSoFar(headers)).toBe(30)
     // Another address is not affected.
-    expect(beginClassCodeCheck(headersFor(freshAddress()), 'ANOTHER1').allowed).toBe(true)
+    expect(verdict(headersFor(freshAddress()), 'ANOTHER1')).toBe('check')
   })
 
   it('a right answer costs nothing, and neither does a database that could not answer', () => {
     const headers = headersFor(freshAddress())
     for (let i = 0; i < 500; i++) {
-      const guess = beginClassCodeCheck(headers, 'K3P9XMQ7')
-      expect(guess.allowed).toBe(true)
-      guess.settle(i % 2 ? 'right' : 'unknown')
+      const gate = beginClassCodeCheck(headers, i % 2 ? 'K3P9XMQ7' : `OUTAGE${i}`)
+      expect(gate.verdict).toBe('check')
+      settle(gate, i % 2 ? 'right' : 'unknown')
     }
     expect(wrongClassCodesSoFar(headers)).toBe(0)
   })
 
   it('thirty pupils copying the same typo from the board are one wrong try, and the corrected code works at once', () => {
     const headers = headersFor(freshAddress())
-    // One after another, and all at the same moment.
-    for (let i = 0; i < 30; i++) expect(wrong(headers, 'K3P9XMQ1')).toBe(true)
-    const together = Array.from({ length: 30 }, () => beginClassCodeCheck(headers, ' k3p9xmq1 '))
-    expect(together.every((g) => g.allowed)).toBe(true)
-    together.forEach((g) => g.settle('wrong'))
+    // All at the same moment: they share one place and one count.
+    const together = Array.from({ length: 30 }, (_, i) => beginClassCodeCheck(headers, i % 2 ? 'K3P9XMQ1' : ' k3p9xmq1 '))
+    expect(together.every((g) => g.verdict === 'check')).toBe(true)
+    together.forEach((g) => settle(g, 'wrong'))
+    expect(wrongClassCodesSoFar(headers)).toBe(1)
+    // And one after another: it is already known to be wrong, so it is answered without another lookup.
+    for (let i = 0; i < 30; i++) expect(verdict(headers, 'K3P9XMQ1')).toBe('wrong')
     expect(wrongClassCodesSoFar(headers)).toBe(1)
     // The teacher corrects it: the right code goes straight through, for everyone.
     const corrected = Array.from({ length: 30 }, () => beginClassCodeCheck(headers, 'K3P9XMQ7'))
-    expect(corrected.every((g) => g.allowed)).toBe(true)
-    corrected.forEach((g) => g.settle('right'))
-    // And 29 more different wrong codes are still available before the limit.
-    for (let i = 0; i < 29; i++) expect(wrong(headers, `OTHER${i}`)).toBe(true)
-    expect(beginClassCodeCheck(headers, 'ONEMORE').allowed).toBe(false)
-    // A code already known to be wrong can be sent again without a place: it tells a guesser nothing new.
-    expect(beginClassCodeCheck(headers, 'K3P9XMQ1').allowed).toBe(true)
+    expect(corrected.every((g) => g.verdict === 'check')).toBe(true)
+    corrected.forEach((g) => settle(g, 'right'))
+    // 29 more different wrong codes are still available before the limit.
+    for (let i = 0; i < 29; i++) expect(wrong(headers, `OTHER${i}`)).toBe('check')
+    expect(verdict(headers, 'ONEMORE')).toBe('refused')
+  })
+
+  it('once one pupil has the class code right, the rest of the school gets through whatever is on the wrong count', () => {
+    const headers = headersFor(freshAddress())
+    let clock = Date.now()
+    const now = () => clock
+    expect(right(headers, 'K3P9XMQ7', { now, scope: 'jss-1a' })).toBe('check')
+    // Thirty different mistakes, from the join page and from class pages: the count is full.
+    for (let i = 0; i < 30; i++) expect(wrong(headers, `MISTAKE${i}`, { now, scope: i % 2 ? 'jss-1a' : undefined })).toBe('check')
+    expect(verdict(headers, 'NEVERSEEN', { now, scope: 'jss-1a' })).toBe('refused')
+    // The code that was right still goes to the check, for as many pupils as send it.
+    for (let i = 0; i < 200; i++) expect(right(headers, ' k3p9xmq7', { now, scope: 'jss-1a' })).toBe('check')
+    // It is remembered for this class only, and for ten minutes.
+    expect(verdict(headers, 'K3P9XMQ7', { now, scope: 'jss-1b' })).toBe('refused')
+    clock += 61_000
+    expect(wrongClassCodesSoFar(headers, now)).toBe(0)
+    clock += 10 * 60_000
+    for (let i = 0; i < 30; i++) wrong(headers, `LATER${i}`, { now })
+    expect(verdict(headers, 'K3P9XMQ7', { now, scope: 'jss-1a' })).toBe('refused')
+  })
+
+  it('a remembered code that stops being right (the teacher changed it) is counted as wrong like any other', () => {
+    const headers = headersFor(freshAddress())
+    expect(right(headers, 'OLDCODE1')).toBe('check')
+    expect(wrong(headers, 'OLDCODE1')).toBe('check')
+    expect(wrongClassCodesSoFar(headers)).toBe(1)
+    expect(verdict(headers, 'OLDCODE1')).toBe('wrong')
   })
 
   it('the same text tried against two classes is two guesses', () => {
     const headers = headersFor(freshAddress())
-    wrong(headers, 'SAMETEXT', 'cohort-a')
-    wrong(headers, 'SAMETEXT', 'cohort-b')
+    wrong(headers, 'SAMETEXT', { scope: 'cohort-a' })
+    wrong(headers, 'SAMETEXT', { scope: 'cohort-b' })
     wrong(headers, 'SAMETEXT')
     expect(wrongClassCodesSoFar(headers)).toBe(3)
   })
 
-  it('a wrong code stops counting a minute after it was sent', () => {
+  it('across a minute boundary, sending the same wrong codes again buys nothing', () => {
     const headers = headersFor(freshAddress())
     let clock = Date.now()
     const now = () => clock
-    for (let i = 0; i < 30; i++) {
-      const guess = beginClassCodeCheck(headers, `OLD${i}`, { now })
-      guess.settle('wrong')
-    }
-    expect(beginClassCodeCheck(headers, 'NEWER', { now }).allowed).toBe(false)
-    clock += 61_000
+    for (let i = 0; i < 30; i++) expect(wrong(headers, `ROUND${i}`, { now })).toBe('check')
+    // At second 59 the same thirty are sent again: no lookups, and the minute is not restarted for a guesser's benefit.
+    clock += 59_000
+    for (let i = 0; i < 30; i++) expect(verdict(headers, `ROUND${i}`, { now })).toBe('wrong')
+    expect(verdict(headers, 'DIFFERENT', { now })).toBe('refused')
+    // At second 61 the first minute's thirty have run out, and that is all: thirty more, not sixty.
+    clock += 2_000
     expect(wrongClassCodesSoFar(headers, now)).toBe(0)
-    expect(beginClassCodeCheck(headers, 'NEWER', { now }).allowed).toBe(true)
+    const next = Array.from({ length: 40 }, (_, i) => wrong(headers, `NEXT${i}`, { now }))
+    expect(next.filter((v) => v === 'check')).toHaveLength(30)
   })
 
   it('sixty different guesses sent at the same moment: thirty get a look, before any answer is in', () => {
     const headers = headersFor(freshAddress())
     const guesses = Array.from({ length: 60 }, (_, i) => beginClassCodeCheck(headers, `GUESS${i}`))
     // Nothing has been settled yet: the limit holds on tries in progress, not only on finished ones.
-    expect(guesses.filter((g) => g.allowed)).toHaveLength(30)
-    guesses.forEach((g) => g.settle('wrong'))
-    expect(beginClassCodeCheck(headers, 'GUESS99').allowed).toBe(false)
+    expect(guesses.filter((g) => g.verdict === 'check')).toHaveLength(30)
+    expect(guesses.filter((g) => g.verdict === 'refused')).toHaveLength(30)
+    guesses.forEach((g) => settle(g, 'wrong'))
+    expect(verdict(headers, 'GUESS99')).toBe('refused')
   })
 
   it('a class of 1,000 sending the same right code at the same moment is one try, and all get through', () => {
     const headers = headersFor(freshAddress())
     // 29 wrong tries are already on the count.
     for (let i = 0; i < 29; i++) wrong(headers, `EARLIER${i}`)
-    const guesses = Array.from({ length: 1000 }, (_, i) =>
-      beginClassCodeCheck(headers, i % 2 ? 'k3p9xmq7' : ' K3P9XMQ7 ')
-    )
-    expect(guesses.every((g) => g.allowed)).toBe(true)
-    guesses.forEach((g) => g.settle('right'))
+    const guesses = Array.from({ length: 1000 }, (_, i) => beginClassCodeCheck(headers, i % 2 ? 'k3p9xmq7' : ' K3P9XMQ7 '))
+    expect(guesses.every((g) => g.verdict === 'check')).toBe(true)
+    guesses.forEach((g) => settle(g, 'right'))
     // The place is given back: one more different code may still be tried.
-    expect(beginClassCodeCheck(headers, 'DIFFERENT').allowed).toBe(true)
+    expect(verdict(headers, 'DIFFERENT')).toBe('check')
   })
 
   it('slow lookups do not reopen the door: places are held well past the point a lookup is cancelled', () => {
@@ -1060,54 +1135,99 @@ describe('wrong class codes', () => {
     let clock = Date.now()
     const now = () => clock
     const stuck = Array.from({ length: 30 }, (_, i) => beginClassCodeCheck(headers, `STUCK${i}`, { now }))
-    expect(stuck.every((g) => g.allowed)).toBe(true)
+    expect(stuck.every((g) => g.verdict === 'check')).toBe(true)
     // Half a minute on, with every lookup still unanswered, nothing more is let in.
     clock += 31_000
-    expect(beginClassCodeCheck(headers, 'LATER', { now }).allowed).toBe(false)
+    expect(verdict(headers, 'LATER', { now })).toBe('refused')
     // A route cancels its lookup long before a place could run out.
     expect(CLASS_CODE_LOOKUP_DEADLINE_MS).toBeLessThan(31_000)
     expect(source('app/api/cohorts/join/route.ts')).toContain('.abortSignal(AbortSignal.timeout(CLASS_CODE_LOOKUP_DEADLINE_MS))')
     // When the answers do come in, they are all counted.
-    stuck.forEach((g) => g.settle('wrong'))
+    stuck.forEach((g) => settle(g, 'wrong'))
     expect(wrongClassCodesSoFar(headers, now)).toBe(30)
+  })
+
+  it('a place is held from the latest request for a code, not the first', () => {
+    const headers = headersFor(freshAddress())
+    let clock = Date.now()
+    const now = () => clock
+    beginClassCodeCheck(headers, 'SHARED', { now })
+    clock += 50_000
+    // A second request for the same code, and 29 other codes, all still unanswered.
+    beginClassCodeCheck(headers, 'SHARED', { now })
+    for (let i = 0; i < 29; i++) beginClassCodeCheck(headers, `PENDING${i}`, { now })
+    // 65 seconds after the first request, 15 after the second: the shared place is still held.
+    clock += 15_000
+    expect(verdict(headers, 'NOROOM', { now })).toBe('refused')
   })
 
   it('settling twice counts once; a try that never reports back gives its place up after a minute', () => {
     const headers = headersFor(freshAddress())
     const guess = beginClassCodeCheck(headers, 'ONCE')
-    guess.settle('wrong')
-    guess.settle('wrong')
+    settle(guess, 'wrong')
+    settle(guess, 'wrong')
     expect(wrongClassCodesSoFar(headers)).toBe(1)
 
     const other = headersFor(freshAddress())
     let clock = Date.now()
     const now = () => clock
     for (let i = 0; i < 30; i++) beginClassCodeCheck(other, `LOST${i}`, { now })
-    expect(beginClassCodeCheck(other, 'NEXT', { now }).allowed).toBe(false)
+    expect(verdict(other, 'NEXT', { now })).toBe('refused')
     clock += 61_000
-    expect(beginClassCodeCheck(other, 'NEXT', { now }).allowed).toBe(true)
+    expect(verdict(other, 'NEXT', { now })).toBe('check')
   })
 
-  it('a try that reports back late is still counted, and does not take the place of a newer try for the same code', () => {
+  it('a try that reports back late does not take the place of a newer try for the same code, whatever it reports', () => {
+    for (const lateAnswer of ['unknown', 'right', 'wrong'] as const) {
+      const headers = headersFor(freshAddress())
+      let clock = Date.now()
+      const now = () => clock
+      const old = beginClassCodeCheck(headers, 'SLOWCODE', { now })
+      clock += 61_000
+      // The old place has run out. A new try for the same code, and 29 others, fill every place.
+      const newer = beginClassCodeCheck(headers, 'SLOWCODE', { now })
+      const others = Array.from({ length: 29 }, (_, i) => beginClassCodeCheck(headers, `FILL${i}`, { now }))
+      expect(newer.verdict, lateAnswer).toBe('check')
+      expect(others.every((g) => g.verdict === 'check')).toBe(true)
+      expect(verdict(headers, 'NOROOM', { now })).toBe('refused')
+
+      // The old try finally reports back.
+      settle(old, lateAnswer)
+      expect(wrongClassCodesSoFar(headers, now), lateAnswer).toBe(lateAnswer === 'wrong' ? 1 : 0)
+      // The newer try for the same code still holds its place: thirty places are still in use.
+      expect(verdict(headers, 'NOROOM', { now }), lateAnswer).toBe('refused')
+
+      // Once the newer try and the others answer (all right), places are free again.
+      settle(newer, 'right')
+      others.forEach((g) => settle(g, 'right'))
+      expect(verdict(headers, 'ROOMNOW', { now }), lateAnswer).toBe('check')
+    }
+  })
+
+  it('text that cannot be a code is answered "wrong" without a lookup, and nothing of it is kept', () => {
     const headers = headersFor(freshAddress())
-    let clock = Date.now()
+    for (const impossible of ['', '   ', 'A'.repeat(MAX_CLASS_CODE_LENGTH + 1), 'B'.repeat(1_000_000)]) {
+      expect(verdict(headers, impossible)).toBe('wrong')
+    }
+    expect(wrongClassCodesSoFar(headers)).toBe(0)
+    // The longest text a code can be is still checked.
+    expect(wrong(headers, 'C'.repeat(MAX_CLASS_CODE_LENGTH))).toBe('check')
+    expect(wrongClassCodesSoFar(headers)).toBe(1)
+    expect(source('supabase/schema/schema_snapshot.sql')).toContain(`access_code character varying(${MAX_CLASS_CODE_LENGTH})`)
+  })
+
+  it('records of addresses that have gone quiet are cleared within a couple of minutes, however little traffic there is', () => {
+    // An hour ahead of every other test, so only this test's records are in play.
+    let clock = Date.now() + 60 * 60_000
     const now = () => clock
-    const old = beginClassCodeCheck(headers, 'SLOWCODE', { now })
-    clock += 61_000
-    // The old place has run out. A new try for the same code, and 29 others, fill every place.
-    const newer = beginClassCodeCheck(headers, 'SLOWCODE', { now })
-    const others = Array.from({ length: 29 }, (_, i) => beginClassCodeCheck(headers, `FILL${i}`, { now }))
-    expect(newer.allowed && others.every((g) => g.allowed)).toBe(true)
-    expect(beginClassCodeCheck(headers, 'NOROOM', { now }).allowed).toBe(false)
-    // The old try finally reports back as wrong.
-    old.settle('wrong')
-    expect(wrongClassCodesSoFar(headers, now)).toBe(1)
-    // The newer try still holds its place: there is still no room for another code.
-    expect(beginClassCodeCheck(headers, 'NOROOM', { now }).allowed).toBe(false)
-    newer.settle('wrong')
-    others.forEach((g) => g.settle('right'))
-    // Now 29 places are free again (one wrong code is on the count).
-    expect(beginClassCodeCheck(headers, 'ROOMNOW', { now }).allowed).toBe(true)
+    const quiet = headersFor(freshAddress())
+    wrong(quiet, 'ONETYPO', { now })
+    expect(addressesWithGuesses()).toBe(1)
+    // Two minutes later a single request from somewhere else is enough to clear it.
+    clock += 2 * 60_000
+    const elsewhere = beginClassCodeCheck(headersFor(freshAddress()), 'ANYCODE', { now })
+    settle(elsewhere, 'unknown')
+    expect(addressesWithGuesses()).toBe(0)
   })
 
   it('every route that checks a class code takes a place first and reports what happened', () => {
@@ -1120,6 +1240,8 @@ describe('wrong class codes', () => {
       const begin = text.indexOf('beginClassCodeCheck(request.headers')
       expect(begin, path).toBeGreaterThan(-1)
       expect(text.indexOf('guess.settle(', begin), path).toBeGreaterThan(begin)
+      // "Too many tries" is answered before anything is compared: otherwise every guess would still get an answer.
+      expect(text.indexOf("guess.verdict === 'refused'", begin), path).toBeLessThan(text.indexOf('guess.settle(', begin))
     }
   })
 
@@ -1213,8 +1335,10 @@ describe('the routes themselves', () => {
     expect(res.status).toBe(409)
     expect(JSON.stringify(await res.json())).toContain('more than one class')
     expect(wrongClassCodesSoFar(headersFor(address))).toBe(0)
-    // The lookup must be able to see that there are two: it may not ask for just the first.
-    expect(source('app/api/cohorts/join/route.ts')).not.toMatch(/\.limit\(1\)\s*\.maybeSingle\(\)/)
+    // The lookup must be able to see that there are two: it may not ask for just the first,
+    // however the query is put together. And it carries its deadline.
+    expect(db.cohortLookupSteps).not.toContain('limit')
+    expect(db.cohortLookupSteps).toEqual(['select', 'eq', 'abortSignal'])
   })
 
   it('joining from a class page: a blank never opens a class whose code was not saved, and odd input holds no place', async () => {
@@ -1255,6 +1379,11 @@ describe('the routes themselves', () => {
     }
 
     cohort.access_code = 'K3P9XMQ7'
+    // Global join: spaces alone are not a code either.
+    const lookupsBefore = db.cohortLookups
+    expect((await joinByCode(address, '   ')).status).not.toBe(200)
+    expect(db.cohortLookups).toBe(lookupsBefore)
+
     // Not text at all: refused before a place is taken, and nothing is left held.
     for (const odd of [12345, true, { code: 'K3P9XMQ7' }, ['K3P9XMQ7'], '  ']) {
       expect((await join(odd)).status, JSON.stringify(odd)).toBe(400)
@@ -1263,9 +1392,16 @@ describe('the routes themselves', () => {
     // A real wrong code is one wrong try, against this class.
     expect((await join('WRONG123')).status).toBe(400)
     expect(wrongClassCodesSoFar(headersFor(address))).toBe(1)
-    // Thirty different ones use the allowance up; the thirty-first is refused before it is compared.
+    // The same wrong code again is the same answer, still one wrong try.
+    expect((await join('wrong123 ')).status).toBe(400)
+    expect(wrongClassCodesSoFar(headersFor(address))).toBe(1)
+    // A megabyte of text is not a code: refused, and none of it is kept.
+    expect((await join('X'.repeat(1_000_000))).status).toBe(400)
+    expect(wrongClassCodesSoFar(headersFor(address))).toBe(1)
+    // Thirty different ones use the allowance up; the thirty-first is refused before it is compared,
+    // even though it is the right code: nobody at this address has got it right yet.
     for (let i = 0; i < 29; i++) expect((await join(`WRONG${i}`)).status).toBe(400)
-    expect((await join('K3P9XMQ0')).status).toBe(429)
+    expect((await join('K3P9XMQ7')).status).toBe(429)
   })
 
   it('the sign-up page\'s own lookups, 1,000 times from one school, through the routes\' own counters too', async () => {
@@ -1274,6 +1410,7 @@ describe('the routes themselves', () => {
     const address = freshAddress()
     const invite = 'dKF0y_c8nBxLpQzM4N6vHjK2RwTsPvXy'
     const statuses = new Set<number>()
+    const previews = new Set<number>()
     for (let i = 0; i < 1000; i++) {
       const check = await signupCheck(
         new NextRequest('https://www.sabitek.app/api/auth/signup-check', {
@@ -1287,10 +1424,13 @@ describe('the routes themselves', () => {
         { params: Promise.resolve({ token: invite }) }
       )
       statuses.add(check.status)
-      statuses.add(preview.status)
+      previews.add(preview.status)
+      if (i === 0) expect(await check.json()).toMatchObject({ allowed: true })
     }
-    // The pretend database knows no invites, so the answers are "no" and "not found": never "too many".
-    expect(statuses.has(429)).toBe(false)
+    // Every one of the thousand is answered: "yes, this invite opens sign-up", and (the pretend
+    // database holding no invites) "not found" for its details. Never "too many", never an error.
+    expect([...statuses]).toEqual([200])
+    expect([...previews]).toEqual([404])
   })
 
   it('a team-invite lookup for a link that is a class invite answers "not found" every time, never "too many"', async () => {
@@ -1354,6 +1494,17 @@ describe('the middleware', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a header carrying two tokens: reads stop at thirty, a write is refused, and the sign-in service is never asked', async () => {
+    const address = freshAddress()
+    const authorization = `Bearer ${token('mw-two-a')} ${token('mw-two-b')}`
+    const statuses: number[] = []
+    for (let i = 0; i < 33; i++) statuses.push((await call('/api/auth/resolve-route', { address, authorization })).status)
+    expect(statuses.filter((status) => status === 200)).toHaveLength(30)
+    expect(statuses.slice(30)).toEqual([429, 429, 429])
+    expect((await call('/api/quizzes/grade', { method: 'POST', address, authorization })).status).toBe(429)
+    expect(verifyMock.verify).not.toHaveBeenCalled()
   })
 
   it('reads sent with invented, expired or meaningless credentials stop at thirty, where a school signed out has 2,000', async () => {

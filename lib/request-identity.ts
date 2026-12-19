@@ -49,8 +49,12 @@ export type Caller =
    * expiry, or text that is not a token at all.
    */
   | { kind: 'address'; key: string; presented?: boolean }
-  /** A token that looks real but could not be checked right now. `retryAt` is when it is worth trying again. */
-  | { kind: 'unverified'; key: string; retryAt?: number }
+  /**
+   * A token that looks real but could not be checked right now; `retryAt` is
+   * when it is worth trying again. Or (`ambiguous`) a header the limiter
+   * declined to read: two token-shaped values, or far too long.
+   */
+  | { kind: 'unverified'; key: string; retryAt?: number; ambiguous?: boolean }
 
 /**
  * Token checks one address may have running or refused per minute, for each
@@ -237,7 +241,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     const unverified: Caller = { kind: 'unverified', key: `ip:${address}` }
 
     const { token, ambiguous } = sessionTokenOf(headers)
-    if (ambiguous) return unverified
+    if (ambiguous) return { ...unverified, ambiguous: true }
     if (!token) return headers.get('authorization')?.trim() ? refused : byAddress
     const expiresAt = tokenExpiry(token)
     // A token well past its expiry is refused by every handler, so its sender is signed out.
@@ -429,7 +433,10 @@ export async function decideRequest(
   // shared allowance is for a school reading while signed out; these requests
   // would each make the handler ask the sign-in service about a worthless
   // token, so they keep the old tight allowance.
-  const worthless = caller.kind === 'address' && caller.presented === true && allowance.bucket === 'read'
+  // The same goes for a header the limiter declined to read: nothing honest sends one.
+  const worthless =
+    allowance.bucket === 'read' &&
+    ((caller.kind === 'address' && caller.presented === true) || (caller.kind === 'unverified' && caller.ambiguous === true))
   const config = worthless ? RATE_LIMIT_STANDARD : allowance.config
   const bucket = worthless ? 'refused' : allowance.bucket
 
@@ -443,6 +450,8 @@ export async function decideRequest(
 
 /** Different wrong class codes one address may send per minute, across every route that checks one. */
 const CLASS_CODE_TRIES = RATE_LIMIT_STANDARD
+/** A class code in the database is at most 50 characters. Longer text cannot be one, and is never kept. */
+export const MAX_CLASS_CODE_LENGTH = 50
 /**
  * How long a route may spend looking a code up. The route cancels its lookup
  * at this point, so no lookup outlives the place it holds.
@@ -450,47 +459,107 @@ const CLASS_CODE_TRIES = RATE_LIMIT_STANDARD
 export const CLASS_CODE_LOOKUP_DEADLINE_MS = 8_000
 /** A try that never reported back stops holding its place after this long. Well past the lookup deadline. */
 const CHECK_HELD_FOR_MS = 60_000
-const SWEEP_ABOVE = 5000
-/** Addresses that may be part-way through guessing at once on one server. Past this, new ones are refused. */
+/** A code that was right is let through without a place for this long. It is still checked every time. */
+const RIGHT_REMEMBERED_FOR_MS = 10 * 60_000
+const MAX_RIGHT_REMEMBERED = 100
+const SWEEP_EVERY_MS = 60_000
+/** Addresses that may have guesses on record at once on one server. Past this, new ones are refused. */
 const MAX_ADDRESSES_GUESSING = 20_000
 
 interface Reservation {
   waiting: number
+  /** When the latest request for this code arrived. */
   since: number
 }
 interface AddressGuesses {
   /** Codes being checked right now. Identical codes share one place. */
   checking: Map<string, Reservation>
-  /** Codes already found wrong, and until when each one counts. */
+  /** Codes found wrong, and until when each one counts. */
   wrong: Map<string, number>
+  /** Codes found right, and until when each one is remembered. */
+  right: Map<string, number>
 }
 const guessesByAddress = new Map<string, AddressGuesses>()
+let lastSweep = 0
 
 function prune(state: AddressGuesses, at: number) {
   for (const [guess, entry] of state.checking) if (entry.since + CHECK_HELD_FOR_MS <= at) state.checking.delete(guess)
   for (const [guess, until] of state.wrong) if (until <= at) state.wrong.delete(guess)
+  for (const [guess, until] of state.right) if (until <= at) state.right.delete(guess)
+}
+
+function isEmpty(state: AddressGuesses): boolean {
+  return state.checking.size === 0 && state.wrong.size === 0 && state.right.size === 0
+}
+
+function sweep(at: number) {
+  lastSweep = at
+  for (const [address, state] of guessesByAddress) {
+    prune(state, at)
+    if (isEmpty(state)) guessesByAddress.delete(address)
+  }
+}
+
+/**
+ * The record for one address, with everything out of date removed. The only
+ * place a record is added, so the bound on addresses holds everywhere. Null
+ * when there is no record and none may be (or need be) made.
+ */
+function recordFor(address: string, at: number, create: boolean): AddressGuesses | null {
+  // Records of addresses that have gone quiet are cleared once a minute, however little traffic there is.
+  if (at - lastSweep >= SWEEP_EVERY_MS || at < lastSweep) sweep(at)
+  const existing = guessesByAddress.get(address)
+  if (existing) {
+    prune(existing, at)
+    return existing
+  }
+  if (!create) return null
+  if (guessesByAddress.size >= MAX_ADDRESSES_GUESSING) sweep(at)
+  if (guessesByAddress.size >= MAX_ADDRESSES_GUESSING) return null
+  const made: AddressGuesses = { checking: new Map(), wrong: new Map(), right: new Map() }
+  guessesByAddress.set(address, made)
+  return made
+}
+
+function dropIfEmpty(address: string) {
+  const state = guessesByAddress.get(address)
+  if (state && isEmpty(state)) guessesByAddress.delete(address)
 }
 
 /** How many different wrong class codes this address has on its count right now. */
 export function wrongClassCodesSoFar(headers: Headers, now: () => number = Date.now): number {
-  const state = guessesByAddress.get(addressOf(headers))
-  if (!state) return 0
-  prune(state, now())
-  return state.wrong.size
+  return recordFor(addressOf(headers), now(), false)?.wrong.size ?? 0
+}
+
+/** How many addresses have guesses on record. For tests. */
+export function addressesWithGuesses(): number {
+  return guessesByAddress.size
 }
 
 export type GuessOutcome = 'right' | 'wrong' | 'unknown'
 
+export type ClassCodeGate =
+  /** Too many different wrong codes from this address this minute: answer "too many tries". */
+  | { verdict: 'refused' }
+  /** Already found wrong this minute, or text that cannot be a code: answer "wrong" without looking it up. */
+  | { verdict: 'wrong' }
+  /** Look the code up, then call `settle` with what happened. */
+  | { verdict: 'check'; settle: (outcome: GuessOutcome) => void }
+
 /**
  * Guessing a class code (8 characters, about 40 bits) is limited by counting
  * DIFFERENT wrong codes per address, on one count for every route that checks
- * a code. A right answer costs nothing, so a whole class typing the correct
- * code is never slowed, while a group of accounts behind one address cannot
- * share out the guessing.
+ * a code. A group of accounts behind one address cannot share out the
+ * guessing, and a class typing its code is not slowed:
  *
- *  - The same wrong code counts once a minute however many people send it.
- *    Thirty pupils copying one typo from the board are one wrong try, not
- *    thirty, and the corrected code still works straight away.
+ *  - A right answer costs nothing, and a code that was right is remembered for
+ *    ten minutes: once one pupil at an address has got the class code right,
+ *    everyone else there with the same code goes straight to the check,
+ *    whatever is on the wrong count. (It is still checked each time.)
+ *  - The same wrong code counts once a minute however many people send it, and
+ *    is answered "wrong" without another lookup. Thirty pupils copying one
+ *    typo from the board are one wrong try, and the corrected code works
+ *    straight away.
  *  - A try takes its place BEFORE the code is looked up and gives it back when
  *    the answer is in. Otherwise many requests sent at the same moment would
  *    all see "29 wrong so far" and all get a look. Requests carrying the same
@@ -499,8 +568,11 @@ export type GuessOutcome = 'right' | 'wrong' | 'unknown'
  *    checks one cohort (its page or its id). The same text tried against two
  *    cohorts is two guesses.
  *
- * `settle` must be called with what happened: `wrong` is counted, `right` and
- * `unknown` (the database could not answer) are not.
+ * What it cannot do: tell a first correct code from a guess before looking.
+ * So after thirty different wrong codes from one address in a minute, a code
+ * nobody there has got right yet waits out the minute, right or not. Letting
+ * it through "if it is right" would answer every guess. Before this change a
+ * route allowed thirty tries a minute per address in total, right or wrong.
  *
  * Invite links are not counted like this. An invite token is 24 random bytes
  * (lib/crypto.ts): it cannot be guessed, and counting unknown ones only
@@ -516,62 +588,67 @@ export function beginClassCodeCheck(
   headers: Headers,
   code: string,
   options: { scope?: string; now?: () => number } = {}
-): { allowed: boolean; settle: (outcome: GuessOutcome) => void } {
+): ClassCodeGate {
   const now = options.now ?? Date.now
   const address = addressOf(headers)
-  const guess = `${options.scope ?? ''}:${code.trim().toUpperCase()}`
-  const refused = { allowed: false, settle: () => {} }
+  const typed = code.trim().toUpperCase()
+  // Nothing, or more than a code can hold: wrong without a lookup, and nothing is kept.
+  if (!typed || typed.length > MAX_CLASS_CODE_LENGTH) return { verdict: 'wrong' }
+  const guess = `${options.scope ?? ''}:${typed}`
 
-  let state = guessesByAddress.get(address)
-  if (state) prune(state, now())
-  if (!state) {
-    if (guessesByAddress.size > SWEEP_ABOVE) {
-      for (const [key, other] of guessesByAddress) {
-        prune(other, now())
-        if (other.checking.size === 0 && other.wrong.size === 0) guessesByAddress.delete(key)
+  const state = recordFor(address, now(), true)
+  if (!state) return { verdict: 'refused' }
+  if (state.wrong.has(guess)) return { verdict: 'wrong' }
+
+  // A code someone at this address got right in the last ten minutes needs no place.
+  const knownRight = state.right.has(guess)
+  let reservation: Reservation | null = null
+  if (!knownRight) {
+    const sameCode = state.checking.get(guess)
+    if (!sameCode) {
+      // Places in use: different wrong codes this minute, plus different codes being checked now.
+      let inUse = state.wrong.size
+      for (const key of state.checking.keys()) if (!state.wrong.has(key)) inUse++
+      if (inUse >= CLASS_CODE_TRIES.limit) {
+        dropIfEmpty(address)
+        return { verdict: 'refused' }
       }
     }
-    if (guessesByAddress.size >= MAX_ADDRESSES_GUESSING) return refused
-    state = { checking: new Map(), wrong: new Map() }
-    guessesByAddress.set(address, state)
+    reservation = sameCode ?? { waiting: 0, since: now() }
+    reservation.waiting++
+    // The place is held from the latest request for this code, not the first.
+    reservation.since = now()
+    if (!sameCode) state.checking.set(guess, reservation)
   }
-
-  const sameCode = state.checking.get(guess)
-  if (!sameCode && !state.wrong.has(guess)) {
-    // Places in use: different wrong codes this minute, plus different codes being checked now.
-    let inUse = state.wrong.size
-    for (const key of state.checking.keys()) if (!state.wrong.has(key)) inUse++
-    if (inUse >= CLASS_CODE_TRIES.limit) {
-      if (state.checking.size === 0 && state.wrong.size === 0) guessesByAddress.delete(address)
-      return refused
-    }
-  }
-
-  const reservation: Reservation = sameCode ?? { waiting: 0, since: now() }
-  reservation.waiting++
-  if (!sameCode) state.checking.set(guess, reservation)
 
   let settled = false
   return {
-    allowed: true,
+    verdict: 'check',
     settle(outcome) {
       if (settled) return
       settled = true
-      reservation.waiting--
-      let current = guessesByAddress.get(address)
-      // Give the place back only if it is still this try's own: a try that reports
-      // back late must not take away the place of a newer try for the same code.
-      if (current && current.checking.get(guess) === reservation && reservation.waiting <= 0) {
-        current.checking.delete(guess)
-      }
-      if (outcome === 'wrong') {
-        if (!current) {
-          current = { checking: new Map(), wrong: new Map() }
-          guessesByAddress.set(address, current)
+      const at = now()
+      if (reservation) reservation.waiting--
+      // A wrong or right answer is recorded even if this address's record has been cleared meanwhile.
+      const current = recordFor(address, at, outcome !== 'unknown')
+      if (current) {
+        // Give the place back only if it is still this try's own: a try that reports
+        // back late must not take away the place of a newer try for the same code.
+        if (reservation && current.checking.get(guess) === reservation && reservation.waiting <= 0) {
+          current.checking.delete(guess)
         }
-        if (!current.wrong.has(guess)) current.wrong.set(guess, now() + CLASS_CODE_TRIES.windowSeconds * 1000)
+        if (outcome === 'wrong') {
+          current.right.delete(guess)
+          current.wrong.set(guess, at + CLASS_CODE_TRIES.windowSeconds * 1000)
+        } else if (outcome === 'right') {
+          current.wrong.delete(guess)
+          if (!current.right.has(guess) && current.right.size >= MAX_RIGHT_REMEMBERED) {
+            current.right.delete(current.right.keys().next().value as string)
+          }
+          current.right.set(guess, at + RIGHT_REMEMBERED_FOR_MS)
+        }
       }
-      if (current && current.checking.size === 0 && current.wrong.size === 0) guessesByAddress.delete(address)
+      dropIfEmpty(address)
     },
   }
 }

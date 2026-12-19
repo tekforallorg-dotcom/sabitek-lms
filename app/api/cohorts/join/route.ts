@@ -11,9 +11,11 @@ import { beginClassCodeCheck, CLASS_CODE_LOOKUP_DEADLINE_MS, type GuessOutcome }
 const joinByCodeSchema = z.object({
   access_code: z
     .string()
+    // Trim first: spaces alone are not a code.
+    .trim()
     .min(1, 'Access code is required')
     .max(32, 'Access code is too long')
-    .transform((v) => v.trim().toUpperCase()),
+    .transform((v) => v.toUpperCase()),
 })
 
 /**
@@ -39,8 +41,12 @@ export async function POST(request: NextRequest) {
     // The try takes its place before the lookup, so requests sent together
     // cannot all slip under the limit.
     const guess = beginClassCodeCheck(request.headers, access_code)
-    if (!guess.allowed) {
+    if (guess.verdict === 'refused') {
       return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
+    }
+    if (guess.verdict === 'wrong') {
+      // Found wrong a moment ago from this address: the same answer, without asking the database again.
+      return ApiErrors.badRequest('Invalid access code. Please check and try again.')
     }
 
     // Find cohort by access code

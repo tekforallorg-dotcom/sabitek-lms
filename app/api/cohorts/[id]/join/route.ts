@@ -214,11 +214,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // Validate code (case-insensitive comparison). Wrong codes are counted
         // per address across every way of joining by code.
         const guess = beginClassCodeCheck(request.headers, input.access_code, { scope: cohort.id })
-        if (!guess.allowed) {
+        if (guess.verdict === 'refused') {
           return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
         }
-        const rightCode = cohort.access_code.trim().toLowerCase() === input.access_code.trim().toLowerCase()
-        guess.settle(rightCode ? 'right' : 'wrong')
+        const rightCode =
+          guess.verdict === 'check' && cohort.access_code.trim().toLowerCase() === input.access_code.trim().toLowerCase()
+        if (guess.verdict === 'check') guess.settle(rightCode ? 'right' : 'wrong')
         if (!rightCode) {
           return ApiErrors.badRequest('Invalid access code')
         }

@@ -69,11 +69,11 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'That access code is not correct' }, { status: 400 })
       }
       const guess = beginClassCodeCheck(request.headers, typed, { scope: cohort.id })
-      if (!guess.allowed) {
+      if (guess.verdict === 'refused') {
         return NextResponse.json({ error: 'Too many wrong tries. Wait a minute and try again.' }, { status: 429 })
       }
-      const rightCode = typed.toUpperCase() === configured.toUpperCase()
-      guess.settle(rightCode ? 'right' : 'wrong')
+      const rightCode = guess.verdict === 'check' && typed.toUpperCase() === configured.toUpperCase()
+      if (guess.verdict === 'check') guess.settle(rightCode ? 'right' : 'wrong')
       if (!rightCode) {
         return NextResponse.json({ error: 'That access code is not correct' }, { status: 400 })
       }
