@@ -135,8 +135,24 @@ describe('reading a class list', () => {
     ])
     // A pupil with one name, written with an empty second cell.
     expect(parseClassList('Fatima,').rows).toEqual([{ firstName: 'Fatima', lastName: '' }])
-    // Pasted from a spreadsheet, a comma inside a cell is part of the cell.
-    expect(parseClassList('Amina\tBello, Jr').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello, Jr' }])
+    // Names with hyphens, apostrophes (straight or curly), full stops and accents are names.
+    expect(names("Mary-Jane O'Neil\nChukwu’emeka Obi\nA. B. Ade\nỌlá Adébáyò\n'Tunde Bakare")).toEqual([
+      "Mary-Jane O'Neil",
+      'Chukwu’emeka Obi',
+      'A. B. Ade',
+      'Ọlá Adébáyò',
+      "'Tunde Bakare",
+    ])
+    // A list typed with numbers or bullets in front of the names.
+    expect(names('1. Amina Bello\n2.Chinedu Okafor\n3) Fatima Yusuf\n04 Musa Ade\n- Ngozi Eze\n•\tTunde\tBakare\n* Ada Obi')).toEqual([
+      'Amina Bello',
+      'Chinedu Okafor',
+      'Fatima Yusuf',
+      'Musa Ade',
+      'Ngozi Eze',
+      'Tunde Bakare',
+      'Ada Obi',
+    ])
   })
 
   it('ignores a row number in front of a name', () => {
@@ -156,6 +172,13 @@ describe('reading a class list', () => {
       { firstName: 'Mary Jane', lastName: 'Smith' },
       { firstName: 'Ade', lastName: '' },
     ])
+    // A surname with an empty first-name cell beside it has no first name: it is not made into "Yusuf".
+    const missing = parseClassList('Bello,Amina\nYusuf,\nOkafor,Chinedu', { lastNameFirst: true })
+    expect(missing.rows.map(fullName)).toEqual(['Amina Bello', 'Chinedu Okafor'])
+    expect(missing.unread).toEqual([{ line: 'Yusuf,', reason: 'no_first_name' }])
+    // The other way round, an empty last-name cell is a pupil with one name.
+    expect(names(',Amina', true)).toEqual(['Amina'])
+    expect(names('Amina,')).toEqual(['Amina'])
   })
 
   it('takes names only: it does not take a register apart, and says so line by line', () => {
@@ -164,7 +187,9 @@ describe('reading a class list', () => {
       { line: '1,Bello,Amina,F', reason: 'columns' },
       { line: 'Amina Bello JSS One', reason: 'columns' },
     ])
-    // A heading row, however it is written, is never a pupil.
+    // A heading row, however it is written, is never a pupil; and a heading row anywhere means the text is
+    // a table, not a list of names, so nothing is read from it. In a table, two cells side by side might be
+    // a pupil and a parent.
     for (const heading of [
       'First Name,Surname',
       'Surname\tOther Name(s)',
@@ -173,20 +198,46 @@ describe('reading a class list', () => {
       'Names',
       'Pupil’s Name,Class',
       'Pupil\tParent\'s Name',
-      'S/N,Name',
       'Student,Class',
       'Name in full',
       'NAME OF PUPIL',
+      // Each of these is a heading for one reason only.
+      'S/N',
+      'S/No.',
+      'S.N',
+      'Surname/Last Name',
+      'Pupil Name,Favourite Colour',
+      'First,Last',
+      'Last,First',
+      'Boys,Girls',
+      'Sex\tAge',
+      'S/No\tBoys\tGirls',
+      '"Pupil Name","Parent Name"',
+      // The title over a list, and a heading over each half of it.
+      'Class List',
+      'PRIMARY FIVE',
+      'Junior Secondary School',
+      'List of pupils in JSS two',
+      'Boys',
     ]) {
       expect(notRead(heading), heading).toEqual([{ line: heading.replace(/\t/g, ' '), reason: 'heading' }])
-      // And a heading row anywhere means the text is a table, not a list of names: nothing is read from it,
-      // wherever the heading is. In a table, two cells side by side might be a pupil and a parent.
       for (const text of [`${heading}\nAmina Bello\nChinedu Okafor`, `Amina Bello\n${heading}\nChinedu Okafor`]) {
         const parsed = parseClassList(text)
         expect(parsed.rows, text).toEqual([])
         expect(parsed.looksLikeRegister, text).toBe(true)
       }
     }
+    // A heading word inside a pupil's own name does not make a heading: the cell has another word in it.
+    expect(names('Marie Parent\nFirst Okafor\nGiven,Ade\nNamena Bello\nClassic Ade\nBlessing Class')).toEqual([
+      'Marie Parent',
+      'First Okafor',
+      'Given Ade',
+      'Namena Bello',
+      'Classic Ade',
+      'Blessing Class',
+    ])
+    // Nor does a heading word that is a person's name, standing alone.
+    expect(names('Christian\nJunior\nChristian,Okafor')).toEqual(['Christian', 'Junior', 'Christian Okafor'])
     expect(parseClassList('Amina Bello\nChinedu,JSS2').looksLikeRegister).toBe(false)
     // A class, a phone number or an admission number in a name cell: the line is not a name.
     expect(notRead('Chinedu,JSS2\nAmina,08012345678\n0803,Bello\nFatima Yusuf 2B\n12345\n---\n,,')).toEqual([
@@ -198,16 +249,28 @@ describe('reading a class list', () => {
       { line: '---', reason: 'not_a_name' },
       { line: ',,', reason: 'no_first_name' },
     ])
-    // A spreadsheet file's punctuation: quote marks, or commas and semicolons together.
-    expect(notRead('"Amina","Bello"\nAmina Bello,"12 Allen Road\nIkeja"\nAmina,Bello;JSS')).toEqual([
-      { line: '"Amina","Bello"', reason: 'punctuation' },
-      { line: 'Amina Bello,"12 Allen Road', reason: 'punctuation' },
-      { line: 'Ikeja"', reason: 'punctuation' },
+    // Other things a spreadsheet cell can hold that are not names.
+    expect(notRead('Amina Bello,amina@example.com\n#N/A\nAmina (Zainab) Bello\nAmina\tBello, Jr\nAmina,Bello;JSS')).toEqual([
+      { line: 'Amina Bello,amina@example.com', reason: 'not_a_name' },
+      { line: '#N/A', reason: 'not_a_name' },
+      { line: 'Amina (Zainab) Bello', reason: 'not_a_name' },
+      { line: 'Amina Bello, Jr', reason: 'not_a_name' },
       { line: 'Amina,Bello;JSS', reason: 'punctuation' },
     ])
     expect(notRead(',Bello')).toEqual([{ line: ',Bello', reason: 'no_first_name' }])
-    // A pupil whose name merely contains one of those words inside it is a pupil.
-    expect(names('Namena Bello\nClassic Ade\nSexton Obi')).toEqual(['Namena Bello', 'Classic Ade', 'Sexton Obi'])
+    // A sex column beside the names: the letter or word is not the pupil's other name.
+    expect(notRead('Amina Bello,F\nMusa Bello\tMale\nboy;Chinedu Okafor')).toEqual([
+      { line: 'Amina Bello,F', reason: 'not_a_name' },
+      { line: 'Musa Bello Male', reason: 'not_a_name' },
+      { line: 'boy;Chinedu Okafor', reason: 'not_a_name' },
+    ])
+    // Quote marks anywhere mean a spreadsheet file, where a cell can run over several lines and the lines
+    // in between look like names ("Ikeja"). Nothing is read from it.
+    for (const text of ['Amina Bello,"12 Allen Road\nIkeja\nLagos"', '"Amina","Bello"\nChinedu Okafor', 'Amina "Mimi" Bello\nChinedu Okafor']) {
+      const parsed = parseClassList(text)
+      expect(parsed.rows, text).toEqual([])
+      expect(parsed.looksLikeRegister, text).toBe(true)
+    }
   })
 
   it('every register Astra showed being misread now creates nothing it should not', () => {

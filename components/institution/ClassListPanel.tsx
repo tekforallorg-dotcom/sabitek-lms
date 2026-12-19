@@ -47,8 +47,8 @@ interface ClassList {
 /** Why a line of the list was not read, in the teacher's words. */
 const WHY_NOT_READ: Record<UnreadReason, string> = {
   columns: 'has more than two columns. Paste only the name columns.',
-  heading: 'looks like a heading or another column, not a name. Remove it.',
-  not_a_name: 'has something in it that is not a name (a class, a number).',
+  heading: 'is a heading row.',
+  not_a_name: 'has something in it that is not part of a name (a class, a number, an email address).',
   punctuation: 'has quote marks or mixed punctuation. Type the name plainly.',
   no_first_name: 'has no first name.',
 }
@@ -129,6 +129,10 @@ export default function ClassListPanel({
   /** The list is written surname first ("Bello Amina"). */
   const [lastNameFirst, setLastNameFirst] = useState(false)
   const parsed = useMemo(() => parseClassList(text, { lastNameFirst }), [text, lastNameFirst])
+  // The lines that made the reader take the text for a table: heading rows, and lines with quote marks.
+  const tableLines = parsed.looksLikeRegister
+    ? parsed.unread.filter((item) => item.reason === 'heading' || item.line.includes('"')).map((item) => item.line)
+    : []
   const site = typeof window === 'undefined' ? 'www.sabitek.app' : window.location.host
 
   const onFile = async (file: File | undefined) => {
@@ -164,8 +168,11 @@ export default function ClassListPanel({
   }
 
   const discardWaiting = () => {
-    // Put the names back in the box, so nothing typed is lost.
-    setText(discardPending(key).map((row) => fullName(row)).join('\n'))
+    // Put the names back in the box, so nothing typed is lost. They go back as they were read: first
+    // name, a tab, last name (so a first name of two words stays one), and "surnames first" is switched
+    // off, because these are now first names first whatever the pasted list was.
+    setLastNameFirst(false)
+    setText(discardPending(key).map((row) => `${row.firstName}\t${row.lastName}`).join('\n'))
     reload()
   }
 
@@ -363,9 +370,20 @@ export default function ClassListPanel({
             <div className="bg-red-50 border border-red-100 rounded-xl p-4 text-sm text-red-600 flex items-start gap-3">
               <AlertCircle className="w-5 h-5 flex-shrink-0" />
               <span>
-                This looks like a table with headings, so nothing was read from it. Paste only the pupils&apos; names:
-                in your spreadsheet, select the name cells (not the heading row, not the other columns), copy, and
-                paste here.
+                This looks like a table or a spreadsheet file (it has a heading row or quote marks in it), so nothing
+                was read from it. Paste only the pupils&apos; names: in your spreadsheet, select the name cells (not
+                the heading row, not the other columns), copy, and paste here.
+                {tableLines.length > 0 && (
+                  <span className="mt-2 block text-xs">
+                    {tableLines.length === 1 ? 'The line that looks like one:' : 'The lines that look like one:'}{' '}
+                    {tableLines.slice(0, 3).map((line, index) => (
+                      <span key={`${index}-${line}`} className="mr-2 font-mono break-all">
+                        {line}
+                      </span>
+                    ))}
+                    {tableLines.length > 3 && <span>and {tableLines.length - 3} more.</span>}
+                  </span>
+                )}
               </span>
             </div>
           )}
