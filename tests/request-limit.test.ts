@@ -22,6 +22,7 @@ import {
   MAX_CHECKS_RUNNING,
   VERIFY_BUDGET,
   VERIFY_GIVE_UP_MS,
+  VERIFY_UNANSWERED,
   VERIFY_WAIT_MS,
   addressOf,
   addressesWithGuesses,
@@ -532,27 +533,49 @@ describe('who a request is counted against', () => {
     const verifyToken = vi.fn(async (t: string) => `user-of-${t.slice(-12)}`)
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
-    for (let i = 0; i < VERIFY_BUDGET.limit + 500; i++) {
+    const PUPILS = 3000
+    for (let i = 0; i < PUPILS; i++) {
       const caller = await callers.resolve(signedIn(address, token(`arrival-${i}`)), 'read')
       expect(caller.kind).toBe('person')
     }
-    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 500)
+    expect(verifyToken).toHaveBeenCalledTimes(PUPILS)
   })
 
-  it('a check that the sign-in service could not answer is not held against the address', async () => {
-    const verifyToken = vi.fn(async () => {
-      throw new Error('down')
-    })
-    const callers = createCallerResolver({ verifyToken })
-    const address = freshAddress()
-    const kinds = new Set<string>()
-    for (let i = 0; i < VERIFY_BUDGET.limit + 10; i++) {
-      const caller = await callers.resolve(signedIn(address, token(`down-${i}`)), 'write')
-      kinds.add(`${caller.kind}:${caller.kind === 'unverified' ? !!caller.held : ''}`)
+  it('when the sign-in service stops answering, checking backs off for a few seconds instead of sending it every new token', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const verifyToken = vi.fn(async (): Promise<string | null> => {
+        throw new Error('429 from the sign-in service')
+      })
+      const callers = createCallerResolver({ verifyToken })
+      const address = freshAddress()
+      const seen: Caller[] = []
+      for (let i = 0; i < VERIFY_UNANSWERED.limit + 40; i++) {
+        seen.push(await callers.resolve(signedIn(address, token(`down-${i}`)), 'write'))
+      }
+      // Fifty were asked about. After that nothing more is sent until the window is over.
+      expect(verifyToken).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
+      // While it was still being tried, a token was simply "not checked": reads go on under the school's allowance.
+      expect(seen.slice(0, VERIFY_UNANSWERED.limit).every((c) => c.kind === 'unverified' && !c.held)).toBe(true)
+      // Once backing off, new tokens are held, and told when to try again: within fifteen seconds.
+      const held = seen.slice(VERIFY_UNANSWERED.limit)
+      expect(held.every((c) => c.kind === 'unverified' && c.held === true)).toBe(true)
+      const retryAt = held[0].kind === 'unverified' ? held[0].retryAt! : 0
+      expect(retryAt - Date.now()).toBeGreaterThan(0)
+      expect(retryAt - Date.now()).toBeLessThanOrEqual(VERIFY_UNANSWERED.windowSeconds * 1000)
+      // An outage is not a school sending bad credentials: nothing was counted as refused.
+      expect(usedSoFar(`verify-refused:write:${address}`)).toBe(0)
+      // Another kind of call from the same address is tried separately.
+      await callers.resolve(signedIn(address, token('down-read')), 'read')
+      expect(verifyToken).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit + 1)
+
+      // Sixteen seconds later it tries again, and when the service answers, pupils are confirmed as usual.
+      vi.setSystemTime(Date.now() + 16_000)
+      verifyToken.mockImplementation(async () => 'back-again')
+      expect(await callers.resolve(signedIn(address, token('down-later')), 'write')).toEqual({ kind: 'person', key: 'user:back-again' })
+    } finally {
+      vi.useRealTimers()
     }
-    // Not refused, so not counted: every one was asked about, and none is marked as worthless.
-    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 10)
-    expect([...kinds]).toEqual(['unverified:false'])
   })
 
   it('one address may have 3,000 checks running at once for one kind of call, and no more', async () => {
@@ -565,7 +588,8 @@ describe('who a request is counted against', () => {
     const waiting: Promise<Caller>[] = []
     for (let i = 0; i < MAX_CHECKS_PER_ADDRESS; i++) waiting.push(callers.resolve(signedIn(address, token(`many-${i}`)), 'read'))
     await until(() => callers.checking() === MAX_CHECKS_PER_ADDRESS)
-    expect((await callers.resolve(signedIn(address, token('many-extra')), 'read')).kind).toBe('unverified')
+    // One more is not started, and is held: it must not fall back on the large allowance for reads.
+    expect(await callers.resolve(signedIn(address, token('many-extra')), 'read')).toMatchObject({ kind: 'unverified', held: true })
     expect(verifyToken).toHaveBeenCalledTimes(MAX_CHECKS_PER_ADDRESS)
     // Another kind of call from the same address has its own room.
     void callers.resolve(signedIn(address, token('many-write')), 'write')
@@ -575,8 +599,11 @@ describe('who a request is counted against', () => {
     expect(giveUp.waits.every((w) => w.ms === VERIFY_GIVE_UP_MS)).toBe(true)
     giveUp.waits.forEach((w) => w.finish())
     await until(() => callers.checking() === 0)
-    void callers.resolve(signedIn(address, token('many-after')), 'read')
-    await until(() => verifyToken.mock.calls.length === MAX_CHECKS_PER_ADDRESS + 2)
+    // So many went unanswered that reads from this address now back off for a few seconds.
+    const after = await callers.resolve(signedIn(address, token('many-after')), 'read')
+    expect(after).toMatchObject({ kind: 'unverified', held: true })
+    expect(after.kind === 'unverified' && after.retryAt).toBeGreaterThan(Date.now())
+    expect(verifyToken).toHaveBeenCalledTimes(MAX_CHECKS_PER_ADDRESS + 1)
     await until(() => waits.length >= MAX_CHECKS_PER_ADDRESS)
     waits.forEach((w) => w.finish())
     await Promise.all(waiting)
@@ -595,7 +622,7 @@ describe('who a request is counted against', () => {
     }
     await until(() => callers.checking() === MAX_CHECKS_RUNNING)
     const next = await callers.resolve(signedIn(freshAddress(), token('one-too-many')), 'read')
-    expect(next.kind).toBe('unverified')
+    expect(next).toMatchObject({ kind: 'unverified', held: true })
     expect(verifyToken).toHaveBeenCalledTimes(MAX_CHECKS_RUNNING)
     await until(() => waits.length === MAX_CHECKS_RUNNING)
     waits.forEach((w) => w.finish())
@@ -1110,9 +1137,23 @@ describe('wrong class codes', () => {
     // The newer lookup answers first, wrong. Then the older one answers right (the code was changed in between).
     settle(newer, 'wrong')
     expect(wrongClassCodesSoFar(headers)).toBe(30)
+    // While the older lookup of that code is still out, the count is full: the code is refused like any other.
+    expect(verdict(headers, 'CHANGING')).toBe('refused')
+    expect(verdict(headers, 'ANOTHER')).toBe('refused')
     settle(older, 'right')
     expect(wrongClassCodesSoFar(headers)).toBe(30)
+    expect(verdict(headers, 'CHANGING')).toBe('refused')
     expect(verdict(headers, 'ANOTHER')).toBe('refused')
+
+    // Below a full count the same holds: once one lookup says wrong, a lookup still out does not buy another.
+    const fresh = headersFor(freshAddress())
+    const first = beginClassCodeCheck(fresh, 'CHANGING')
+    const second = beginClassCodeCheck(fresh, 'CHANGING')
+    settle(second, 'wrong')
+    expect(verdict(fresh, 'CHANGING')).toBe('wrong')
+    settle(first, 'unknown')
+    expect(verdict(fresh, 'CHANGING')).toBe('wrong')
+    expect(wrongClassCodesSoFar(fresh)).toBe(1)
   })
 
   it('the same text tried against two classes is two guesses', () => {
@@ -1522,17 +1563,63 @@ describe('the middleware', () => {
       const authorization = `Bearer ${token(`mw-pour-${i}`)}`
       statuses.push((await call('/api/auth/resolve-route', { address, authorization })).status)
     }
-    // Thirty reach the handler, as on the old limiter. The rest are refused here.
+    // Thirty reach the handler (the old limiter let five through here, thirty on most endpoints). The rest are refused.
     expect(statuses.filter((status) => status === 200)).toHaveLength(30)
     expect(statuses.filter((status) => status === 429)).toHaveLength(370)
     // And after the hundredth refused token, the sign-in service is not asked again this minute.
     expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
     // Another endpoint, same address, same flood: its reads are refused too once its thirty are used,
     // without one more call to the sign-in service.
+    const elsewhere: number[] = []
     for (let i = 0; i < 40; i++) {
-      await call('/api/learner/dashboard-data', { address, authorization: `Bearer ${token(`mw-pour-b-${i}`)}` })
+      const res = await call('/api/learner/dashboard-data', { address, authorization: `Bearer ${token(`mw-pour-b-${i}`)}` })
+      elsewhere.push(res.status)
     }
+    expect(elsewhere.slice(0, 30).every((status) => status === 200)).toBe(true)
+    expect(elsewhere.slice(30)).toEqual(Array(10).fill(429))
     expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
+  })
+
+  it('the same flood sent all at once, before any answer is in: every answer is counted, and then it stops', async () => {
+    const answers: Array<ReturnType<typeof deferred<string | null>>> = []
+    verifyMock.verify.mockImplementation(() => {
+      const d = deferred<string | null>()
+      answers.push(d)
+      return d.promise
+    })
+    const address = freshAddress()
+    const sent = Array.from({ length: 300 }, (_, i) =>
+      call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-burst-${i}`)}` })
+    )
+    await until(() => answers.length === 300)
+    // All 300 were asked about: nothing had been refused yet when they arrived.
+    answers.forEach((d) => d.resolve(null))
+    await Promise.all(sent)
+    expect(usedSoFar(`verify-refused:write:${address}`)).toBe(300)
+    // From here on nothing more is asked this minute, however many more arrive.
+    for (let i = 0; i < 50; i++) {
+      await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-burst-more-${i}`)}` })
+    }
+    expect(verifyMock.verify).toHaveBeenCalledTimes(300)
+  })
+
+  it('a sign-in service that answers "too many requests": fifty tries, then reads from that address are held to thirty until it recovers', async () => {
+    verifyMock.verify.mockRejectedValue(Object.assign(new Error('over_request_rate_limit'), { status: 429 }))
+    const address = freshAddress()
+    const statuses: number[] = []
+    for (let i = 0; i < 120; i++) {
+      const authorization = `Bearer ${token(`mw-degraded-${i}`)}`
+      statuses.push((await call('/api/learner/dashboard-data', { address, authorization })).status)
+    }
+    // Fifty were tried and served under the school's allowance. Then the limiter stops asking,
+    // and stops handing the handler requests whose tokens it could not check: thirty more, then none.
+    expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
+    expect(statuses.slice(0, 80).every((status) => status === 200)).toBe(true)
+    expect(statuses.slice(80)).toEqual(Array(40).fill(429))
+    // A pupil whose session was confirmed earlier would not be asked about again; and a write is asked to
+    // retry when the pause is over, not in a minute.
+    const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token('mw-degraded-w')}` })
+    expect(write.status).toBe(429)
   })
 
   it('a header carrying two tokens: reads stop at thirty, a write is refused, and the sign-in service is never asked', async () => {

@@ -71,8 +71,17 @@ export const VERIFY_BUDGET: RateLimitConfig = { limit: 100, windowSeconds: 60 }
 export const MAX_CHECKS_PER_ADDRESS = 3000
 /** Checks that may be running at once on one server, for all addresses together. */
 export const MAX_CHECKS_RUNNING = 5000
-/** A check that has not answered by now is given up on, so it stops holding a place. */
+/** A check that has not answered by now is given up on (and its request cancelled), so it stops holding a place. */
 export const VERIFY_GIVE_UP_MS = 10_000
+/**
+ * Checks that may go UNANSWERED for one address, per kind of call, before
+ * checking is paused for the rest of a short window. When the sign-in service
+ * is failing or refusing to answer, sending it every new token would only add
+ * to its trouble; this backs off and tries again a few seconds later. It is
+ * counted apart from refused tokens, so an outage is never mistaken for a
+ * school sending bad credentials.
+ */
+export const VERIFY_UNANSWERED: RateLimitConfig = { limit: 50, windowSeconds: 15 }
 
 const MAX_HEADER_LENGTH = 8192
 const MAX_REMEMBERED = 10_000
@@ -237,11 +246,15 @@ export function createCallerResolver(deps: CallerResolverDeps) {
       .then(
         (userId) => {
           remember(id, userId, expiresAt)
-          // Only a token the sign-in service refused is counted against the address.
+          // A token the sign-in service refused is counted against the address.
           if (userId === null) rateLimit(`verify-refused:${lane}`, VERIFY_BUDGET)
           return userId
         },
-        () => undefined
+        () => {
+          // No answer (an error, "too many requests", or nothing in time): counted apart, for backing off.
+          rateLimit(`verify-unanswered:${lane}`, VERIFY_UNANSWERED)
+          return undefined
+        }
       )
       .finally(() => {
         deadline.cancel()
@@ -279,16 +292,23 @@ export function createCallerResolver(deps: CallerResolverDeps) {
 
     let pending = inFlight.get(id)
     if (!pending) {
-      if (inFlight.size >= MAX_CHECKS_RUNNING) return unverified
       // Checking costs a call to the sign-in service. Each kind of call has its own
       // lane per address, so a flood of invented tokens at the AI endpoints, say,
       // does not stop new sessions being checked for quiz submissions.
       const lane = `${scope}:${address}`
-      // This address has had its allowance of refused tokens for the minute: no more
-      // unknown tokens are checked for it until then.
+      // Every way out of here without a check is `held`: the request must not then
+      // get the large shared allowance for reads, which would hand the handlers the
+      // very calls to the sign-in service this is holding back.
+      //
+      // This address has had its allowance of refused tokens for the minute.
       const spent = windowOf(`verify-refused:${lane}`)
       if (spent && spent.count >= VERIFY_BUDGET.limit) return { ...unverified, retryAt: spent.resetAt, held: true }
-      if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return unverified
+      // The sign-in service has not been answering for this address: back off for a few seconds.
+      const silent = windowOf(`verify-unanswered:${lane}`)
+      if (silent && silent.count >= VERIFY_UNANSWERED.limit) return { ...unverified, retryAt: silent.resetAt, held: true }
+      // Too many checks running already, for this address or for the whole server.
+      if (inFlight.size >= MAX_CHECKS_RUNNING) return { ...unverified, held: true }
+      if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return { ...unverified, held: true }
       pending = startCheck(id, token, expiresAt, lane)
     }
 
@@ -637,15 +657,19 @@ export function beginClassCodeCheck(
   const state = recordFor(address, now(), true)
   if (!state) return { verdict: 'refused' }
 
+  // Thirty different wrong codes are on the count: the same refusal for every code,
+  // whatever is known about it, including one that is being checked this moment.
+  if (state.wrong.size >= CLASS_CODE_TRIES.limit) return { verdict: 'refused' }
+  // Found wrong within the last minute: it still is, and needs no second lookup,
+  // even while an older lookup of the same code has yet to answer.
+  if (state.wrong.has(guess)) return { verdict: 'wrong' }
+
   const sameCode = state.checking.get(guess)
   if (!sameCode) {
     // Places in use: different wrong codes this minute, plus different codes being checked now.
     let inUse = state.wrong.size
     for (const key of state.checking.keys()) if (!state.wrong.has(key)) inUse++
-    // Full: the same answer for every code, whatever is known about it.
     if (inUse >= CLASS_CODE_TRIES.limit) return { verdict: 'refused' }
-    // Found wrong within the last minute: it still is, and needs no second lookup.
-    if (state.wrong.has(guess)) return { verdict: 'wrong' }
   }
 
   const reservation: Reservation = sameCode ?? { waiting: 0, since: now() }
