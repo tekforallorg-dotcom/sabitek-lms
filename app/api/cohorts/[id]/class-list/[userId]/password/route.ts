@@ -7,7 +7,7 @@ import { displaySignInName } from '@/lib/class-accounts'
 import {
   CLASS_LIST_STAFF,
   SEAT_HOLDING_STATUSES,
-  isClassAccountOf,
+  resettableClassAccount,
   loadClassListContext,
   newStartingPassword,
 } from '@/lib/class-accounts.server'
@@ -23,9 +23,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * usual "email me a reset link" cannot work: the pupil asks a teacher, and the
  * teacher does this.
  *
- * Only for accounts that were made from a class list of the same institution
- * and are in this cohort. It must never work on an ordinary account: that
- * would let staff take over anyone who joined one of their cohorts.
+ * Only for accounts that were made from a class list of the same institution,
+ * are in this cohort, and are still nothing more than a pupil (see
+ * resettableClassAccount). It must never work on an ordinary account, or on a
+ * class account that has since been given a staff role anywhere: that would
+ * let staff take over someone who holds more than a pupil's own work.
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
@@ -41,9 +43,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const access = await loadClassListContext(auth.user.id, cohortId, CLASS_LIST_STAFF)
     if (!access.ok) {
-      return access.reason === 'not_found'
-        ? ApiErrors.notFound('Cohort not found')
-        : ApiErrors.forbidden('You do not have access to this class list')
+      if (access.reason === 'not_found') return ApiErrors.notFound('Cohort not found')
+      if (access.reason === 'not_approved') return ApiErrors.forbidden('This organisation has not been approved yet')
+      return ApiErrors.forbidden('You do not have access to this class list')
     }
     const { institution } = access.context
 
@@ -56,7 +58,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .maybeSingle()
     if (!member) return ApiErrors.notFound('Pupil not found in this cohort')
 
-    const account = await isClassAccountOf(userId, institution.id)
+    const account = await resettableClassAccount(userId, institution.id)
     if (!account) {
       return ApiErrors.forbidden('Only class-list accounts can be given a new password here')
     }

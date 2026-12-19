@@ -3,13 +3,16 @@ import { z } from 'zod'
 import { requireUser } from '@/lib/api-auth'
 import { ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { displaySignInName, fullName, isClassEmail, sameName, schoolPart } from '@/lib/class-accounts'
+import { displaySignInName, fullName, nameKey, schoolPart } from '@/lib/class-accounts'
 import {
   CLASS_LIST_MANAGERS,
   CLASS_LIST_STAFF,
-  SEAT_HOLDING_STATUSES,
   createClassAccount,
+  findClassAccountByKey,
   loadClassListContext,
+  loadRoster,
+  newStartingPassword,
+  type ClassListAccess,
 } from '@/lib/class-accounts.server'
 
 // Creating an account takes a moment each (the password is hashed), so the
@@ -25,10 +28,17 @@ const createSchema = z.object({
       z.object({
         first_name: z.string().trim().min(1, 'A first name is required').max(60),
         last_name: z.string().trim().max(60).default(''),
+        /**
+         * Chosen by the page for this pupil in this upload, and sent again
+         * unchanged if the request has to be repeated. The same key never
+         * makes a second account.
+         */
+        key: z.string().uuid('Each pupil needs a key'),
       })
     )
     .min(1, 'Add at least one pupil')
-    .max(BATCH, `Send at most ${BATCH} pupils at a time`),
+    .max(BATCH, `Send at most ${BATCH} pupils at a time`)
+    .refine((pupils) => new Set(pupils.map((pupil) => pupil.key)).size === pupils.length, 'Each pupil needs their own key'),
   /** Create the account even when a pupil with the same name is already in the class. */
   allow_same_name: z.boolean().optional(),
 })
@@ -40,45 +50,10 @@ function privateJson(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 }
 
-interface ClassMember {
-  user_id: string
-  full_name: string
-  sign_in_name: string
-  status: string
-  joined_at: string | null
-}
-
-/** Everyone in the cohort who holds a seat, and which of them are class-list accounts. */
-async function loadMembers(cohortId: string): Promise<{ seatsUsed: number; classMembers: ClassMember[] } | null> {
-  const { data: members, error } = await supabaseAdmin
-    .from('cohort_members')
-    .select('user_id, status, joined_at')
-    .eq('cohort_id', cohortId)
-    .in('status', [...SEAT_HOLDING_STATUSES])
-  if (error || !members) return null
-
-  const classMembers: ClassMember[] = []
-  const ids = members.map((m) => m.user_id)
-  for (let i = 0; i < ids.length; i += 200) {
-    const { data: users, error: usersError } = await supabaseAdmin
-      .from('users')
-      .select('id, full_name, email')
-      .in('id', ids.slice(i, i + 200))
-    if (usersError || !users) return null
-    for (const user of users) {
-      if (!isClassEmail(user.email)) continue
-      const member = members.find((m) => m.user_id === user.id)!
-      classMembers.push({
-        user_id: user.id,
-        full_name: user.full_name ?? '',
-        sign_in_name: displaySignInName(user.email),
-        status: member.status,
-        joined_at: member.joined_at,
-      })
-    }
-  }
-  classMembers.sort((a, b) => a.full_name.localeCompare(b.full_name))
-  return { seatsUsed: members.length, classMembers }
+function refusal(access: Extract<ClassListAccess, { ok: false }>, forbidden: string) {
+  if (access.reason === 'not_found') return ApiErrors.notFound('Cohort not found')
+  if (access.reason === 'not_approved') return ApiErrors.forbidden('This organisation has not been approved yet')
+  return ApiErrors.forbidden(forbidden)
 }
 
 /**
@@ -93,25 +68,30 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     if ('error' in auth) return auth.error
 
     const access = await loadClassListContext(auth.user.id, cohortId, CLASS_LIST_STAFF)
-    if (!access.ok) {
-      return access.reason === 'not_found'
-        ? ApiErrors.notFound('Cohort not found')
-        : ApiErrors.forbidden('You do not have access to this class list')
-    }
+    if (!access.ok) return refusal(access, 'You do not have access to this class list')
     const { cohort, institution } = access.context
 
-    const members = await loadMembers(cohortId)
-    if (!members) return ApiErrors.internal('Could not load the class list')
+    const roster = await loadRoster(cohortId, institution.id)
+    if (!roster) return ApiErrors.internal('Could not load the class list')
 
     const manager = await loadClassListContext(auth.user.id, cohortId, CLASS_LIST_MANAGERS)
 
     return privateJson({
       school: schoolPart(institution.slug),
       school_name: institution.name,
-      can_create: manager.ok,
+      can_create: manager.ok && institution.status === 'approved',
       seat_limit: cohort.seat_limit,
-      seats_used: members.seatsUsed,
-      pupils: members.classMembers,
+      seats_used: roster.length,
+      pupils: roster
+        .filter((member) => member.class_account)
+        .map((member) => ({
+          user_id: member.user_id,
+          full_name: member.full_name,
+          sign_in_name: displaySignInName(member.email),
+          status: member.status,
+          joined_at: member.joined_at,
+        }))
+        .sort((a, b) => a.full_name.localeCompare(b.full_name)),
     })
   } catch (error) {
     console.error('GET class-list error:', error)
@@ -119,10 +99,37 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   }
 }
 
+type Row = { key: string; first_name: string; last_name: string }
 type RowResult =
-  | { first_name: string; last_name: string; status: 'created'; user_id: string; sign_in_name: string; password: string }
-  | { first_name: string; last_name: string; status: 'already_in_class'; sign_in_name: string | null }
-  | { first_name: string; last_name: string; status: 'class_full' | 'failed' }
+  /** `again` is true when the account was made by an earlier request and has been given a fresh password now. */
+  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string; again: boolean })
+  /** Made by an earlier request, and the pupil has signed in since: no password is shown or changed. */
+  | (Row & { status: 'already_created'; user_id: string; sign_in_name: string })
+  | (Row & { status: 'already_in_class'; sign_in_name: string | null })
+  | (Row & { status: 'class_full' | 'failed' })
+
+/**
+ * The answer for a pupil whose key already has an account. The first answer
+ * may never have reached the page (a dropped connection), and passwords are
+ * not kept, so a pupil who has not signed in yet is given a fresh one. A pupil
+ * who has signed in keeps theirs.
+ */
+async function answerForExisting(
+  row: Row,
+  existing: { userId: string; email: string; lastSignInAt: string | null }
+): Promise<RowResult> {
+  const signInName = displaySignInName(existing.email)
+  if (existing.lastSignInAt) {
+    return { ...row, status: 'already_created', user_id: existing.userId, sign_in_name: signInName }
+  }
+  const password = newStartingPassword()
+  const { error } = await supabaseAdmin.auth.admin.updateUserById(existing.userId, { password })
+  if (error) {
+    console.error('Class account password could not be set again:', error.message)
+    return { ...row, status: 'already_created', user_id: existing.userId, sign_in_name: signInName }
+  }
+  return { ...row, status: 'created', user_id: existing.userId, sign_in_name: signInName, password, again: true }
+}
 
 /**
  * POST /api/cohorts/[id]/class-list
@@ -136,14 +143,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if ('error' in auth) return auth.error
 
     const access = await loadClassListContext(auth.user.id, cohortId, CLASS_LIST_MANAGERS)
-    if (!access.ok) {
-      return access.reason === 'not_found'
-        ? ApiErrors.notFound('Cohort not found')
-        : ApiErrors.forbidden('Only an organisation admin or program manager can add pupils')
-    }
+    if (!access.ok) return refusal(access, 'Only an organisation admin or program manager can add pupils')
     const { cohort, institution } = access.context
 
-    // Same rule as invites: only an institution a platform admin has approved can create accounts.
+    // Same rule as invites: only an institution a platform admin has approved
+    // can create accounts. This holds for a platform admin acting for it too.
     if (institution.status !== 'approved') {
       return ApiErrors.forbidden('This organisation has not been approved yet')
     }
@@ -155,24 +159,41 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if (!parsed.success) {
       return ApiErrors.badRequest(parsed.error.issues[0]?.message || 'The class list could not be read')
     }
-    const { pupils, allow_same_name: allowSameName } = parsed.data
+    const { pupils, allow_same_name: allowSameName = false } = parsed.data
 
-    const members = await loadMembers(cohortId)
-    if (!members) return ApiErrors.internal('Could not load the class list')
+    const roster = await loadRoster(cohortId, institution.id)
+    if (!roster) return ApiErrors.internal('Could not load the class list')
 
     const school = schoolPart(institution.slug)
-    let seatsUsed = members.seatsUsed
-    const namesInClass = members.classMembers.map((m) => ({ name: m.full_name, signInName: m.sign_in_name }))
+    // These two checks save making an account that would only be removed again.
+    // The ones that count are made by the database when the pupil is enrolled.
+    let seatsUsed = roster.length
+    const namesInClass = roster.map((member) => ({
+      key: nameKey(member.full_name),
+      signInName: member.class_account ? displaySignInName(member.email) : null,
+    }))
+
     const results: RowResult[] = []
     const createdIds: string[] = []
+    const reissuedIds: string[] = []
+    const leftBehind: string[] = []
 
     for (const pupil of pupils) {
-      const row = { first_name: pupil.first_name, last_name: pupil.last_name }
+      const row: Row = { key: pupil.key, first_name: pupil.first_name, last_name: pupil.last_name }
       const name = fullName({ firstName: pupil.first_name, lastName: pupil.last_name })
+      const key = nameKey(name)
 
-      const existing = namesInClass.find((entry) => sameName(entry.name, name))
-      if (existing && !allowSameName) {
-        results.push({ ...row, status: 'already_in_class', sign_in_name: existing.signInName })
+      const earlier = await findClassAccountByKey(institution.id, pupil.key)
+      if (earlier) {
+        const answer = await answerForExisting(row, earlier)
+        if (answer.status === 'created') reissuedIds.push(earlier.userId)
+        results.push(answer)
+        continue
+      }
+
+      const sameName = namesInClass.find((entry) => entry.key === key)
+      if (sameName && !allowSameName) {
+        results.push({ ...row, status: 'already_in_class', sign_in_name: sameName.signInName })
         continue
       }
       if (cohort.seat_limit !== null && seatsUsed >= cohort.seat_limit) {
@@ -184,33 +205,76 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         firstName: pupil.first_name,
         lastName: pupil.last_name,
         displayName: name,
+        nameKey: key,
+        importKey: pupil.key,
+        allowSameName,
         school,
         institutionId: institution.id,
         cohortId,
         actorId: auth.user.id,
         sponsorship: cohort.default_sponsorship,
       })
-      if (!created.ok) {
-        results.push({ ...row, status: 'failed' })
+
+      if (created.ok) {
+        seatsUsed++
+        createdIds.push(created.userId)
+        const signInName = displaySignInName(created.email)
+        namesInClass.push({ key, signInName })
+        results.push({
+          ...row,
+          status: 'created',
+          user_id: created.userId,
+          sign_in_name: signInName,
+          password: created.password,
+          again: false,
+        })
         continue
       }
 
-      seatsUsed++
-      createdIds.push(created.userId)
-      const signInName = displaySignInName(created.email)
-      namesInClass.push({ name, signInName })
-      results.push({ ...row, status: 'created', user_id: created.userId, sign_in_name: signInName, password: created.password })
+      if (created.leftBehind) leftBehind.push(created.leftBehind)
+      if (created.reason === 'same_key') {
+        // The same pupil was being created by another request at the same moment. Answer with that account.
+        const winner = await findClassAccountByKey(institution.id, pupil.key)
+        if (winner) {
+          const answer = await answerForExisting(row, winner)
+          if (answer.status === 'created') reissuedIds.push(winner.userId)
+          results.push(answer)
+        } else results.push({ ...row, status: 'failed' })
+      } else if (created.reason === 'same_name') {
+        results.push({ ...row, status: 'already_in_class', sign_in_name: null })
+      } else if (created.reason === 'class_full') {
+        results.push({ ...row, status: 'class_full' })
+      } else {
+        results.push({ ...row, status: 'failed' })
+      }
     }
 
-    if (createdIds.length > 0) {
-      await supabaseAdmin.from('audit_logs').insert({
+    // Who made which accounts, and anything that could not be tidied up. Never a password.
+    const entries = []
+    if (createdIds.length > 0 || reissuedIds.length > 0) {
+      entries.push({
         actor_user_id: auth.user.id,
         action: 'class_list.accounts_created',
         entity_type: 'cohort',
         entity_id: cohortId,
-        after: { institution_id: institution.id, count: createdIds.length, user_ids: createdIds },
+        after: {
+          institution_id: institution.id,
+          count: createdIds.length,
+          user_ids: createdIds,
+          password_set_again_for: reissuedIds,
+        },
       })
     }
+    if (leftBehind.length > 0) {
+      entries.push({
+        actor_user_id: auth.user.id,
+        action: 'class_list.cleanup_failed',
+        entity_type: 'cohort',
+        entity_id: cohortId,
+        after: { institution_id: institution.id, user_ids: leftBehind },
+      })
+    }
+    if (entries.length > 0) await supabaseAdmin.from('audit_logs').insert(entries)
 
     return privateJson({ results, created: createdIds.length }, createdIds.length > 0 ? 201 : 200)
   } catch (error) {

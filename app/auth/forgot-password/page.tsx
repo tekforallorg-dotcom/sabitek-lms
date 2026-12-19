@@ -25,6 +25,12 @@ export default function ForgotPasswordPage() {
       return
     }
 
+    // Same check as the sign-in page: what is left must be an email address.
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+      setError('Enter the email address you signed up with.')
+      return
+    }
+
     setLoading(true)
 
     try {
@@ -242,6 +248,7 @@ export default function ForgotPasswordPage() {
                       id="email"
                       type="text"
                       inputMode="email"
+                      autoComplete="username"
                       autoCapitalize="none"
                       autoCorrect="off"
                       value={email}

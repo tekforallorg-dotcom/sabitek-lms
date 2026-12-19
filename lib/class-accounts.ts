@@ -59,9 +59,13 @@ export function classEmail(base: string, number: number, school: string): string
   return `${base}${number > 1 ? number : ''}@${school}.${CLASS_EMAIL_DOMAIN}`
 }
 
-/** True for a class-list account's stored email. Never send mail to one. */
+/**
+ * True for a class-list account's stored email. Never send mail to one. The
+ * whole domain is reserved, with or without a school in front of it; the
+ * database uses the same rule (is_class_email in 20261219_class_accounts.sql).
+ */
 export function isClassEmail(email: string | null | undefined): boolean {
-  return !!email && email.trim().toLowerCase().endsWith(`.${CLASS_EMAIL_DOMAIN}`)
+  return !!email && /@([a-z0-9-]+\.)*class\.sabitek\.app$/.test(email.trim().toLowerCase())
 }
 
 /** What the pupil sees and types: `amina.bello@gss-wuse`. Other emails are returned unchanged. */
@@ -72,8 +76,11 @@ export function displaySignInName(email: string): string {
 
 /**
  * Turn what was typed into the sign-in box into the stored email. A school
- * sign-in name has no dot after the @ (`amina.bello@gss-wuse`), which no real
- * email address can look like, so the two never get confused.
+ * sign-in name has no dot after the @ (`amina.bello@gss-wuse`), which no
+ * address on the public internet looks like, so the two do not get confused.
+ * (An address on a private network with a one-word host, `person@intranet`,
+ * would be read as a school sign-in name. Sabitek accounts are made with
+ * public addresses, so none exists.)
  */
 export function completeSignInName(typed: string): string {
   const text = typed.trim()
@@ -93,60 +100,143 @@ function tidy(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH)
 }
 
+/** One line of a CSV or pasted table as cells. Commas, semicolons and tabs separate; quotes keep a separator inside a cell. */
+function splitCells(line: string): string[] {
+  const cells: string[] = []
+  let cell = ''
+  let quoted = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cell += '"'
+        i++
+      } else if (ch === '"') quoted = false
+      else cell += ch
+    } else if (ch === '"' && cell.trim() === '') quoted = true
+    else if (ch === ',' || ch === ';' || ch === '\t') {
+      cells.push(cell)
+      cell = ''
+    } else cell += ch
+  }
+  cells.push(cell)
+  return cells.map((value) => value.replace(/\s+/g, ' ').trim())
+}
+
+const SERIAL_HEADER = /^(s\/?n\.?|no\.?|#|number|serial( no\.?| number)?)$/i
+const FIRST_HEADER = /first|given|fore|other/i
+const LAST_HEADER = /last|surname|family/i
+/** A heading that names a name column: "Name", "First name", "Surname", "Student names". A pupil called Namena does not match. */
+const NAME_HEADER = /\b(names?|surname)\b/i
+/** Other headings a class register commonly has. They mark a line as a heading row; their columns are ignored. */
+const OTHER_HEADER = /^(sex|gender|class|arm|age|dob|date of birth|house|adm(ission)?( no\.?| number)?|reg(istration)?( no\.?| number)?)$/i
+/** A row number at the start of a line: `1`, `12.`, `3)`. */
+const SERIAL_CELL = /^\d+[.)]?$/
+
+export interface ParsedClassList {
+  rows: ClassListRow[]
+  /** Lines that could not be read as a pupil. Nothing is created for them. */
+  unreadable: string[]
+  /** Names longer than 60 characters, shown as they will be used. */
+  shortened: string[]
+  tooMany: boolean
+}
+
 /**
- * Read a pasted or uploaded class list. One pupil per line, in any of:
+ * Read a pasted or uploaded class list, one pupil per line.
  *
- *     Amina Bello
- *     Amina,Bello            (also tab or semicolon)
- *     first name,last name   (a header row is recognised and skipped;
- *     Bello,Amina             a header saying "last" first swaps the columns)
+ * Without a header row:
  *
- * With no separator, the first word is the first name and the rest the last name.
+ *     Amina Bello            first word is the first name, the rest the last name
+ *     Amina,Bello            (also tab or semicolon; "Bello, Jr" in quotes keeps its comma)
+ *     1,Amina,Bello          a row number in front is ignored
+ *
+ * With a header row, the columns are taken by their headings, wherever they
+ * are, and other columns (S/N, sex, class) are ignored:
+ *
+ *     S/N,Surname,Other names,Sex
+ *     1,Bello,Amina,F
+ *
+ * A line with more than two name cells and no header to say which is which is
+ * reported as unreadable instead of being guessed at.
  */
-export function parseClassList(text: string): { rows: ClassListRow[]; unreadable: string[]; tooMany: boolean } {
+export function parseClassList(text: string): ParsedClassList {
   const lines = text
-    .replace(/^﻿/, '')
+    .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
 
   const rows: ClassListRow[] = []
   const unreadable: string[] = []
-  let lastNameFirst = false
+  const shortened: string[] = []
   let tooMany = false
 
-  lines.forEach((line, index) => {
-    const cells = line.split(/[,;\t]/).map((cell) => tidy(cell.replace(/^"|"$/g, '')))
-    const hasColumns = cells.length > 1
-
-    if (index === 0 && hasColumns && /name|surname/i.test(line) && cells.every((cell) => /name|surname|^s\/?n$|^no\.?$/i.test(cell))) {
-      lastNameFirst = /last|surname|family/i.test(cells[0])
-      return
+  // Which columns hold the names, when the first line is a header.
+  let columns: { first: number; last: number; full: number } | null = null
+  let start = 0
+  if (lines.length > 0) {
+    const cells = splitCells(lines[0])
+    // A heading row: at least one cell names a name column, and every cell is a heading of some kind.
+    const looksLikeHeader =
+      cells.some((cell) => NAME_HEADER.test(cell)) &&
+      cells.every((cell) => cell === '' || SERIAL_HEADER.test(cell) || NAME_HEADER.test(cell) || OTHER_HEADER.test(cell))
+    if (looksLikeHeader) {
+      const first = cells.findIndex((cell) => FIRST_HEADER.test(cell) && !LAST_HEADER.test(cell))
+      const last = cells.findIndex((cell) => LAST_HEADER.test(cell))
+      const full = cells.findIndex(
+        (cell) => NAME_HEADER.test(cell) && !FIRST_HEADER.test(cell) && !LAST_HEADER.test(cell) && !SERIAL_HEADER.test(cell)
+      )
+      if (first >= 0 || last >= 0 || full >= 0) {
+        columns = { first, last, full }
+        start = 1
+      }
     }
+  }
 
-    let firstName: string
-    let lastName: string
-    if (hasColumns) {
-      const filled = cells.filter(Boolean)
-      ;[firstName, lastName] = lastNameFirst ? [filled[1] ?? '', filled[0] ?? ''] : [filled[0] ?? '', filled[1] ?? '']
+  const fromWords = (value: string): [string, string] => {
+    const words = value.replace(/^\d+[.)]?\s+/, '').split(' ')
+    return [words[0] ?? '', words.slice(1).join(' ')]
+  }
+
+  for (const line of lines.slice(start)) {
+    const cells = splitCells(line)
+    let firstName = ''
+    let lastName = ''
+    let readable = true
+
+    if (columns) {
+      if (columns.first >= 0 || columns.last >= 0) {
+        firstName = columns.first >= 0 ? (cells[columns.first] ?? '') : ''
+        lastName = columns.last >= 0 ? (cells[columns.last] ?? '') : ''
+        // Only one of the two columns exists, or one is blank on this line: use what is there.
+        if (!firstName && lastName) [firstName, lastName] = fromWords(lastName)
+      } else {
+        ;[firstName, lastName] = fromWords(cells[columns.full] ?? '')
+      }
     } else {
-      const words = tidy(line).split(' ')
-      firstName = words[0] ?? ''
-      lastName = words.slice(1).join(' ')
+      // No header. A row number in front is not a name.
+      const named = cells.length > 1 && SERIAL_CELL.test(cells[0]) ? cells.slice(1) : cells
+      while (named.length > 1 && named[named.length - 1] === '') named.pop()
+      if (named.length === 1) [firstName, lastName] = fromWords(named[0])
+      else if (named.length === 2) [firstName, lastName] = named
+      else readable = false
     }
 
-    if (!firstName || !/\p{L}/u.test(firstName + lastName)) {
+    if (!readable || !firstName || !/\p{L}/u.test(firstName + lastName)) {
       unreadable.push(line.slice(0, 80))
-      return
+      continue
     }
     if (rows.length >= MAX_CLASS_LIST_ROWS) {
       tooMany = true
-      return
+      continue
     }
-    rows.push({ firstName, lastName })
-  })
+    const row = { firstName: tidy(firstName), lastName: tidy(lastName) }
+    if (firstName.length > MAX_NAME_LENGTH || lastName.length > MAX_NAME_LENGTH) shortened.push(fullName(row))
+    rows.push(row)
+  }
 
-  return { rows, unreadable, tooMany }
+  return { rows, unreadable, shortened, tooMany }
 }
 
 /** The name a pupil is listed under, used to spot a pupil who is already in the class. */
@@ -154,14 +244,33 @@ export function fullName(row: ClassListRow): string {
   return tidy(`${row.firstName} ${row.lastName}`)
 }
 
+/** A name in the one form used to compare names: tidied and lower-cased. Stored with each class account. */
+export function nameKey(name: string): string {
+  return tidy(name).toLowerCase()
+}
+
 export function sameName(a: string, b: string): boolean {
-  return tidy(a).toLowerCase() === tidy(b).toLowerCase()
+  return nameKey(a) === nameKey(b)
+}
+
+/**
+ * One cell of a CSV file that a teacher will open in a spreadsheet. A pupil
+ * can edit their own display name, and a spreadsheet runs a cell that starts
+ * with = + - or @ as a formula, in a file that holds other pupils' passwords.
+ * Such a cell gets an apostrophe in front, which makes it plain text.
+ */
+export function csvCell(value: string): string {
+  const text = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  return `"${text.replace(/"/g, '""')}"`
 }
 
 /**
  * Words for starting passwords: short, common, easy to spell and to read aloud
- * in a classroom. 200 words, two of them plus three digits gives 36 million
- * possibilities, and the sign-in service limits how fast anyone can guess.
+ * in a classroom. 200 words; three of them plus three digits gives 7.2 billion
+ * possibilities. Sign-in names can be worked out from a class register, so the
+ * password is what stands between a guesser and a pupil's account. The sign-in
+ * service limits tries per address; even with that limit raised for a school,
+ * working through this many takes one address many years.
  */
 export const PASSWORD_WORDS = [
   'apple', 'arrow', 'baker', 'banana', 'basket', 'beach', 'bell', 'berry', 'bird', 'blue',
@@ -192,5 +301,5 @@ export const PASSWORD_WORDS = [
  */
 export function startingPassword(pick: (n: number) => number): string {
   const word = () => PASSWORD_WORDS[pick(PASSWORD_WORDS.length)]
-  return `${word()}-${word()}-${100 + pick(900)}`
+  return `${word()}-${word()}-${word()}-${100 + pick(900)}`
 }

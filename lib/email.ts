@@ -8,14 +8,22 @@ type SendEmail = typeof mailer.emails.send
 /**
  * Every email in this file goes out through here. A class-list account (a
  * pupil with no email address of their own) has no mailbox behind its sign-in
- * name, so anything addressed to one is dropped instead of bouncing.
+ * name, so anything addressed to one is not sent.
+ *
+ * When nobody is left to send to, the answer is an error, not a success: the
+ * functions below then report `success: false`, so nothing counts or announces
+ * a message that never went out.
  */
+export const NO_MAILBOX = 'no_mailbox'
+
 const resend = {
   emails: {
     send: (async (payload, options) => {
       const all = Array.isArray(payload.to) ? payload.to : [payload.to]
       const deliverable = all.filter((address) => !isClassEmail(address))
-      if (deliverable.length === 0) return { data: null, error: null }
+      if (deliverable.length === 0) {
+        return { data: null, error: { name: NO_MAILBOX, message: 'The recipient is a school sign-in name with no mailbox' } }
+      }
       return mailer.emails.send({ ...payload, to: deliverable } as typeof payload, options)
     }) as SendEmail,
   },

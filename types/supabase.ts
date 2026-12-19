@@ -608,6 +608,65 @@ export type Database = {
         }
         Relationships: []
       }
+      class_accounts: {
+        Row: {
+          cohort_id: string | null
+          created_at: string
+          created_by: string | null
+          import_key: string
+          institution_id: string
+          name_key: string
+          user_id: string
+        }
+        Insert: {
+          cohort_id?: string | null
+          created_at?: string
+          created_by?: string | null
+          import_key: string
+          institution_id: string
+          name_key: string
+          user_id: string
+        }
+        Update: {
+          cohort_id?: string | null
+          created_at?: string
+          created_by?: string | null
+          import_key?: string
+          institution_id?: string
+          name_key?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "class_accounts_cohort_id_fkey"
+            columns: ["cohort_id"]
+            isOneToOne: false
+            referencedRelation: "cohorts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "class_accounts_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "class_accounts_institution_id_fkey"
+            columns: ["institution_id"]
+            isOneToOne: false
+            referencedRelation: "institutions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "class_accounts_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       cohort_invites: {
         Row: {
           cohort_id: string
@@ -4695,6 +4754,27 @@ export type Database = {
           },
         ]
       }
+      signup_passes: {
+        Row: {
+          created_at: string
+          email: string
+          expires_at: string
+          purpose: string
+        }
+        Insert: {
+          created_at?: string
+          email: string
+          expires_at?: string
+          purpose: string
+        }
+        Update: {
+          created_at?: string
+          email?: string
+          expires_at?: string
+          purpose?: string
+        }
+        Relationships: []
+      }
       skills: {
         Row: {
           category: Database["public"]["Enums"]["skill_category"]
@@ -5509,6 +5589,19 @@ export type Database = {
           quizzes_total: number
         }[]
       }
+      enroll_class_account: {
+        Args: {
+          p_actor: string
+          p_allow_same_name: boolean
+          p_cohort_id: string
+          p_import_key: string
+          p_institution_id: string
+          p_name_key: string
+          p_sponsorship: string | null
+          p_user_id: string
+        }
+        Returns: string
+      }
       generate_certificate_number: { Args: never; Returns: string }
       generate_slug: { Args: { name: string }; Returns: string }
       get_public_profiles: {
@@ -5533,6 +5626,7 @@ export type Database = {
       }
       instructor_can_view_user: { Args: { p_user: string }; Returns: boolean }
       is_blocked: { Args: { user_a: string; user_b: string }; Returns: boolean }
+      is_class_email: { Args: { p_email: string }; Returns: boolean }
       is_cohort_member: {
         Args: { p_cohort_id: string; p_user_id: string }
         Returns: boolean

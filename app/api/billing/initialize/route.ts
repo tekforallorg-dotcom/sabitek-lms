@@ -4,6 +4,7 @@ import { initializePaymentSchema } from '@/lib/validations/billing'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { requireUser } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isClassEmail } from '@/lib/class-accounts'
 
 
 export async function POST(request: NextRequest) {
@@ -28,6 +29,11 @@ export async function POST(request: NextRequest) {
     const { planCode } = validation.data
     const userId = auth.user.id
     const email = auth.user.email
+    // A class-list account has no mailbox. The payment provider sends receipts to
+    // the address it is given, so no payment is started for one.
+    if (isClassEmail(email)) {
+      return ApiErrors.badRequest('A school sign-in account cannot make payments. Ask your school.')
+    }
 
     // 2. Reject free plan
     if (planCode === 'free') {

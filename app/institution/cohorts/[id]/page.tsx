@@ -5,7 +5,7 @@ import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import QrStudio from '@/components/qr/QrStudio'
 import ClassListPanel from '@/components/institution/ClassListPanel'
-import { displaySignInName } from '@/lib/class-accounts'
+import { csvCell, displaySignInName } from '@/lib/class-accounts'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
@@ -596,8 +596,9 @@ function CohortDetailPageContent() {
     }))
 
     const header = 'Name,Email,Status,Progress (%),Date\n'
+    // Names are typed by members themselves. csvCell keeps a spreadsheet from running one as a formula.
     const csv = header + rows.map((r) =>
-      `"${r.name}","${r.email}","${r.status}",${r.progress},"${r.joined ? new Date(r.joined).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}"`
+      `${csvCell(r.name)},${csvCell(r.email)},${csvCell(r.status)},${r.progress},"${r.joined ? new Date(r.joined).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}"`
     ).join('\n')
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
@@ -1260,7 +1261,14 @@ function CohortDetailPageContent() {
 
               {/* ── CLASS LIST SUB-TAB: pupils without an email address ── */}
               {inviteTab === 'class' && cohort.status !== 'archived' && (
-                <ClassListPanel cohortId={cohortId} cohortName={cohort.name} />
+                <ClassListPanel
+                  cohortId={cohortId}
+                  cohortName={cohort.name}
+                  onChanged={() => {
+                    void fetchCohort()
+                    void fetchMembers()
+                  }}
+                />
               )}
 
               {/* ── CSV UPLOAD SUB-TAB ── */}

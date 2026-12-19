@@ -9,9 +9,11 @@ import {
   PASSWORD_WORDS,
   classEmail,
   completeSignInName,
+  csvCell,
   displaySignInName,
   fullName,
   isClassEmail,
+  nameKey,
   parseClassList,
   sameName,
   schoolPart,
@@ -20,6 +22,11 @@ import {
 } from '@/lib/class-accounts'
 
 const source = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
+
+// The mail client refuses to load without a key. Nothing in these tests sends mail.
+vi.hoisted(() => {
+  process.env.RESEND_API_KEY ||= 're_test_not_a_real_key'
+})
 
 describe('sign-in names', () => {
   it('builds first.last from a pupil name', () => {
@@ -67,8 +74,10 @@ describe('sign-in names', () => {
     expect(isClassEmail(' Amina.Bello@GSS-Wuse.Class.Sabitek.App ')).toBe(true)
     expect(isClassEmail('teacher@gss-wuse.sch.ng')).toBe(false)
     expect(isClassEmail('noreply@sabitek.app')).toBe(false)
-    // The domain itself, or a lookalike, is not a class account.
-    expect(isClassEmail('someone@class.sabitek.app')).toBe(false)
+    // The whole domain is reserved, with or without a school in front of it.
+    expect(isClassEmail('someone@class.sabitek.app')).toBe(true)
+    expect(isClassEmail('someone@a.b.class.sabitek.app')).toBe(true)
+    // A lookalike is an ordinary address.
     expect(isClassEmail('someone@gss.class.sabitek.app.evil.com')).toBe(false)
     expect(isClassEmail('someone@notclass.sabitek.app')).toBe(false)
     expect(isClassEmail(null)).toBe(false)
@@ -117,22 +126,66 @@ describe('reading a class list', () => {
       { firstName: 'Chinedu', lastName: 'Okafor' },
       { firstName: 'Fatima', lastName: 'Yusuf' },
     ])
+    // A separator inside quotes belongs to the name; a doubled quote is one quote.
+    expect(parseClassList('Amina,"Bello, Jr"\n"Mary ""MJ""",Smith').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello, Jr' },
+      { firstName: 'Mary "MJ"', lastName: 'Smith' },
+    ])
+    // A pupil with one name, written with an empty second cell.
+    expect(parseClassList('Fatima,').rows).toEqual([{ firstName: 'Fatima', lastName: '' }])
   })
 
-  it('skips a header row, and swaps the columns when the header says last name first', () => {
-    expect(parseClassList('﻿First Name,Last Name\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+  it('ignores a row number in front of a name', () => {
+    expect(parseClassList('1,Amina,Bello\n2.\tChinedu\tOkafor\n3) Fatima Yusuf\n4. Mary Jane').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+      { firstName: 'Fatima', lastName: 'Yusuf' },
+      { firstName: 'Mary', lastName: 'Jane' },
+    ])
+  })
+
+  it('takes the columns from a heading row, wherever they are, and ignores the others', () => {
+    expect(parseClassList('\uFEFFFirst Name,Last Name\nAmina,Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
     expect(parseClassList('Surname,First name\nBello,Amina\nOkafor,Chinedu').rows).toEqual([
       { firstName: 'Amina', lastName: 'Bello' },
       { firstName: 'Chinedu', lastName: 'Okafor' },
     ])
-    // A pupil whose name happens to contain "name" in a one-column list is not a header.
+    // A school register: number, surname, other names, sex, class.
+    expect(parseClassList('S/N,Surname,Other names,Sex,Class\n1,Bello,Amina Zainab,F,JSS 1A\n2,Okafor,Chinedu,M,JSS 1A').rows).toEqual([
+      { firstName: 'Amina Zainab', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    // A blank cell stays blank: it is not filled from the next column.
+    expect(parseClassList('First name,Last name,Class\nFatima,,JSS 1A').rows).toEqual([{ firstName: 'Fatima', lastName: '' }])
+    // One name column.
+    expect(parseClassList('No.,Student Name\n1,Amina Bello\n2,Chinedu Okafor').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    expect(parseClassList('Names\nAmina Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // A pupil whose name happens to contain "name" is not a heading.
     expect(parseClassList('Namena Bello').rows).toEqual([{ firstName: 'Namena', lastName: 'Bello' }])
+    expect(parseClassList('Namena,Bello').rows).toEqual([{ firstName: 'Namena', lastName: 'Bello' }])
+  })
+
+  it('does not guess when there are more than two name cells and no heading to say which is which', () => {
+    const { rows, unreadable } = parseClassList('Amina,Bello\n1,Bello,Amina,F\nBello,Amina,Zainab')
+    expect(rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(unreadable).toEqual(['1,Bello,Amina,F', 'Bello,Amina,Zainab'])
   })
 
   it('reports lines that are not names instead of making accounts from them', () => {
     const { rows, unreadable } = parseClassList('Amina Bello\n12345\n,,\n---')
     expect(rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
     expect(unreadable).toEqual(['12345', ',,', '---'])
+  })
+
+  it('says when a name was too long and was cut', () => {
+    const long = 'A'.repeat(70)
+    const { rows, shortened } = parseClassList(`${long},Bello\nAmina,Bello`)
+    expect(rows[0]).toEqual({ firstName: 'A'.repeat(60), lastName: 'Bello' })
+    expect(shortened).toHaveLength(1)
+    expect(parseClassList('Amina Bello').shortened).toEqual([])
   })
 
   it('stops at the limit and says so', () => {
@@ -148,6 +201,16 @@ describe('reading a class list', () => {
     expect(fullName({ firstName: 'Fatima', lastName: '' })).toBe('Fatima')
     expect(sameName('Amina  Bello', 'amina bello')).toBe(true)
     expect(sameName('Amina Bello', 'Amina Bella')).toBe(false)
+    expect(nameKey('  Amina   BELLO ')).toBe('amina bello')
+  })
+
+  it('writes spreadsheet cells that cannot be run as formulas', () => {
+    expect(csvCell('Amina Bello')).toBe('"Amina Bello"')
+    expect(csvCell('Mary "MJ" Smith')).toBe('"Mary ""MJ"" Smith"')
+    // A pupil can edit their own display name. These would run in a spreadsheet that also holds passwords.
+    for (const name of ['=HYPERLINK("http://x","y")', '+1+1', '-2+3', '@SUM(A1)', '\tcmd', '\rcmd']) {
+      expect(csvCell(name).startsWith(`"'`), name).toBe(true)
+    }
   })
 })
 
@@ -158,39 +221,63 @@ describe('starting passwords', () => {
     for (const word of PASSWORD_WORDS) expect(word).toMatch(/^[a-z]{3,8}$/)
   })
 
-  it('makes word-word-number from the source of randomness it is given', () => {
-    const picks = [0, 199, 0]
-    expect(startingPassword(() => picks.shift()!)).toBe(`${PASSWORD_WORDS[0]}-${PASSWORD_WORDS[199]}-100`)
-    expect(startingPassword((n) => n - 1)).toBe(`${PASSWORD_WORDS[199]}-${PASSWORD_WORDS[199]}-999`)
-    // Long enough for the sign-in service, which wants at least 6 characters.
-    expect(startingPassword(() => 0).length).toBeGreaterThanOrEqual(10)
+  it('makes word-word-word-number from the source of randomness it is given', () => {
+    const picks = [0, 199, 7, 0]
+    expect(startingPassword(() => picks.shift()!)).toBe(`${PASSWORD_WORDS[0]}-${PASSWORD_WORDS[199]}-${PASSWORD_WORDS[7]}-100`)
+    expect(startingPassword((n) => n - 1)).toBe(`${PASSWORD_WORDS[199]}-${PASSWORD_WORDS[199]}-${PASSWORD_WORDS[199]}-999`)
+    // 200 x 200 x 200 x 900: over seven billion.
+    expect(PASSWORD_WORDS.length ** 3 * 900).toBe(7_200_000_000)
+    expect(startingPassword(() => 0).length).toBeGreaterThanOrEqual(14)
   })
 
   it('the server draws them from a secure source', () => {
     const server = source('lib/class-accounts.server.ts')
-    expect(server).toContain("import { randomInt } from 'node:crypto'")
     expect(server).toContain('startingPassword((n) => randomInt(n))')
     expect(server).not.toContain('Math.random')
   })
 })
 
 // ── The routes, against a pretend database ──
+//
+// The pretend database keeps the behaviours the real one has that matter here:
+// the sign-up gate (an account is refused without a pass for its address), the
+// link from a profile to its account (an account cannot be deleted while its
+// profile exists), cascades from a profile, at most 1,000 rows per request, and
+// the enrolment function's answers. The function itself, the gate and the
+// triggers are tested against a real Postgres in tests/class-accounts-db.test.ts.
 
 type Row = Record<string, unknown>
+interface AuthUser {
+  id: string
+  email: string
+  password: string
+  app_metadata: Row
+  user_metadata: Row
+  last_sign_in_at: string | null
+}
 
 const db = vi.hoisted(() => {
   const state = {
-    tables: {} as Record<string, Record<string, unknown>[]>,
-    authUsers: [] as Array<{ id: string; email: string; password: string; app_metadata: Record<string, unknown>; user_metadata: Record<string, unknown> }>,
+    tables: {} as Record<string, Row[]>,
+    authUsers: [] as AuthUser[],
     sessions: {} as Record<string, string>,
-    failMemberInsert: false,
+    publicSignup: false,
+    failEnroll: false,
+    failPass: false,
+    failAccountDelete: false,
+    createUserCalls: 0,
     nextId: 1,
   }
   const uuid = () => `00000000-0000-4000-8000-${String(state.nextId++).padStart(12, '0')}`
+  const isClass = (email: string) => /@([a-z0-9-]+\.)*class\.sabitek\.app$/.test(email.toLowerCase())
+  const SEATS = ['active', 'pending_approval', 'invited']
 
   class Query {
-    private filters: Array<(row: Record<string, unknown>) => boolean> = []
-    private inserting: Record<string, unknown> | null = null
+    private filters: Array<(row: Row) => boolean> = []
+    private action: 'select' | 'insert' | 'upsert' | 'delete' = 'select'
+    private payload: Row[] = []
+    private window: [number, number] | null = null
+    private max: number | null = null
     constructor(private table: string) {}
     select() {
       return this
@@ -203,49 +290,170 @@ const db = vi.hoisted(() => {
       this.filters.push((row) => values.includes(row[column]))
       return this
     }
-    insert(row: Record<string, unknown>) {
-      this.inserting = row
+    like(column: string, pattern: string) {
+      const expression = new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*')}$`)
+      this.filters.push((row) => expression.test(String(row[column] ?? '')))
       return this
     }
-    private run() {
+    order() {
+      return this
+    }
+    limit(count: number) {
+      this.max = count
+      return this
+    }
+    range(from: number, to: number) {
+      this.window = [from, to]
+      return this
+    }
+    insert(rows: Row | Row[]) {
+      this.action = 'insert'
+      this.payload = Array.isArray(rows) ? rows : [rows]
+      return this
+    }
+    upsert(rows: Row | Row[]) {
+      this.action = 'upsert'
+      this.payload = Array.isArray(rows) ? rows : [rows]
+      return this
+    }
+    delete() {
+      this.action = 'delete'
+      return this
+    }
+    private run(): { data: Row[] | null; error: { message: string } | null } {
       const rows = (state.tables[this.table] ||= [])
-      if (this.inserting) {
-        if (this.table === 'cohort_members' && state.failMemberInsert) {
-          return { data: null, error: { message: 'insert failed' } }
-        }
-        rows.push({ id: uuid(), ...this.inserting })
+      if (this.action === 'insert') {
+        for (const row of this.payload) rows.push({ id: uuid(), ...row })
         return { data: null, error: null }
       }
-      return { data: rows.filter((row) => this.filters.every((f) => f(row))), error: null }
+      if (this.action === 'upsert') {
+        if (this.table === 'signup_passes' && state.failPass) return { data: null, error: { message: 'pass not written' } }
+        for (const row of this.payload) {
+          const at = rows.findIndex((existing) => existing.email === row.email)
+          if (at >= 0) rows[at] = row
+          else rows.push(row)
+        }
+        return { data: null, error: null }
+      }
+      const matching = rows.filter((row) => this.filters.every((f) => f(row)))
+      if (this.action === 'delete') {
+        state.tables[this.table] = rows.filter((row) => !matching.includes(row))
+        if (this.table === 'users') {
+          // What the database does when a profile goes: its class record, seat and staff rows go with it.
+          const gone = new Set(matching.map((row) => row.id))
+          for (const table of ['class_accounts', 'cohort_members', 'institution_members']) {
+            state.tables[table] = (state.tables[table] || []).filter((row) => !gone.has(row.user_id))
+          }
+        }
+        return { data: null, error: null }
+      }
+      // The data API returns at most 1,000 rows unless a range asks for a page.
+      const [from, to] = this.window ?? [0, (this.max ?? 1000) - 1]
+      return { data: matching.slice(from, Math.min(to, from + 999) + 1), error: null }
     }
     maybeSingle() {
       const result = this.run()
-      return Promise.resolve({ data: (result.data as Record<string, unknown>[] | null)?.[0] ?? null, error: result.error })
+      return Promise.resolve({ data: result.data?.[0] ?? null, error: result.error })
     }
-    then<T>(resolve: (value: { data: unknown; error: unknown }) => T) {
+    single() {
+      const result = this.run()
+      const row = result.data?.[0] ?? null
+      return Promise.resolve({ data: row, error: row ? null : { code: 'PGRST116', message: 'no rows' } })
+    }
+    then<T>(resolve: (value: { data: Row[] | null; error: { message: string } | null }) => T) {
       return Promise.resolve(this.run()).then(resolve)
     }
   }
 
+  /** What the database function enroll_class_account answers. */
+  function enroll(args: Row): string {
+    const tables = state.tables
+    const cohort = tables.cohorts.find((c) => c.id === args.p_cohort_id)
+    const program = cohort && tables.programs.find((p) => p.id === cohort.program_id)
+    if (!cohort || !program || program.institution_id !== args.p_institution_id) return 'no_cohort'
+    const records = (tables.class_accounts ||= [])
+    if (records.some((r) => r.institution_id === args.p_institution_id && r.import_key === args.p_import_key)) return 'same_key'
+    if (!args.p_allow_same_name && records.some((r) => r.cohort_id === args.p_cohort_id && r.name_key === args.p_name_key)) {
+      return 'same_name'
+    }
+    if (cohort.seat_limit !== null && cohort.seat_limit !== undefined) {
+      const used = tables.cohort_members.filter((m) => m.cohort_id === args.p_cohort_id && SEATS.includes(m.status as string)).length
+      if (used >= (cohort.seat_limit as number)) return 'class_full'
+    }
+    tables.cohort_members.push({
+      id: uuid(),
+      cohort_id: args.p_cohort_id,
+      user_id: args.p_user_id,
+      status: 'active',
+      sponsorship: args.p_sponsorship ?? 'institution_sponsored',
+      invited_by: args.p_actor,
+      joined_at: new Date().toISOString(),
+    })
+    records.push({
+      user_id: args.p_user_id,
+      institution_id: args.p_institution_id,
+      cohort_id: args.p_cohort_id,
+      import_key: args.p_import_key,
+      name_key: args.p_name_key,
+      created_by: args.p_actor,
+    })
+    return 'enrolled'
+  }
+
   const supabaseAdmin = {
     from: (table: string) => new Query(table),
+    rpc: async (name: string, args: Row) => {
+      if (name !== 'enroll_class_account') return { data: null, error: { message: `unknown function ${name}` } }
+      if (state.failEnroll) return { data: null, error: { message: 'enrol failed' } }
+      return { data: enroll(args), error: null }
+    },
     auth: {
       getUser: async (token: string) => {
         const id = state.sessions[token]
-        return id ? { data: { user: { id } }, error: null } : { data: { user: null }, error: { status: 401 } }
+        const account = state.authUsers.find((u) => u.id === id)
+        return id
+          ? { data: { user: { id, email: account?.email } }, error: null }
+          : { data: { user: null }, error: { status: 401 } }
       },
       admin: {
-        createUser: async (input: { email: string; password: string; app_metadata: Record<string, unknown>; user_metadata: Record<string, unknown> }) => {
-          if (state.authUsers.some((u) => u.email === input.email)) {
+        createUser: async (input: { email: string; password: string; app_metadata: Row; user_metadata: Row }) => {
+          state.createUserCalls++
+          const email = input.email.toLowerCase()
+          if (state.authUsers.some((u) => u.email === email)) {
             return {
               data: { user: null },
               error: { status: 422, code: 'email_exists', message: 'A user with this email address has already been registered' },
             }
           }
-          const user = { id: uuid(), email: input.email, password: input.password, app_metadata: input.app_metadata, user_metadata: input.user_metadata }
+          // The sign-up gate. It runs before the app metadata is written, so that is not what it looks at.
+          const passes = (state.tables.signup_passes ||= [])
+          const pass = passes.find((p) => p.email === email && new Date(p.expires_at as string) > new Date())
+          const allowed = isClass(email) ? pass?.purpose === 'class_account' : !!pass || state.publicSignup
+          if (pass) state.tables.signup_passes = passes.filter((p) => p !== pass)
+          if (!allowed) {
+            // A refused insert rolls back, and the pass with it.
+            if (pass) state.tables.signup_passes.push(pass)
+            return { data: { user: null }, error: { status: 500, code: 'unexpected_failure', message: 'Database error creating new user' } }
+          }
+          const user: AuthUser = {
+            id: uuid(),
+            email,
+            password: input.password,
+            app_metadata: input.app_metadata,
+            user_metadata: input.user_metadata,
+            last_sign_in_at: null,
+          }
           state.authUsers.push(user)
           // What the database trigger does for every new account.
-          ;(state.tables.users ||= []).push({ id: user.id, email: user.email, full_name: input.user_metadata.full_name, is_super_admin: false })
+          ;(state.tables.users ||= []).push({
+            id: user.id,
+            email,
+            full_name: input.user_metadata.full_name,
+            role: 'learner',
+            is_super_admin: false,
+            platform_role: null,
+            status: 'active',
+          })
           return { data: { user }, error: null }
         },
         getUserById: async (id: string) => {
@@ -259,8 +467,12 @@ const db = vi.hoisted(() => {
           return { data: { user }, error: null }
         },
         deleteUser: async (id: string) => {
+          // The profile refers to the account with no cascade: the account cannot go first.
+          if ((state.tables.users || []).some((u) => u.id === id)) {
+            return { data: null, error: { message: 'update or delete on table "users" violates foreign key constraint "users_id_fkey"' } }
+          }
+          if (state.failAccountDelete) return { data: null, error: { message: 'delete failed' } }
           state.authUsers = state.authUsers.filter((u) => u.id !== id)
-          state.tables.users = (state.tables.users || []).filter((u) => u.id !== id)
           return { data: null, error: null }
         },
       },
@@ -273,17 +485,33 @@ vi.mock('@/lib/supabase-admin', () => ({ supabaseAdmin: db.supabaseAdmin, supaba
 
 const SCHOOL = 'inst-school'
 const OTHER_SCHOOL = 'inst-other'
+const PENDING_SCHOOL = 'inst-pending'
 const COHORT = 'cohort-1'
+const SECOND_COHORT = 'cohort-2'
 const OTHER_COHORT = 'cohort-other'
+const PENDING_COHORT = 'cohort-pending'
 
-/** A signed-in person: a `users` row, a session token, and optionally a role at a school. */
-function person(name: string, membership?: { institution: string; role: string; status?: string }, superAdmin = false) {
+/** A signed-in person: a profile, a session token, and optionally a role at a school. */
+function person(
+  name: string,
+  membership?: { institution: string; role: string; status?: string },
+  profile: { superAdmin?: boolean; status?: string } = {}
+) {
   const id = db.uuid()
-  db.state.tables.users.push({ id, email: `${name}@example.com`, full_name: name, is_super_admin: superAdmin })
-  db.state.authUsers.push({ id, email: `${name}@example.com`, password: 'x', app_metadata: {}, user_metadata: {} })
+  db.state.tables.users.push({
+    id,
+    email: `${name}@example.com`,
+    full_name: name,
+    role: 'learner',
+    is_super_admin: profile.superAdmin === true,
+    platform_role: null,
+    status: profile.status ?? 'active',
+  })
+  db.state.authUsers.push({ id, email: `${name}@example.com`, password: 'x', app_metadata: {}, user_metadata: {}, last_sign_in_at: null })
   db.state.sessions[`token-${name}`] = id
   if (membership) {
     db.state.tables.institution_members.push({
+      id: db.uuid(),
       institution_id: membership.institution,
       user_id: id,
       role: membership.role,
@@ -295,30 +523,45 @@ function person(name: string, membership?: { institution: string; role: string; 
 
 beforeEach(() => {
   db.state.nextId = 1
-  db.state.failMemberInsert = false
+  db.state.publicSignup = false
+  db.state.failEnroll = false
+  db.state.failPass = false
+  db.state.failAccountDelete = false
+  db.state.createUserCalls = 0
   db.state.authUsers = []
   db.state.sessions = {}
   db.state.tables = {
     users: [],
     institution_members: [],
+    institution_invites: [],
     audit_logs: [],
     cohort_members: [],
+    class_accounts: [],
+    signup_passes: [],
     institutions: [
       { id: SCHOOL, name: 'GSS Wuse', slug: 'gss-wuse', status: 'approved' },
       { id: OTHER_SCHOOL, name: 'Other School', slug: 'other-school', status: 'approved' },
+      { id: PENDING_SCHOOL, name: 'Pending School', slug: 'pending-school', status: 'pending' },
     ],
     programs: [
       { id: 'program-1', institution_id: SCHOOL },
       { id: 'program-other', institution_id: OTHER_SCHOOL },
+      { id: 'program-pending', institution_id: PENDING_SCHOOL },
     ],
     cohorts: [
       { id: COHORT, name: 'JSS 1A', status: 'active', seat_limit: null, default_sponsorship: 'institution_sponsored', program_id: 'program-1' },
+      { id: SECOND_COHORT, name: 'JSS 1B', status: 'active', seat_limit: null, default_sponsorship: null, program_id: 'program-1' },
       { id: OTHER_COHORT, name: 'Other class', status: 'active', seat_limit: null, default_sponsorship: null, program_id: 'program-other' },
+      { id: PENDING_COHORT, name: 'Pending class', status: 'active', seat_limit: null, default_sponsorship: null, program_id: 'program-pending' },
     ],
   }
 })
 
-const pupils = (...names: string[]) => names.map((n) => ({ first_name: n.split(' ')[0], last_name: n.split(' ').slice(1).join(' ') }))
+let keyCounter = 0
+const newKey = () => `11111111-1111-4111-8111-${String(++keyCounter).padStart(12, '0')}`
+/** Pupils as the page sends them: a name and a key each. */
+const pupils = (...names: string[]) =>
+  names.map((n) => ({ first_name: n.split(' ')[0], last_name: n.split(' ').slice(1).join(' '), key: newKey() }))
 
 async function createList(token: string | null, body: unknown, cohort = COHORT) {
   const { POST } = await import('@/app/api/cohorts/[id]/class-list/route')
@@ -349,283 +592,583 @@ async function newPassword(token: string | null, userId: string, cohort = COHORT
   )
 }
 
+const admin = () => person('admin', { institution: SCHOOL, role: 'institution_admin' })
+const teacher = () => person('teacher', { institution: SCHOOL, role: 'instructor' })
+const PASSWORD = /^[a-z]{3,8}-[a-z]{3,8}-[a-z]{3,8}-\d{3}$/
+const accountOf = (email: string) => db.state.authUsers.find((u) => u.email === email)
+const classAccounts = () => db.state.authUsers.filter((u) => u.email.endsWith('.class.sabitek.app'))
+
 describe('creating a class list', () => {
   it('an organisation admin makes one account per pupil, in the cohort, with a sign-in name and a starting password', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    const res = await createList(admin.token, { pupils: pupils('Amina Bello', 'Chinedu Okafor', 'Fatima') })
+    const boss = admin()
+    const sent = pupils('Amina Bello', 'Chinedu Okafor')
+    const res = await createList(boss.token, { pupils: sent })
     expect(res.status).toBe(201)
-    expect(res.headers.get('cache-control')).toBe('no-store')
-    const body = await res.json()
-    expect(body.created).toBe(3)
-    expect(body.results.map((r: Row) => r.sign_in_name)).toEqual(['amina.bello@gss-wuse', 'chinedu.okafor@gss-wuse', 'fatima@gss-wuse'])
-    for (const row of body.results) {
-      expect(row.status).toBe('created')
-      expect(row.password).toMatch(/^[a-z]+-[a-z]+-\d{3}$/)
-    }
-    // Different pupils do not share a password.
-    expect(new Set(body.results.map((r: Row) => r.password)).size).toBe(3)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    const { results, created } = await res.json()
+    expect(created).toBe(2)
+    expect(results.map((r: Row) => [r.status, r.sign_in_name, r.again, r.key])).toEqual([
+      ['created', 'amina.bello@gss-wuse', false, sent[0].key],
+      ['created', 'chinedu.okafor@gss-wuse', false, sent[1].key],
+    ])
+    for (const row of results) expect(row.password).toMatch(PASSWORD)
+    expect(results[0].password).not.toBe(results[1].password)
 
-    const amina = db.state.authUsers.find((u) => u.email === 'amina.bello@gss-wuse.class.sabitek.app')!
-    // The mark that later allows staff of this school, and nobody else, to reset the password.
-    expect(amina.app_metadata).toEqual({ provisioned_by: 'server', class_account: true, institution_id: SCHOOL, cohort_id: COHORT })
-    expect(amina.user_metadata).toEqual({ full_name: 'Amina Bello' })
-    expect(amina.password).toBe(body.results[0].password)
+    const account = accountOf('amina.bello@gss-wuse.class.sabitek.app')!
+    expect(account.password).toBe(results[0].password)
+    // The server's mark. The pupil's own metadata carries a name and nothing that could raise their role.
+    expect(account.app_metadata).toEqual({ provisioned_by: 'server', class_account: true, institution_id: SCHOOL })
+    expect(account.user_metadata).toEqual({ full_name: 'Amina Bello' })
+    expect(db.state.tables.users.find((u) => u.id === account.id)).toMatchObject({ role: 'learner', is_super_admin: false })
 
-    const members = db.state.tables.cohort_members
-    expect(members).toHaveLength(3)
-    expect(members[0]).toMatchObject({ cohort_id: COHORT, user_id: amina.id, status: 'active', sponsorship: 'institution_sponsored', invited_by: admin.id })
+    expect(db.state.tables.cohort_members.find((m) => m.user_id === account.id)).toMatchObject({
+      cohort_id: COHORT,
+      status: 'active',
+      sponsorship: 'institution_sponsored',
+      invited_by: boss.id,
+    })
+    expect(db.state.tables.class_accounts.find((r) => r.user_id === account.id)).toEqual({
+      user_id: account.id,
+      institution_id: SCHOOL,
+      cohort_id: COHORT,
+      import_key: sent[0].key,
+      name_key: 'amina bello',
+      created_by: boss.id,
+    })
+    // Each pass was used up.
+    expect(db.state.tables.signup_passes).toEqual([])
+    // Who did it is recorded; no password is.
+    const log = db.state.tables.audit_logs
+    expect(log).toHaveLength(1)
+    expect(log[0]).toMatchObject({ actor_user_id: boss.id, action: 'class_list.accounts_created', entity_id: COHORT })
+    expect(JSON.stringify(log)).not.toContain(results[0].password)
+  })
 
-    expect(db.state.tables.audit_logs).toHaveLength(1)
-    expect(db.state.tables.audit_logs[0]).toMatchObject({ actor_user_id: admin.id, action: 'class_list.accounts_created', entity_id: COHORT })
-    // The audit log never holds a password.
-    expect(JSON.stringify(db.state.tables.audit_logs)).not.toContain(body.results[0].password)
+  it('the sign-in service refuses an account that has no pass, so the route writes one first', async () => {
+    // The pretend sign-up gate, as the real one: the server mark alone opens nothing.
+    const refused = await db.supabaseAdmin.auth.admin.createUser({
+      email: 'direct@gss-wuse.class.sabitek.app',
+      password: 'x',
+      app_metadata: { provisioned_by: 'server', class_account: true },
+      user_metadata: {},
+    })
+    expect(refused.error?.message).toBe('Database error creating new user')
+    // A pass of another kind does not open a school sign-in name either.
+    db.state.tables.signup_passes.push({
+      email: 'direct@gss-wuse.class.sabitek.app',
+      purpose: 'team_invite',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    })
+    const wrongKind = await db.supabaseAdmin.auth.admin.createUser({
+      email: 'direct@gss-wuse.class.sabitek.app',
+      password: 'x',
+      app_metadata: {},
+      user_metadata: {},
+    })
+    expect(wrongKind.error?.message).toBe('Database error creating new user')
+
+    // If the pass cannot be written, nothing is attempted and nothing is left.
+    const boss = admin()
+    db.state.failPass = true
+    db.state.createUserCalls = 0
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
+    expect((await res.json()).results[0].status).toBe('failed')
+    expect(db.state.createUserCalls).toBe(0)
+    expect(classAccounts()).toEqual([])
+
+    const server = source('lib/class-accounts.server.ts')
+    expect(server.indexOf("issueSignupPass(email, 'class_account')")).toBeGreaterThan(-1)
+    expect(server.indexOf("issueSignupPass(email, 'class_account')")).toBeLessThan(server.indexOf('auth.admin.createUser('))
   })
 
   it('a program manager and a platform admin may too', async () => {
     const manager = person('manager', { institution: SCHOOL, role: 'program_manager' })
-    const platform = person('platform', undefined, true)
+    const platform = person('platform', undefined, { superAdmin: true })
     expect((await createList(manager.token, { pupils: pupils('Amina Bello') })).status).toBe(201)
     expect((await createList(platform.token, { pupils: pupils('Chinedu Okafor') })).status).toBe(201)
   })
 
-  it('nobody else may: signed out, a learner, a teacher, a suspended admin, an admin of another school', async () => {
-    const cases: Array<[string | null, number]> = [
-      [null, 401],
-      ['not-a-session', 401],
-      [person('learner').token, 403],
-      [person('teacher', { institution: SCHOOL, role: 'instructor' }).token, 403],
-      [person('facilitator', { institution: SCHOOL, role: 'facilitator' }).token, 403],
-      [person('viewer', { institution: SCHOOL, role: 'viewer' }).token, 403],
-      [person('suspended', { institution: SCHOOL, role: 'institution_admin', status: 'suspended' }).token, 403],
-      [person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' }).token, 403],
-    ]
-    for (const [token, status] of cases) {
-      expect((await createList(token, { pupils: pupils('Amina Bello') })).status, String(token)).toBe(status)
+  it('nobody else may: signed out, a learner, a teacher, a suspended member, another school, or an admin suspended on the platform', async () => {
+    const learner = person('learner')
+    const staff = teacher()
+    const suspended = person('suspended', { institution: SCHOOL, role: 'institution_admin', status: 'suspended' })
+    const elsewhere = person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' })
+    // Their membership row still says active admin; the platform has suspended the person.
+    const banned = person('banned', { institution: SCHOOL, role: 'institution_admin' }, { status: 'suspended' })
+    const bannedPlatform = person('banned-platform', undefined, { superAdmin: true, status: 'suspended' })
+    const body = { pupils: pupils('Amina Bello') }
+    expect((await createList(null, body)).status).toBe(401)
+    for (const who of [learner, staff, suspended, elsewhere, banned, bannedPlatform]) {
+      expect((await createList(who.token, body)).status).toBe(403)
     }
-    expect(db.state.authUsers.filter((u) => u.email.endsWith('class.sabitek.app'))).toHaveLength(0)
-    expect(db.state.tables.cohort_members).toHaveLength(0)
+    expect(classAccounts()).toEqual([])
   })
 
-  it('refuses a cohort that does not exist, a school that is not approved, and a closed cohort', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    expect((await createList(admin.token, { pupils: pupils('Amina Bello') }, 'no-such-cohort')).status).toBe(404)
+  it('refuses a cohort that does not exist, a school that is not approved (for a platform admin too), and a closed cohort', async () => {
+    const boss = admin()
+    const body = { pupils: pupils('Amina Bello') }
+    expect((await createList(boss.token, body, 'no-such-cohort')).status).toBe(404)
 
-    db.state.tables.institutions[0].status = 'pending'
-    expect((await createList(admin.token, { pupils: pupils('Amina Bello') })).status).toBe(403)
-    db.state.tables.institutions[0].status = 'approved'
+    const pendingAdmin = person('pending-admin', { institution: PENDING_SCHOOL, role: 'institution_admin' })
+    const platform = person('platform', undefined, { superAdmin: true })
+    expect((await createList(pendingAdmin.token, body, PENDING_COHORT)).status).toBe(403)
+    expect((await createList(platform.token, body, PENDING_COHORT)).status).toBe(403)
 
-    for (const status of ['closed', 'archived']) {
-      db.state.tables.cohorts[0].status = status
-      expect((await createList(admin.token, { pupils: pupils('Amina Bello') })).status).toBe(400)
-    }
-    expect(db.state.authUsers.filter((u) => u.email.endsWith('class.sabitek.app'))).toHaveLength(0)
+    db.state.tables.cohorts.find((c) => c.id === COHORT)!.status = 'closed'
+    expect((await createList(boss.token, body)).status).toBe(400)
+    expect(classAccounts()).toEqual([])
   })
 
-  it('refuses a list it cannot read, an empty one, and more than ten at a time', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
+  it('refuses a list it cannot read, an empty one, more than ten at a time, a pupil with no key, and one key used twice', async () => {
+    const boss = admin()
+    const [one, two] = pupils('Amina Bello', 'Chinedu Okafor')
     for (const body of [
       null,
       {},
       { pupils: [] },
-      { pupils: [{ first_name: '' }] },
-      { pupils: [{ last_name: 'Bello' }] },
-      { pupils: pupils(...Array.from({ length: 11 }, (_, i) => `Pupil N${i}`)) },
-      { pupils: [{ first_name: 'x'.repeat(61), last_name: '' }] },
+      { pupils: pupils(...Array.from({ length: 11 }, (_, i) => `Pupil Number${i}`)) },
+      { pupils: [{ first_name: '', last_name: 'Bello', key: one.key }] },
+      { pupils: [{ first_name: 'Amina', last_name: 'Bello' }] },
+      { pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'not-a-key' }] },
+      { pupils: [one, { ...two, key: one.key }] },
     ]) {
-      expect((await createList(admin.token, body)).status, JSON.stringify(body)?.slice(0, 40)).toBe(400)
+      expect((await createList(boss.token, body)).status, JSON.stringify(body)).toBe(400)
     }
-    expect((await createList(admin.token, { pupils: pupils(...Array.from({ length: 10 }, (_, i) => `Pupil N${i}`)) })).status).toBe(201)
+    expect(classAccounts()).toEqual([])
+  })
+
+  it('sending the same pupils again makes nobody twice: a pupil who has not signed in gets a fresh password, one who has keeps theirs', async () => {
+    const boss = admin()
+    const sent = pupils('Amina Bello', 'Chinedu Okafor')
+    const first = (await (await createList(boss.token, { pupils: sent })).json()).results
+    // Chinedu has signed in since. Then the page, which never saw the answer, sends the same pupils again.
+    accountOf('chinedu.okafor@gss-wuse.class.sabitek.app')!.last_sign_in_at = new Date().toISOString()
+
+    const again = await createList(boss.token, { pupils: sent })
+    expect(again.status).toBe(200)
+    const { results, created } = await again.json()
+    expect(created).toBe(0)
+    expect(classAccounts()).toHaveLength(2)
+    expect(db.state.tables.cohort_members).toHaveLength(2)
+
+    expect(results[0]).toMatchObject({ status: 'created', again: true, user_id: first[0].user_id, sign_in_name: 'amina.bello@gss-wuse' })
+    expect(results[0].password).toMatch(PASSWORD)
+    expect(results[0].password).not.toBe(first[0].password)
+    expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(results[0].password)
+
+    expect(results[1]).toMatchObject({ status: 'already_created', user_id: first[1].user_id, sign_in_name: 'chinedu.okafor@gss-wuse' })
+    expect(results[1].password).toBeUndefined()
+    expect(accountOf('chinedu.okafor@gss-wuse.class.sabitek.app')!.password).toBe(first[1].password)
+  })
+
+  it('the same pupil sent by two requests at the same moment ends up as one account, and both answers point at it', async () => {
+    const boss = admin()
+    const sent = pupils('Amina Bello')
+    const [a, b] = await Promise.all([createList(boss.token, { pupils: sent }), createList(boss.token, { pupils: sent })])
+    const answers = [(await a.json()).results[0], (await b.json()).results[0]]
+    expect(classAccounts()).toHaveLength(1)
+    expect(db.state.tables.cohort_members).toHaveLength(1)
+    expect(db.state.tables.class_accounts).toHaveLength(1)
+    const only = classAccounts()[0]
+    expect(answers.map((r) => r.user_id)).toEqual([only.id, only.id])
+    expect(answers.every((r) => r.status === 'created')).toBe(true)
+    // Whichever answer arrived last holds the password that works.
+    expect(answers.map((r) => r.password)).toContain(only.password)
+    // The loser's account was removed again, profile and all.
+    expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toHaveLength(1)
   })
 
   it('does not make a second account for a name already in the class, unless told they are different pupils', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    await createList(admin.token, { pupils: pupils('Amina Bello') })
-
-    // The same list sent again (a teacher pressing the button twice).
-    const again = await (await createList(admin.token, { pupils: pupils('amina  BELLO', 'Chinedu Okafor') })).json()
-    expect(again.results[0]).toMatchObject({ status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse' })
-    expect(again.results[0].password).toBeUndefined()
-    expect(again.results[1].status).toBe('created')
-    expect(again.created).toBe(1)
-
-    // Two pupils with the same name in one list: the second is held back too.
-    const twins = await (await createList(admin.token, { pupils: pupils('Musa Ibrahim', 'Musa Ibrahim') })).json()
-    expect(twins.results.map((r: Row) => r.status)).toEqual(['created', 'already_in_class'])
-
-    // They really are different pupils.
-    const forced = await (await createList(admin.token, { pupils: pupils('Musa Ibrahim'), allow_same_name: true })).json()
-    expect(forced.results[0]).toMatchObject({ status: 'created', sign_in_name: 'musa.ibrahim2@gss-wuse' })
-    expect(db.state.tables.cohort_members).toHaveLength(4)
+    const boss = admin()
+    await createList(boss.token, { pupils: pupils('Amina Bello') })
+    const second = pupils('amina  BELLO', 'Fatima Yusuf')
+    const res = await createList(boss.token, { pupils: second })
+    const { results } = await res.json()
+    expect(results.map((r: Row) => [r.status, r.sign_in_name])).toEqual([
+      ['already_in_class', 'amina.bello@gss-wuse'],
+      ['created', 'fatima.yusuf@gss-wuse'],
+    ])
+    // The teacher says they are different pupils. Same key as before: it never made an account.
+    const forced = await createList(boss.token, { pupils: [second[0]], allow_same_name: true })
+    const made = (await forced.json()).results[0]
+    expect(made).toMatchObject({ status: 'created', sign_in_name: 'amina.bello2@gss-wuse' })
+    // A member who joined with their own email and has the same name is noticed too.
+    const emailMember = person('Zainab Musa')
+    db.state.tables.users.find((u) => u.id === emailMember.id)!.full_name = 'Zainab Musa'
+    db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: COHORT, user_id: emailMember.id, status: 'active' })
+    const clash = (await (await createList(boss.token, { pupils: pupils('Zainab Musa') })).json()).results[0]
+    expect(clash).toMatchObject({ status: 'already_in_class', sign_in_name: null })
   })
 
-  it('numbers a pupil whose name is already used in another class of the same school', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    db.state.tables.cohorts.push({ id: 'cohort-2', name: 'JSS 1B', status: 'active', seat_limit: null, default_sponsorship: null, program_id: 'program-1' })
-    await createList(admin.token, { pupils: pupils('Amina Bello') })
-    const second = await (await createList(admin.token, { pupils: pupils('Amina Bello') }, 'cohort-2')).json()
-    expect(second.results[0]).toMatchObject({ status: 'created', sign_in_name: 'amina.bello2@gss-wuse' })
+  it('the database has the last word on a same name: a pupil added by someone else a moment ago is not made twice', async () => {
+    const boss = admin()
+    // Another request enrolled this name after this request read the class.
+    db.state.tables.class_accounts.push({ user_id: 'someone', institution_id: SCHOOL, cohort_id: COHORT, import_key: newKey(), name_key: 'amina bello' })
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
+    expect((await res.json()).results[0]).toMatchObject({ status: 'already_in_class' })
+    // The account made for the attempt was removed again.
+    expect(classAccounts()).toEqual([])
+    expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
+  })
+
+  it('finds the next free number in one look, instead of trying names one by one', async () => {
+    const boss = admin()
+    for (const local of ['amina.bello', 'amina.bello2', 'amina.bello4', 'amina.bellow']) {
+      db.state.tables.users.push({ id: db.uuid(), email: `${local}@gss-wuse.class.sabitek.app`, full_name: 'x' })
+      db.state.authUsers.push({ id: db.uuid(), email: `${local}@gss-wuse.class.sabitek.app`, password: 'x', app_metadata: {}, user_metadata: {}, last_sign_in_at: null })
+    }
+    db.state.createUserCalls = 0
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello') }, SECOND_COHORT)
+    expect((await res.json()).results[0]).toMatchObject({ status: 'created', sign_in_name: 'amina.bello3@gss-wuse' })
+    expect(db.state.createUserCalls).toBe(1)
+  })
+
+  it('when a name is taken in the same moment, the next number is tried and the unused pass is withdrawn', async () => {
+    const boss = admin()
+    // The profile list has not caught up, but the account exists: the sign-in service says "already registered".
+    db.state.authUsers.push({ id: db.uuid(), email: 'amina.bello@gss-wuse.class.sabitek.app', password: 'x', app_metadata: {}, user_metadata: {}, last_sign_in_at: null })
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
+    expect((await res.json()).results[0]).toMatchObject({ status: 'created', sign_in_name: 'amina.bello2@gss-wuse' })
+    expect(db.state.tables.signup_passes).toEqual([])
   })
 
   it('the same name at two schools gives two unrelated accounts', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    const other = person('other-admin', { institution: OTHER_SCHOOL, role: 'institution_admin' })
-    const a = await (await createList(admin.token, { pupils: pupils('Amina Bello') })).json()
-    const b = await (await createList(other.token, { pupils: pupils('Amina Bello') }, OTHER_COHORT)).json()
-    expect(a.results[0].sign_in_name).toBe('amina.bello@gss-wuse')
-    expect(b.results[0].sign_in_name).toBe('amina.bello@other-school')
+    const boss = admin()
+    const otherBoss = person('other-admin', { institution: OTHER_SCHOOL, role: 'institution_admin' })
+    const here = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+    const there = (await (await createList(otherBoss.token, { pupils: pupils('Amina Bello') }, OTHER_COHORT)).json()).results[0]
+    expect(here.sign_in_name).toBe('amina.bello@gss-wuse')
+    expect(there.sign_in_name).toBe('amina.bello@other-school')
+    expect(here.user_id).not.toBe(there.user_id)
   })
 
   it('stops at the seat limit, counting everyone who already holds a seat', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    db.state.tables.cohorts[0].seat_limit = 3
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: person('existing').id, status: 'invited', joined_at: null })
-    // Someone who left does not hold a seat.
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: person('left').id, status: 'removed', joined_at: null })
-
-    const body = await (await createList(admin.token, { pupils: pupils('Amina Bello', 'Chinedu Okafor', 'Fatima Yusuf') })).json()
-    expect(body.results.map((r: Row) => r.status)).toEqual(['created', 'created', 'class_full'])
-    expect(db.state.authUsers.filter((u) => u.email.endsWith('class.sabitek.app'))).toHaveLength(2)
+    const boss = admin()
+    db.state.tables.cohorts.find((c) => c.id === COHORT)!.seat_limit = 3
+    const existing = person('already-here')
+    db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: COHORT, user_id: existing.id, status: 'invited' })
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello', 'Chinedu Okafor', 'Fatima Yusuf') })
+    const { results } = await res.json()
+    expect(results.map((r: Row) => r.status)).toEqual(['created', 'created', 'class_full'])
+    expect(classAccounts()).toHaveLength(2)
   })
 
-  it('removes the account again if the pupil could not be put in the cohort', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    db.state.failMemberInsert = true
-    const res = await createList(admin.token, { pupils: pupils('Amina Bello') })
+  it('when someone else takes the last seat in the same moment, the pupil is told the class is full and no account is left', async () => {
+    const boss = admin()
+    const original = db.supabaseAdmin.rpc
+    // The seat goes between this request reading the class and the database enrolling the pupil.
+    db.supabaseAdmin.rpc = async () => ({ data: 'class_full', error: null })
+    try {
+      const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
+      expect((await res.json()).results[0].status).toBe('class_full')
+    } finally {
+      db.supabaseAdmin.rpc = original
+    }
+    expect(classAccounts()).toEqual([])
+    expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
+  })
+
+  it('removes the account again if the pupil could not be put in the cohort: profile first, then the account', async () => {
+    const boss = admin()
+    db.state.failEnroll = true
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
+    quiet.mockRestore()
     expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.results[0].status).toBe('failed')
-    expect(body.results[0].password).toBeUndefined()
-    expect(db.state.authUsers.filter((u) => u.email.endsWith('class.sabitek.app'))).toHaveLength(0)
-    expect(db.state.tables.audit_logs).toHaveLength(0)
+    expect((await res.json()).results[0].status).toBe('failed')
+    // Nothing is left: no account, no profile, no seat, no record.
+    expect(classAccounts()).toEqual([])
+    expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
+    expect(db.state.tables.cohort_members).toEqual([])
+    expect(db.state.tables.audit_logs).toEqual([])
+    // The name is free for the next attempt.
+    db.state.failEnroll = false
+    const retry = await createList(boss.token, { pupils: pupils('Amina Bello') })
+    expect((await retry.json()).results[0]).toMatchObject({ status: 'created', sign_in_name: 'amina.bello@gss-wuse' })
+  })
+
+  it('an account that could not be removed is written down for someone to tidy up', async () => {
+    const boss = admin()
+    db.state.failEnroll = true
+    db.state.failAccountDelete = true
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await createList(boss.token, { pupils: pupils('Amina Bello') })
+    quiet.mockRestore()
+    const left = classAccounts()
+    expect(left).toHaveLength(1)
+    expect(db.state.tables.audit_logs).toEqual([
+      expect.objectContaining({
+        actor_user_id: boss.id,
+        action: 'class_list.cleanup_failed',
+        after: { institution_id: SCHOOL, user_ids: [left[0].id] },
+      }),
+    ])
   })
 })
 
 describe('seeing the class list', () => {
-  it('staff of the school see class-list pupils, with no passwords; ordinary members are not listed', async () => {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    const teacher = person('teacher', { institution: SCHOOL, role: 'instructor' })
-    await createList(admin.token, { pupils: pupils('Chinedu Okafor', 'Amina Bello') })
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: person('emailed').id, status: 'active', joined_at: null })
+  it('staff of the school see class-list pupils, with no passwords; other members are not listed', async () => {
+    const boss = admin()
+    const staff = teacher()
+    const made = (await (await createList(boss.token, { pupils: pupils('Chinedu Okafor', 'Amina Bello') })).json()).results
 
-    const res = await readList(teacher.token)
+    // In the cohort, but not class-list pupils of this school:
+    const emailMember = person('email-member')
+    // an ordinary account whose address merely looks like a school sign-in name,
+    const lookalike = db.uuid()
+    db.state.tables.users.push({ id: lookalike, email: 'fake.pupil@gss-wuse.class.sabitek.app', full_name: 'Fake Pupil' })
+    // and a class-list pupil of another school who was invited here.
+    const visitor = db.uuid()
+    db.state.tables.users.push({ id: visitor, email: 'visiting.pupil@other-school.class.sabitek.app', full_name: 'Visiting Pupil' })
+    db.state.tables.class_accounts.push({ user_id: visitor, institution_id: OTHER_SCHOOL, cohort_id: OTHER_COHORT, import_key: newKey(), name_key: 'visiting pupil' })
+    for (const id of [emailMember.id, lookalike, visitor]) {
+      db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: COHORT, user_id: id, status: 'active' })
+    }
+
+    const res = await readList(staff.token)
     expect(res.status).toBe(200)
-    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
     const body = await res.json()
-    expect(body).toMatchObject({ school: 'gss-wuse', school_name: 'GSS Wuse', can_create: false, seats_used: 3 })
-    expect(body.pupils.map((p: Row) => p.sign_in_name)).toEqual(['amina.bello@gss-wuse', 'chinedu.okafor@gss-wuse'])
-    expect(JSON.stringify(body)).not.toMatch(/password/i)
-
-    expect((await (await readList(admin.token)).json()).can_create).toBe(true)
+    expect(body).toMatchObject({ school: 'gss-wuse', school_name: 'GSS Wuse', can_create: false, seat_limit: null, seats_used: 5 })
+    expect(body.pupils.map((p: Row) => [p.full_name, p.sign_in_name])).toEqual([
+      ['Amina Bello', 'amina.bello@gss-wuse'],
+      ['Chinedu Okafor', 'chinedu.okafor@gss-wuse'],
+    ])
+    expect(JSON.stringify(body)).not.toContain(made[0].password)
+    expect(JSON.stringify(body)).not.toContain('password')
+    expect((await (await readList(boss.token)).json()).can_create).toBe(true)
   })
 
-  it('is closed to learners and to staff of another school', async () => {
-    expect((await readList(person('learner').token)).status).toBe(403)
-    expect((await readList(person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' }).token)).status).toBe(403)
-    expect((await readList(person('admin', { institution: SCHOOL, role: 'institution_admin' }).token, 'nope')).status).toBe(404)
+  it('counts and lists a class of more than a thousand', async () => {
+    const boss = admin()
+    for (let i = 0; i < 1050; i++) {
+      const id = db.uuid()
+      db.state.tables.users.push({ id, email: `member${i}@example.com`, full_name: `Member ${i}` })
+      db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: COHORT, user_id: id, status: 'active' })
+    }
+    await createList(boss.token, { pupils: pupils('Amina Bello') })
+    const body = await (await readList(boss.token)).json()
+    expect(body.seats_used).toBe(1051)
+    expect(body.pupils).toHaveLength(1)
+  })
+
+  it('is closed to learners, to staff of another school, to anyone suspended on the platform, and to staff of a school that is not approved', async () => {
+    const learner = person('learner')
+    const elsewhere = person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' })
+    const banned = person('banned', { institution: SCHOOL, role: 'instructor' }, { status: 'suspended' })
+    for (const who of [learner, elsewhere, banned]) expect((await readList(who.token)).status).toBe(403)
+
+    const pendingAdmin = person('pending-admin', { institution: PENDING_SCHOOL, role: 'institution_admin' })
+    expect((await readList(pendingAdmin.token, PENDING_COHORT)).status).toBe(403)
+    // A platform admin can still open it, to help the school, but cannot create there.
+    const platform = person('platform', undefined, { superAdmin: true })
+    const seen = await readList(platform.token, PENDING_COHORT)
+    expect(seen.status).toBe(200)
+    expect((await seen.json()).can_create).toBe(false)
   })
 })
 
 describe('giving a pupil a new password', () => {
-  async function classWithAmina() {
-    const admin = person('admin', { institution: SCHOOL, role: 'institution_admin' })
-    const created = await (await createList(admin.token, { pupils: pupils('Amina Bello') })).json()
-    return { admin, amina: created.results[0] as { user_id: string; password: string } }
+  async function onePupil() {
+    const boss = admin()
+    const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+    return { boss, pupil: made as { user_id: string; password: string; sign_in_name: string } }
   }
 
   it('a teacher of the school replaces the password and gets the new one once', async () => {
-    const { amina } = await classWithAmina()
-    const teacher = person('teacher', { institution: SCHOOL, role: 'instructor' })
-    const res = await newPassword(teacher.token, amina.user_id)
+    const { pupil } = await onePupil()
+    const staff = teacher()
+    const res = await newPassword(staff.token, pupil.user_id)
     expect(res.status).toBe(200)
-    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
     const body = await res.json()
-    expect(body.sign_in_name).toBe('amina.bello@gss-wuse')
-    expect(body.password).toMatch(/^[a-z]+-[a-z]+-\d{3}$/)
-    expect(db.state.authUsers.find((u) => u.id === amina.user_id)!.password).toBe(body.password)
-
-    const log = db.state.tables.audit_logs.at(-1)!
-    expect(log).toMatchObject({ actor_user_id: teacher.id, action: 'class_list.password_reset', entity_id: amina.user_id })
-    expect(JSON.stringify(log)).not.toContain(body.password)
+    expect(body).toMatchObject({ user_id: pupil.user_id, sign_in_name: 'amina.bello@gss-wuse' })
+    expect(body.password).toMatch(PASSWORD)
+    expect(body.password).not.toBe(pupil.password)
+    expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(body.password)
+    const entry = db.state.tables.audit_logs.find((l) => l.action === 'class_list.password_reset')
+    expect(entry).toMatchObject({ actor_user_id: staff.id, entity_id: pupil.user_id })
+    expect(JSON.stringify(db.state.tables.audit_logs)).not.toContain(body.password)
   })
 
   it('never works on an ordinary account, even one that is in the cohort', async () => {
-    const { admin } = await classWithAmina()
-    const ordinary = person('ordinary')
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: ordinary.id, status: 'active', joined_at: null })
-    const res = await newPassword(admin.token, ordinary.id)
-    expect(res.status).toBe(403)
-    expect(db.state.authUsers.find((u) => u.id === ordinary.id)!.password).toBe('x')
+    const staff = teacher()
+    const boss = admin()
+    const colleague = person('colleague', { institution: SCHOOL, role: 'institution_admin' })
+    const outsider = person('outsider')
+    for (const target of [colleague, outsider, boss]) {
+      db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: COHORT, user_id: target.id, status: 'active' })
+      expect((await newPassword(staff.token, target.id)).status).toBe(403)
+      expect(db.state.authUsers.find((u) => u.id === target.id)!.password).toBe('x')
+    }
   })
 
   it('never works on an account that only looks like a class account', async () => {
-    const { admin } = await classWithAmina()
-    // Someone registered an address under the class domain themselves: no server mark.
-    const fake = db.uuid()
-    db.state.authUsers.push({ id: fake, email: 'boss@gss-wuse.class.sabitek.app', password: 'x', app_metadata: {}, user_metadata: {} })
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: fake, status: 'active', joined_at: null })
-    expect((await newPassword(admin.token, fake)).status).toBe(403)
+    const staff = teacher()
+    const inCohort = (id: string) => db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: COHORT, user_id: id, status: 'active' })
+    const account = (email: string, app_metadata: Row) => {
+      const id = db.uuid()
+      db.state.authUsers.push({ id, email, password: 'theirs', app_metadata, user_metadata: {}, last_sign_in_at: null })
+      db.state.tables.users.push({ id, email, full_name: 'Someone', role: 'learner', is_super_admin: false, platform_role: null, status: 'active' })
+      inCohort(id)
+      return id
+    }
+    const record = (userId: string, institution = SCHOOL) =>
+      db.state.tables.class_accounts.push({ user_id: userId, institution_id: institution, cohort_id: COHORT, import_key: newKey(), name_key: 'someone' })
+    const mark = { class_account: true, institution_id: SCHOOL }
 
-    // A class account of another school that joined this cohort.
-    const foreign = db.uuid()
-    db.state.authUsers.push({
-      id: foreign,
-      email: 'amina.bello@other-school.class.sabitek.app',
-      password: 'x',
-      app_metadata: { class_account: true, institution_id: OTHER_SCHOOL },
-      user_metadata: {},
-    })
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: foreign, status: 'active', joined_at: null })
-    expect((await newPassword(admin.token, foreign)).status).toBe(403)
+    // The right address and the right mark, but the server has no record of making it.
+    const noRecord = account('a@gss-wuse.class.sabitek.app', mark)
+    // A record, but the sign-in service's own mark is missing, or names another school.
+    const noMark = account('b@gss-wuse.class.sabitek.app', {})
+    record(noMark)
+    const otherMark = account('c@gss-wuse.class.sabitek.app', { class_account: true, institution_id: OTHER_SCHOOL })
+    record(otherMark)
+    // Another school's class account, invited into this cohort.
+    const otherSchool = account('d@other-school.class.sabitek.app', { class_account: true, institution_id: OTHER_SCHOOL })
+    record(otherSchool, OTHER_SCHOOL)
+    // Record and mark, but the address is no longer a school sign-in name.
+    const realEmail = account('pupil@example.com', mark)
+    record(realEmail)
 
-    // A class account whose owner has since moved to a real email address.
-    const moved = db.uuid()
-    db.state.authUsers.push({
-      id: moved,
-      email: 'amina@example.com',
-      password: 'x',
-      app_metadata: { class_account: true, institution_id: SCHOOL },
-      user_metadata: {},
-    })
-    db.state.tables.cohort_members.push({ cohort_id: COHORT, user_id: moved, status: 'active', joined_at: null })
-    expect((await newPassword(admin.token, moved)).status).toBe(403)
-
-    expect(db.state.authUsers.filter((u) => [fake, foreign, moved].includes(u.id)).every((u) => u.password === 'x')).toBe(true)
+    for (const id of [noRecord, noMark, otherMark, otherSchool, realEmail]) {
+      expect((await newPassword(staff.token, id)).status, id).toBe(403)
+      expect(db.state.authUsers.find((u) => u.id === id)!.password).toBe('theirs')
+    }
   })
 
-  it('needs the pupil to be in this cohort, and the caller to be staff of this school', async () => {
-    const { admin, amina } = await classWithAmina()
-    const before = db.state.authUsers.find((u) => u.id === amina.user_id)!.password
-
-    // Right pupil, wrong cohort (a cohort of the caller's own school that the pupil is not in).
-    db.state.tables.cohorts.push({ id: 'cohort-2', name: 'JSS 1B', status: 'active', seat_limit: null, default_sponsorship: null, program_id: 'program-1' })
-    expect((await newPassword(admin.token, amina.user_id, 'cohort-2')).status).toBe(404)
-
-    // A pupil who was removed from the cohort.
-    db.state.tables.cohort_members[0].status = 'removed'
-    expect((await newPassword(admin.token, amina.user_id)).status).toBe(404)
-    db.state.tables.cohort_members[0].status = 'active'
-
-    const cases: Array<[string | null, number]> = [
-      [null, 401],
-      [person('learner').token, 403],
-      [person('viewer', { institution: SCHOOL, role: 'viewer' }).token, 403],
-      [person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' }).token, 403],
+  it('never works on a class account that has since come to hold more than a pupil does', async () => {
+    const staff = teacher()
+    const cases: Array<[string, (userId: string) => void]> = [
+      ['a staff role at another school', (id) => db.state.tables.institution_members.push({ id: db.uuid(), institution_id: OTHER_SCHOOL, user_id: id, role: 'institution_admin', status: 'active' })],
+      ['a staff invitation that is still pending', (id) => db.state.tables.institution_members.push({ id: db.uuid(), institution_id: SCHOOL, user_id: id, role: 'facilitator', status: 'pending' })],
+      ['an instructor role on the platform', (id) => (db.state.tables.users.find((u) => u.id === id)!.role = 'instructor')],
+      ['a platform role', (id) => (db.state.tables.users.find((u) => u.id === id)!.platform_role = 'support')],
+      ['platform super admin', (id) => (db.state.tables.users.find((u) => u.id === id)!.is_super_admin = true)],
     ]
-    for (const [token, status] of cases) expect((await newPassword(token, amina.user_id)).status).toBe(status)
-    // Another school's admin going through their own cohort does not reach the pupil either.
-    const other = person('other-admin', { institution: OTHER_SCHOOL, role: 'institution_admin' })
-    expect((await newPassword(other.token, amina.user_id, OTHER_COHORT)).status).toBe(404)
+    for (const [what, promote] of cases) {
+      const made = (await (await createList(admin().token, { pupils: pupils(`Pupil ${what.length}${Math.random().toString(36).slice(2, 6)}`) })).json()).results[0]
+      // An ordinary pupil: fine.
+      expect((await newPassword(staff.token, made.user_id)).status, what).toBe(200)
+      const before = db.state.authUsers.find((u) => u.id === made.user_id)!.password
+      promote(made.user_id)
+      expect((await newPassword(staff.token, made.user_id)).status, what).toBe(403)
+      expect(db.state.authUsers.find((u) => u.id === made.user_id)!.password, what).toBe(before)
+    }
+  })
 
-    expect((await newPassword(admin.token, 'not-a-uuid')).status).toBe(404)
-    expect(db.state.authUsers.find((u) => u.id === amina.user_id)!.password).toBe(before)
+  it('needs the pupil to be in this cohort, and the caller to be active staff of this approved school', async () => {
+    const { pupil } = await onePupil()
+    const staff = teacher()
+    expect((await newPassword(null, pupil.user_id)).status).toBe(401)
+    expect((await newPassword(person('learner').token, pupil.user_id)).status).toBe(403)
+    expect((await newPassword(person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' }).token, pupil.user_id)).status).toBe(403)
+    expect((await newPassword(person('banned', { institution: SCHOOL, role: 'instructor' }, { status: 'suspended' }).token, pupil.user_id)).status).toBe(403)
+    // The pupil is in JSS 1A, not JSS 1B.
+    expect((await newPassword(staff.token, pupil.user_id, SECOND_COHORT)).status).toBe(404)
+    expect((await newPassword(staff.token, 'not-a-uuid')).status).toBe(404)
+    // The school loses its approval: its staff lose this power.
+    db.state.tables.institutions.find((i) => i.id === SCHOOL)!.status = 'suspended'
+    expect((await newPassword(staff.token, pupil.user_id)).status).toBe(403)
+    expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(pupil.password)
+  })
+})
+
+describe('a class-list account stays a pupil', () => {
+  it('cannot accept a team invite, at its own school or another', async () => {
+    const boss = admin()
+    const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+    db.state.sessions['token-pupil'] = made.user_id
+    db.state.tables.institution_invites.push({
+      id: db.uuid(),
+      token: 'team-invite-token',
+      institution_id: OTHER_SCHOOL,
+      role: 'institution_admin',
+      status: 'ACTIVE',
+      email: null,
+      expires_at: null,
+      max_uses: null,
+      use_count: 0,
+      institution: { name: 'Other School', status: 'approved' },
+    })
+    const { POST } = await import('@/app/api/join/team/[token]/accept/route')
+    const res = await POST(
+      new NextRequest('https://www.sabitek.app/api/join/team/team-invite-token/accept', {
+        method: 'POST',
+        headers: { authorization: 'Bearer token-pupil' },
+      }),
+      { params: Promise.resolve({ token: 'team-invite-token' }) }
+    )
+    expect(res.status).toBe(403)
+    expect(db.state.tables.institution_members.filter((m) => m.user_id === made.user_id)).toEqual([])
+  })
+
+  it('every route that gives someone a staff role turns a class-list account away first', () => {
+    for (const path of [
+      'app/api/join/team/[token]/accept/route.ts',
+      'app/api/institutions/[id]/members/route.ts',
+      'app/api/institutions/route.ts',
+    ]) {
+      const text = source(path)
+      const guard = text.indexOf('isClassListAccount(')
+      expect(guard, path).toBeGreaterThan(-1)
+      expect(guard, path).toBeLessThan(text.lastIndexOf("from('institution_members')"))
+    }
+  })
+
+  it('cannot start a payment: the payment provider would send receipts to a mailbox that does not exist', () => {
+    for (const path of ['app/api/billing/initialize/route.ts', 'app/api/billing/purchase-course/route.ts', 'app/api/wallet/topup/route.ts']) {
+      const text = source(path)
+      const guard = text.indexOf('if (isClassEmail(email)')
+      expect(guard, path).toBeGreaterThan(-1)
+      expect(guard, path).toBeLessThan(text.indexOf('api.paystack.co'))
+    }
+  })
+})
+
+describe('accounts the server makes for staff', () => {
+  it('write a pass before asking for the account, in every route that makes one', () => {
+    for (const [path, purpose] of [
+      ['app/api/join/team/[token]/register/route.ts', 'team_invite'],
+      ['app/api/institution-applications/[id]/route.ts', 'institution_application'],
+    ]) {
+      const text = source(path)
+      const pass = text.indexOf(`issueSignupPass(email, '${purpose}')`)
+      expect(pass, path).toBeGreaterThan(-1)
+      expect(pass, path).toBeLessThan(text.indexOf('auth.admin.createUser('))
+    }
+    // No other route creates accounts.
+    expect(source('app/api/join/team/[token]/register/route.ts')).toContain('if (isClassEmail(email))')
+  })
+
+  it('a pass is for one address, in lower case, for two minutes', async () => {
+    const { issueSignupPass, withdrawSignupPass } = await import('@/lib/signup-pass.server')
+    const before = Date.now()
+    expect(await issueSignupPass('  New.Staff@Example.org ', 'team_invite')).toBe(true)
+    const [pass] = db.state.tables.signup_passes
+    expect(pass).toMatchObject({ email: 'new.staff@example.org', purpose: 'team_invite' })
+    const lifetime = new Date(pass.expires_at as string).getTime() - before
+    expect(lifetime).toBeGreaterThan(110_000)
+    expect(lifetime).toBeLessThanOrEqual(121_000)
+    // Asking again replaces it instead of leaving two.
+    await issueSignupPass('new.staff@example.org', 'team_invite')
+    expect(db.state.tables.signup_passes).toHaveLength(1)
+    await withdrawSignupPass('NEW.STAFF@example.org')
+    expect(db.state.tables.signup_passes).toEqual([])
+    db.state.failPass = true
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await issueSignupPass('x@example.org', 'team_invite')).toBe(false)
+    quiet.mockRestore()
   })
 })
 
 describe('the rest of the app knows about class-list accounts', () => {
-  it('nothing in lib/email.ts reaches the mail service except through the guard', () => {
+  it('nothing in lib/email.ts reaches the mail service except through the guard, and unsent mail is not reported as sent', () => {
     const email = source('lib/email.ts')
     expect(email).toContain('const deliverable = all.filter((address) => !isClassEmail(address))')
-    expect(email).toContain('if (deliverable.length === 0) return { data: null, error: null }')
+    // Nobody to send to is an error, so callers report `success: false` and count nothing.
+    expect(email).toContain('error: { name: NO_MAILBOX')
+    expect(email).not.toContain('return { data: null, error: null }')
     // The real client is used in exactly one place: inside the guard.
     expect(email.match(/mailer\.emails\.send\(/g)).toHaveLength(1)
     expect(email).not.toMatch(/new Resend\([^)]*\)\.emails/)
@@ -660,21 +1203,31 @@ describe('the rest of the app knows about class-list accounts', () => {
     expect(check('amina bello@gss-wuse')).toBe(false)
   })
 
-  it('"forgot password" sends a pupil to their teacher instead of mailing nowhere', () => {
+  it('"forgot password" sends a pupil to their teacher, and still wants a real address from everyone else', () => {
     const page = source('app/auth/forgot-password/page.tsx')
     const guard = page.indexOf('if (isClassEmail(address))')
     expect(guard).toBeGreaterThan(-1)
     expect(guard).toBeLessThan(page.indexOf('resetPasswordForEmail('))
     expect(page).toContain('Ask your teacher for a new password')
+    // The box is plain text (so a sign-in name can be typed), so the page checks the address itself.
+    const check = page.indexOf("setError('Enter the email address you signed up with.')")
+    expect(check).toBeGreaterThan(guard)
+    expect(check).toBeLessThan(page.indexOf('resetPasswordForEmail('))
+    expect(page).toContain('autoComplete="username"')
   })
 
-  it('the cohort page offers the class list and shows short sign-in names', () => {
+  it('the cohort page offers the class list, refreshes itself after pupils are added, and exports safe cells', () => {
     const page = source('app/institution/cohorts/[id]/page.tsx')
-    expect(page).toContain('<ClassListPanel cohortId={cohortId} cohortName={cohort.name} />')
+    expect(page).toContain('<ClassListPanel')
+    expect(page).toMatch(/onChanged=\{\(\) => \{\s*void fetchCohort\(\)\s*void fetchMembers\(\)/)
     expect(page).not.toContain('{member.user.email}')
+    expect(page).toContain('${csvCell(r.name)},${csvCell(r.email)}')
     const panel = source('components/institution/ClassListPanel.tsx')
     // The page sends no more per request than the route accepts.
     expect(panel).toContain('const BATCH = 10')
     expect(source('app/api/cohorts/[id]/class-list/route.ts')).toContain('const BATCH = 10')
+    // Slips are written with the same safe cells, and the panel warns before the page is left.
+    expect(panel).toContain(".map(csvCell).join(',')")
+    expect(panel).toContain("window.addEventListener('beforeunload', warn)")
   })
 })

@@ -7,6 +7,7 @@ import { sendWorkspaceWelcomeEmail, sendApplicationRejectionEmail } from '@/lib/
 import crypto from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { TablesInsert } from '@/types/supabase'
+import { issueSignupPass } from '@/lib/signup-pass.server'
 
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://sabitek.app'
@@ -86,6 +87,10 @@ async function provisionWorkspace(application: {
   } else {
     // Create new auth user with temp password
     tempPassword = generateTempPassword()
+    // The sign-up gate lets the server create this one account (see lib/signup-pass.server.ts).
+    if (!(await issueSignupPass(email, 'institution_application'))) {
+      return { success: false, error: 'Failed to create user account.' }
+    }
     const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
       email,
       password: tempPassword,
@@ -94,8 +99,8 @@ async function provisionWorkspace(application: {
         full_name: application.full_name,
         role: 'learner',
       },
-      // Marks the account as created by the server. Only the service role can
-      // set app metadata, so the sign-up gate trusts it (see enforce_signup_gate).
+      // A record of where the account came from. The sign-up gate does not rely
+      // on it (it is written after the gate has run): the pass above is what counts.
       app_metadata: { provisioned_by: 'server' },
     })
 

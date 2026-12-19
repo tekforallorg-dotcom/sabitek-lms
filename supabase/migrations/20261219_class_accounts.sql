@@ -1,0 +1,295 @@
+-- Class-list accounts, and accounts made by the server in general (2026-12-19).
+--
+-- NOT YET APPLIED when this file was written. It must be applied before the
+-- code that uses it is deployed. Applying it without that code changes nothing
+-- anyone can see, except point 1, which repairs two things that are broken now.
+--
+-- 1. Accounts made by the server were being refused by the sign-up gate.
+--    "enforce_signup_gate" runs before a row is added to auth.users and lets
+--    through a row whose app metadata says provisioned_by = 'server'. But the
+--    sign-in service adds the row first, with only the provider in its app
+--    metadata, and writes the caller's app metadata in a second step of the
+--    same transaction (supabase/auth, internal/api/admin.go, adminUserCreate).
+--    So the gate never sees the mark. With public sign-up off, every account
+--    the server tries to make is refused: a staff member registering from a
+--    team invite, and the account made when an organisation is approved. On
+--    the day this was written, no account in the database carried that mark.
+--
+--    The server now writes a pass for the exact address a moment before it
+--    asks for the account ("signup_passes"). The gate uses up the pass and
+--    lets that one row through. A pass lasts two minutes, works once, and can
+--    only be written with the service role.
+--
+-- 2. School sign-in names (addresses under class.sabitek.app) are reserved.
+--    They have no mailbox. Only a pass of the kind 'class_account' can make
+--    one, whatever the public sign-up switch or an invite says, and such an
+--    account is always a learner. Nobody can change an account's address to
+--    one, and a class account's address cannot be changed or put up for
+--    change, so the sign-in service never mails a confirmation to a mailbox
+--    that does not exist.
+--
+-- 3. "class_accounts" records which accounts were made from a class list, for
+--    which institution, by whom, and under which key the browser sent the
+--    pupil. That record, not the look of an address, decides who appears in a
+--    class list and whose password staff may replace. The key makes creation
+--    safe to repeat: sending the same pupil again finds the first account.
+--
+-- 4. "enroll_class_account" puts a new class account in its cohort. It holds
+--    the cohort's row while it checks the seat limit and the name, so two
+--    people adding pupils at the same moment cannot overfill the class or
+--    create the same pupil twice.
+--
+-- To undo: 20261219_class_accounts_rollback.sql.
+
+-- ── 1. Passes ──
+
+create table public.signup_passes (
+  email text primary key,
+  purpose text not null check (purpose in ('class_account', 'team_invite', 'institution_application')),
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '2 minutes')
+);
+
+comment on table public.signup_passes is
+  'A short-lived, single-use permission for the server to create one account. Written with the service role, used up by enforce_signup_gate.';
+
+alter table public.signup_passes enable row level security;
+revoke all on table public.signup_passes from anon, authenticated;
+
+-- ── 2. School sign-in names ──
+
+create function public.is_class_email(p_email text)
+ returns boolean
+ language sql
+ immutable
+ set search_path to ''
+as $function$
+  select coalesce(lower(p_email) ~ '@([a-z0-9-]+\.)*class\.sabitek\.app$', false);
+$function$;
+
+revoke execute on function public.is_class_email(text) from public, anon, authenticated;
+grant execute on function public.is_class_email(text) to service_role;
+
+create or replace function public.enforce_signup_gate()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_public_open boolean;
+  v_token text;
+  v_pass text;
+begin
+  -- A pass the server wrote a moment ago for exactly this address. It is used
+  -- up here, so it lets one account through. (The app metadata the server
+  -- sends is not on the row yet at this point, so it cannot be what is trusted.)
+  delete from signup_passes
+   where email = lower(new.email)
+     and expires_at > now()
+  returning purpose into v_pass;
+
+  -- School sign-in names are reserved for class lists, whatever else is open.
+  if is_class_email(new.email) and v_pass is distinct from 'class_account' then
+    raise exception 'This address is reserved for school sign-in names'
+      using errcode = 'P0001';
+  end if;
+
+  if v_pass = 'class_account' then
+    -- A class-list pupil is a learner, whatever the request said.
+    new.raw_user_meta_data := coalesce(new.raw_user_meta_data, '{}'::jsonb) || jsonb_build_object('role', 'learner');
+    return new;
+  end if;
+
+  if v_pass is not null then
+    return new;
+  end if;
+
+  -- Public sign-up switched on by a platform admin.
+  select (ps.value = 'true'::jsonb)
+    into v_public_open
+    from platform_settings ps
+   where ps.key = 'public_signup_enabled';
+
+  if coalesce(v_public_open, false) then
+    return new;
+  end if;
+
+  -- A valid invite from an institution a platform admin has approved.
+  v_token := nullif(new.raw_user_meta_data->>'invite_token', '');
+
+  if v_token is not null and (
+       exists (
+         select 1
+         from cohort_invites ci
+         join cohorts co on co.id = ci.cohort_id
+         join programs p on p.id = co.program_id
+         join institutions i on i.id = p.institution_id
+         where ci.token = v_token
+           and ci.status::text = 'ACTIVE'
+           and (ci.expires_at is null or ci.expires_at > now())
+           and (ci.max_uses is null or ci.use_count < ci.max_uses)
+           and i.status::text = 'approved'
+       )
+       or exists (
+         select 1
+         from institution_invites ii
+         join institutions i on i.id = ii.institution_id
+         where ii.token = v_token
+           and ii.status::text = 'ACTIVE'
+           and (ii.expires_at is null or ii.expires_at > now())
+           and (ii.max_uses is null or ii.use_count < ii.max_uses)
+           and i.status::text = 'approved'
+       )
+     ) then
+    -- Checked; do not keep the token in the account's metadata.
+    new.raw_user_meta_data := new.raw_user_meta_data - 'invite_token';
+    -- An invite link makes a learner. Staff roles are given by the server
+    -- (team invites) or by a platform admin, never chosen by the person
+    -- signing up.
+    new.raw_user_meta_data := new.raw_user_meta_data || jsonb_build_object('role', 'learner');
+    return new;
+  end if;
+
+  raise exception 'Sign up is by invite only'
+    using errcode = 'P0001',
+          hint = 'Use a valid invite link, or ask a platform admin to enable public sign-up.';
+end;
+$function$;
+
+create function public.protect_class_account_email()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+begin
+  if is_class_email(old.email) then
+    if new.email is distinct from old.email or coalesce(new.email_change, '') <> '' then
+      raise exception 'A school sign-in name cannot be changed'
+        using errcode = 'P0001';
+    end if;
+  elsif is_class_email(new.email) or is_class_email(new.email_change) then
+    raise exception 'This address is reserved for school sign-in names'
+      using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$function$;
+
+revoke execute on function public.protect_class_account_email() from public, anon, authenticated;
+
+create trigger on_auth_user_class_email
+  before update of email, email_change on auth.users
+  for each row execute function public.protect_class_account_email();
+
+-- ── 3. Which accounts came from a class list ──
+
+create table public.class_accounts (
+  user_id uuid primary key references public.users (id) on delete cascade,
+  institution_id uuid not null references public.institutions (id) on delete cascade,
+  cohort_id uuid references public.cohorts (id) on delete set null,
+  import_key uuid not null,
+  name_key text not null,
+  created_by uuid references public.users (id) on delete set null,
+  created_at timestamptz not null default now(),
+  constraint class_accounts_import_key_unique unique (institution_id, import_key)
+);
+
+comment on table public.class_accounts is
+  'Accounts made from a class list for pupils with no email address. Written only by the server.';
+comment on column public.class_accounts.import_key is
+  'Chosen by the browser for one pupil in one upload. Sending the same key again finds this account instead of making another.';
+comment on column public.class_accounts.name_key is
+  'The pupil''s name as uploaded, lower-cased and tidied, used to spot the same pupil being added twice.';
+
+create index class_accounts_cohort_name_idx on public.class_accounts (cohort_id, name_key);
+create index class_accounts_created_by_idx on public.class_accounts (created_by);
+
+alter table public.class_accounts enable row level security;
+revoke all on table public.class_accounts from anon, authenticated;
+
+-- ── 4. Putting a class account in its cohort ──
+
+create function public.enroll_class_account(
+  p_user_id uuid,
+  p_cohort_id uuid,
+  p_institution_id uuid,
+  p_import_key uuid,
+  p_name_key text,
+  p_allow_same_name boolean,
+  p_actor uuid,
+  p_sponsorship text
+)
+ returns text
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_limit integer;
+  v_used integer;
+begin
+  -- Hold the cohort's row: one pupil at a time is added to a class.
+  select c.seat_limit
+    into v_limit
+    from cohorts c
+    join programs p on p.id = c.program_id
+   where c.id = p_cohort_id
+     and p.institution_id = p_institution_id
+     for update of c;
+
+  if not found then
+    return 'no_cohort';
+  end if;
+
+  if exists (
+    select 1 from class_accounts ca
+     where ca.institution_id = p_institution_id and ca.import_key = p_import_key
+  ) then
+    return 'same_key';
+  end if;
+
+  if not coalesce(p_allow_same_name, false) and exists (
+    select 1 from class_accounts ca
+     where ca.cohort_id = p_cohort_id and ca.name_key = p_name_key
+  ) then
+    return 'same_name';
+  end if;
+
+  if v_limit is not null then
+    select count(*)
+      into v_used
+      from cohort_members cm
+     where cm.cohort_id = p_cohort_id
+       and cm.status in ('active', 'pending_approval', 'invited');
+    if v_used >= v_limit then
+      return 'class_full';
+    end if;
+  end if;
+
+  insert into cohort_members (cohort_id, user_id, status, sponsorship, invited_by, joined_at)
+  values (
+    p_cohort_id,
+    p_user_id,
+    'active',
+    coalesce(p_sponsorship, 'institution_sponsored')::sponsorship_type,
+    p_actor,
+    now()
+  );
+
+  insert into class_accounts (user_id, institution_id, cohort_id, import_key, name_key, created_by)
+  values (p_user_id, p_institution_id, p_cohort_id, p_import_key, p_name_key, p_actor);
+
+  return 'enrolled';
+exception
+  when unique_violation then
+    -- The same key arrived twice at once for different cohorts, or the pupil is somehow already in the class.
+    return 'same_key';
+end;
+$function$;
+
+revoke execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text)
+  from public, anon, authenticated;
+grant execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text)
+  to service_role;

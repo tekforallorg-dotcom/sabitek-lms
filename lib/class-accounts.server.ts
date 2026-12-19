@@ -1,31 +1,43 @@
 import { randomInt } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { classEmail, isClassEmail, signInNameBase, startingPassword } from '@/lib/class-accounts'
+import { CLASS_EMAIL_DOMAIN, classEmail, isClassEmail, signInNameBase, startingPassword } from '@/lib/class-accounts'
+import { issueSignupPass, withdrawSignupPass } from '@/lib/signup-pass.server'
 
 /** Roles that may create class-list accounts. */
 export const CLASS_LIST_MANAGERS: readonly string[] = ['institution_admin', 'program_manager']
 /** Roles that may see the class list and give a pupil a new password. Teachers are instructors or facilitators. */
 export const CLASS_LIST_STAFF: readonly string[] = ['institution_admin', 'program_manager', 'facilitator', 'instructor']
 
-/** Member statuses that hold a seat. */
+/** Member statuses that hold a seat. The database function enroll_class_account counts the same three. */
 export const SEAT_HOLDING_STATUSES = ['active', 'pending_approval', 'invited'] as const
 
-/** How many pupils with exactly the same name one school can have before we give up numbering. */
-const MAX_SAME_NAME = 50
+/** Sign-in names tried for one pupil when another account takes a name in the same moment. */
+const NAME_TRIES = 6
 
 export interface ClassListContext {
   cohort: { id: string; name: string; status: string; seat_limit: number | null; default_sponsorship: string | null }
   institution: { id: string; name: string; slug: string; status: string }
+  /** The caller is a platform super admin acting from outside the institution. */
+  asPlatformAdmin: boolean
 }
 
 export type ClassListAccess =
   | { ok: true; context: ClassListContext }
-  | { ok: false; reason: 'not_found' | 'forbidden' }
+  | { ok: false; reason: 'not_found' | 'forbidden' | 'not_approved' }
 
 /**
  * The cohort, the institution that owns it, and whether this person may work
- * on its class list. Platform admins may; otherwise the person must be an
- * active member of that institution holding one of `roles`.
+ * on its class list.
+ *
+ *  - The caller's own account must be active. A person suspended on the
+ *    platform keeps no access here, whatever their membership row says.
+ *  - Staff must be an active member of the cohort's institution holding one
+ *    of `roles`, and the institution must be approved. Class lists hold
+ *    pupils' sign-in names and the power to replace their passwords, so staff
+ *    of an institution that is pending, rejected or suspended have neither.
+ *  - A platform super admin may open any class list, approved or not, to help
+ *    a school. Creating accounts still needs an approved institution: the
+ *    route checks that for everyone.
  */
 export async function loadClassListContext(
   userId: string,
@@ -48,7 +60,7 @@ export async function loadClassListContext(
 
   const [institutionRes, profileRes, membershipRes] = await Promise.all([
     supabaseAdmin.from('institutions').select('id, name, slug, status').eq('id', program.institution_id).maybeSingle(),
-    supabaseAdmin.from('users').select('is_super_admin').eq('id', userId).maybeSingle(),
+    supabaseAdmin.from('users').select('is_super_admin, status').eq('id', userId).maybeSingle(),
     supabaseAdmin
       .from('institution_members')
       .select('role')
@@ -60,8 +72,13 @@ export async function loadClassListContext(
   const institution = institutionRes.data
   if (!institution) return { ok: false, reason: 'not_found' }
 
-  const allowed = !!profileRes.data?.is_super_admin || (!!membershipRes.data && roles.includes(membershipRes.data.role))
-  if (!allowed) return { ok: false, reason: 'forbidden' }
+  const profile = profileRes.data
+  if (!profile || profile.status !== 'active') return { ok: false, reason: 'forbidden' }
+
+  const asPlatformAdmin = profile.is_super_admin === true
+  const isStaff = !!membershipRes.data && roles.includes(membershipRes.data.role)
+  if (!asPlatformAdmin && !isStaff) return { ok: false, reason: 'forbidden' }
+  if (!asPlatformAdmin && institution.status !== 'approved') return { ok: false, reason: 'not_approved' }
 
   return {
     ok: true,
@@ -79,6 +96,7 @@ export async function loadClassListContext(
         slug: institution.slug,
         status: institution.status,
       },
+      asPlatformAdmin,
     },
   }
 }
@@ -92,19 +110,73 @@ function isEmailTaken(error: { code?: string; status?: number; message?: string 
   return error.code === 'email_exists' || /already (been )?registered|already exists/i.test(error.message ?? '')
 }
 
-export type CreatedClassAccount =
-  | { ok: true; userId: string; email: string; password: string }
-  | { ok: false; reason: 'name_exhausted' | 'failed' }
+/**
+ * The first few numbers still free for this sign-in name at this school:
+ * `amina.bello`, then `amina.bello2`, and so on. One look at the names already
+ * taken, instead of trying them one by one.
+ */
+async function freeNumbers(base: string, school: string): Promise<number[] | null> {
+  const { data, error } = await supabaseAdmin
+    .from('users')
+    .select('email')
+    .like('email', `${base}%@${school}.${CLASS_EMAIL_DOMAIN}`)
+    .limit(1000)
+  if (error || !data) return null
+
+  const taken = new Set<number>()
+  const pattern = new RegExp(`^${base.replace(/\./g, '\\.')}(\\d*)@`)
+  for (const row of data) {
+    const match = (row.email ?? '').toLowerCase().match(pattern)
+    if (match) taken.add(match[1] ? Number(match[1]) : 1)
+  }
+  const free: number[] = []
+  for (let number = 1; free.length < NAME_TRIES; number++) {
+    // `amina.bello1` is never used: the first pupil has no number, the second is 2.
+    if (!taken.has(number)) free.push(number)
+  }
+  return free
+}
 
 /**
- * Make one pupil's account and put them in the cohort. The account is marked
- * in its app metadata, which only the server can write: that mark, not the
- * email, is what later allows staff of this institution to reset its password.
+ * Take a just-made account away again, when the pupil could not be put in the
+ * class. The profile row refers to the account with no cascade, so the profile
+ * goes first (taking its class record and seat with it), then the account.
+ * Returns false when something is left behind; the caller records that.
+ */
+async function removeAccount(userId: string): Promise<boolean> {
+  const { error: profileError } = await supabaseAdmin.from('users').delete().eq('id', userId)
+  if (profileError) {
+    console.error('Class account clean-up: profile not removed:', profileError.message)
+    return false
+  }
+  const { error: accountError } = await supabaseAdmin.auth.admin.deleteUser(userId)
+  if (accountError) {
+    console.error('Class account clean-up: account not removed:', accountError.message)
+    return false
+  }
+  return true
+}
+
+export type CreatedClassAccount =
+  | { ok: true; userId: string; email: string; password: string }
+  | { ok: false; reason: 'class_full' | 'same_name' | 'same_key' | 'no_free_name' | 'failed'; leftBehind?: string }
+
+/**
+ * Make one pupil's account and put them in the cohort.
+ *
+ * The account is created with a pass for its exact address (see
+ * lib/signup-pass.server.ts), and then enrolled by one database function that
+ * holds the cohort's row while it checks the seat limit, the name and the
+ * key. If the pupil cannot be enrolled the account is removed again. An
+ * account that could not be removed is reported in `leftBehind`.
  */
 export async function createClassAccount(input: {
   firstName: string
   lastName: string
   displayName: string
+  nameKey: string
+  importKey: string
+  allowSameName: boolean
   school: string
   institutionId: string
   cohortId: string
@@ -112,10 +184,15 @@ export async function createClassAccount(input: {
   sponsorship: string | null
 }): Promise<CreatedClassAccount> {
   const base = signInNameBase(input.firstName, input.lastName)
+  const numbers = await freeNumbers(base, input.school)
+  if (!numbers) return { ok: false, reason: 'failed' }
+
   const password = newStartingPassword()
 
-  for (let number = 1; number <= MAX_SAME_NAME; number++) {
+  for (const number of numbers) {
     const email = classEmail(base, number, input.school)
+    if (!(await issueSignupPass(email, 'class_account'))) return { ok: false, reason: 'failed' }
+
     const { data, error } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
@@ -126,48 +203,170 @@ export async function createClassAccount(input: {
         provisioned_by: 'server',
         class_account: true,
         institution_id: input.institutionId,
-        cohort_id: input.cohortId,
       },
     })
 
-    if (isEmailTaken(error)) continue
+    if (isEmailTaken(error)) {
+      // Someone took this name in the same moment. The pass was not used; try the next number.
+      await withdrawSignupPass(email)
+      continue
+    }
     if (error || !data?.user) {
       console.error('Class account create failed:', error?.message)
+      await withdrawSignupPass(email)
       return { ok: false, reason: 'failed' }
     }
+    const userId = data.user.id
 
-    const now = new Date().toISOString()
-    const { error: memberError } = await supabaseAdmin.from('cohort_members').insert({
-      cohort_id: input.cohortId,
-      user_id: data.user.id,
-      status: 'active',
-      sponsorship: (input.sponsorship ?? 'institution_sponsored') as 'institution_sponsored',
-      invited_by: input.actorId,
-      joined_at: now,
+    const { data: outcome, error: enrollError } = await supabaseAdmin.rpc('enroll_class_account', {
+      p_user_id: userId,
+      p_cohort_id: input.cohortId,
+      p_institution_id: input.institutionId,
+      p_import_key: input.importKey,
+      p_name_key: input.nameKey,
+      p_allow_same_name: input.allowSameName,
+      p_actor: input.actorId,
+      p_sponsorship: input.sponsorship,
     })
-    if (memberError) {
-      console.error('Class account could not join the cohort:', memberError.message)
-      // Do not leave an account nobody can find: remove it again.
-      await supabaseAdmin.auth.admin.deleteUser(data.user.id)
-      return { ok: false, reason: 'failed' }
-    }
+    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password }
 
-    return { ok: true, userId: data.user.id, email, password }
+    if (enrollError) console.error('Class account could not join the cohort:', enrollError.message)
+    // Do not leave an account nobody can find: remove it again.
+    const removed = await removeAccount(userId)
+    const reason =
+      outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : ('failed' as const)
+    return removed ? { ok: false, reason } : { ok: false, reason, leftBehind: userId }
   }
 
-  return { ok: false, reason: 'name_exhausted' }
+  return { ok: false, reason: 'no_free_name' }
+}
+
+export interface ClassAccountRecord {
+  userId: string
+  email: string
+  /** Null when the pupil has not signed in yet. */
+  lastSignInAt: string | null
 }
 
 /**
- * True when this account was made from a class list of this institution.
- * Reads the app metadata the server wrote at creation; nothing the account's
- * owner can change.
+ * The class account made earlier for this key, if there is one. Sending the
+ * same pupil again (a dropped connection, a second press of the button) finds
+ * the first account instead of making another.
  */
-export async function isClassAccountOf(userId: string, institutionId: string): Promise<{ email: string } | null> {
-  const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId)
-  const user = data?.user
-  if (error || !user?.email) return null
-  const meta = (user.app_metadata ?? {}) as { class_account?: unknown; institution_id?: unknown }
-  if (meta.class_account !== true || meta.institution_id !== institutionId || !isClassEmail(user.email)) return null
-  return { email: user.email }
+export async function findClassAccountByKey(institutionId: string, importKey: string): Promise<ClassAccountRecord | null> {
+  const { data: record } = await supabaseAdmin
+    .from('class_accounts')
+    .select('user_id')
+    .eq('institution_id', institutionId)
+    .eq('import_key', importKey)
+    .maybeSingle()
+  if (!record) return null
+  const { data, error } = await supabaseAdmin.auth.admin.getUserById(record.user_id)
+  if (error || !data?.user?.email) return null
+  return { userId: record.user_id, email: data.user.email, lastSignInAt: data.user.last_sign_in_at ?? null }
+}
+
+/**
+ * The account, when staff of this institution may replace its password: it
+ * was made from a class list of this institution AND it is still nothing more
+ * than a pupil. Anything else is refused, so this can never be a way into an
+ * account that holds more than a pupil's own work:
+ *
+ *  - the server's record of the class account, for this institution;
+ *  - the sign-in service's own mark, and an address still under the class domain;
+ *  - a learner on the platform: not an instructor, not a platform admin;
+ *  - no membership of any institution's staff, in any state.
+ */
+export async function resettableClassAccount(userId: string, institutionId: string): Promise<{ email: string } | null> {
+  const [recordRes, accountRes, profileRes, staffRes] = await Promise.all([
+    supabaseAdmin
+      .from('class_accounts')
+      .select('user_id')
+      .eq('user_id', userId)
+      .eq('institution_id', institutionId)
+      .maybeSingle(),
+    supabaseAdmin.auth.admin.getUserById(userId),
+    supabaseAdmin.from('users').select('role, is_super_admin, platform_role').eq('id', userId).maybeSingle(),
+    supabaseAdmin.from('institution_members').select('id').eq('user_id', userId).limit(1),
+  ])
+
+  if (recordRes.error || !recordRes.data) return null
+
+  const account = accountRes.data?.user
+  if (accountRes.error || !account?.email || !isClassEmail(account.email)) return null
+  const mark = (account.app_metadata ?? {}) as { class_account?: unknown; institution_id?: unknown }
+  if (mark.class_account !== true || mark.institution_id !== institutionId) return null
+
+  const profile = profileRes.data
+  if (profileRes.error || !profile) return null
+  if (profile.role !== 'learner' || profile.is_super_admin || profile.platform_role) return null
+
+  if (staffRes.error || !staffRes.data || staffRes.data.length > 0) return null
+
+  return { email: account.email }
+}
+
+/** True when this account was made from a class list. Such an account is a pupil's and is never given a staff role. */
+export async function isClassListAccount(userId: string): Promise<boolean> {
+  const { data } = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
+  return !!data
+}
+
+export interface RosterMember {
+  user_id: string
+  full_name: string
+  email: string
+  status: string
+  joined_at: string | null
+  /** Made from a class list of this institution. */
+  class_account: boolean
+}
+
+const PAGE = 1000
+const CHUNK = 200
+
+/**
+ * Everyone who holds a seat in the cohort, read a page at a time (the data
+ * API returns at most 1,000 rows per request), with which of them are
+ * class-list accounts of this institution.
+ */
+export async function loadRoster(cohortId: string, institutionId: string): Promise<RosterMember[] | null> {
+  const members: Array<{ user_id: string; status: string; joined_at: string | null }> = []
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabaseAdmin
+      .from('cohort_members')
+      .select('user_id, status, joined_at')
+      .eq('cohort_id', cohortId)
+      .in('status', [...SEAT_HOLDING_STATUSES])
+      .order('id')
+      .range(from, from + PAGE - 1)
+    if (error || !data) return null
+    members.push(...data)
+    if (data.length < PAGE) break
+  }
+
+  const roster: RosterMember[] = []
+  for (let i = 0; i < members.length; i += CHUNK) {
+    const ids = members.slice(i, i + CHUNK).map((member) => member.user_id)
+    const [usersRes, classRes] = await Promise.all([
+      supabaseAdmin.from('users').select('id, full_name, email').in('id', ids),
+      supabaseAdmin.from('class_accounts').select('user_id').eq('institution_id', institutionId).in('user_id', ids),
+    ])
+    if (usersRes.error || !usersRes.data || classRes.error || !classRes.data) return null
+    const classIds = new Set(classRes.data.map((row) => row.user_id))
+    const byId = new Map(usersRes.data.map((user) => [user.id, user]))
+    for (const member of members.slice(i, i + CHUNK)) {
+      const user = byId.get(member.user_id)
+      if (!user) continue
+      roster.push({
+        user_id: member.user_id,
+        full_name: user.full_name ?? '',
+        email: user.email ?? '',
+        status: member.status,
+        joined_at: member.joined_at,
+        class_account: classIds.has(member.user_id),
+      })
+    }
+  }
+  return roster
 }
