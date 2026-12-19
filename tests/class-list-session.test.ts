@@ -441,6 +441,8 @@ describe('slips belong to the person who made them', () => {
     expect(server.calls).toHaveLength(4)
     theirsOut.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-colleague' })
     await theirs
+    // The colleague's new password has not touched this teacher's slip, which is still the one they hold.
+    expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english'])
     mineOut.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-english-again' })
     await mine
     // And nothing of the colleague's touches this teacher's slips.

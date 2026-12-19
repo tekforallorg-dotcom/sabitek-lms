@@ -343,8 +343,9 @@ export default function ClassListPanel({
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-1">
               {parsed.unclearHeadings && (
                 <p>
-                  The heading row names two columns as the same kind of name, so nothing was read. Keep one first-name
-                  column and one last-name column, or one full-name column.
+                  We could not tell which columns hold each pupil&apos;s name, so nothing was read. Head one column
+                  &quot;First name&quot; and one &quot;Surname&quot;, or head one column &quot;Full name&quot;, and
+                  keep one heading row at the top.
                 </p>
               )}
               {parsed.tooMany && <p>Only the first {MAX_CLASS_LIST_ROWS} pupils were read. Add the rest as a second list.</p>}

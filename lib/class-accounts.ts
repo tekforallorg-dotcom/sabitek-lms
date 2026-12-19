@@ -103,53 +103,100 @@ function tidy(text: string): string {
 type Separator = ',' | ';' | '\t'
 const SEPARATORS: readonly string[] = [',', ';', '\t']
 
+interface TextRecord {
+  text: string
+  /** Its quote marks do not add up. It is reported to the teacher and creates nothing. */
+  malformed: boolean
+}
+
 /**
  * The text as records, the way a spreadsheet file means them: a new line ends
  * a record unless it is inside a quoted cell ("12 Allen Road\nIkeja" is one
- * address, not a second pupil). A quote opens a cell only at the start of a
- * cell. A quote that is opened and never closed is taken as an ordinary
- * character, so one stray quote cannot swallow the rest of the list.
+ * address, not a second pupil).
+ *
+ * Quoting is read strictly, as spreadsheets write it: a quote opens a cell
+ * only at the start of the cell, and the quote that closes it is followed by a
+ * separator or the end of the record. When that does not hold (the closing
+ * quote has text after it, or never comes), the opening quote was a stray
+ * character: it is read as an ordinary character, the record ends at the end
+ * of its own line as usual, and the record is marked malformed. A stray quote
+ * therefore never swallows the next pupil, and never splits an earlier,
+ * properly quoted cell.
  */
-function toRecords(text: string): string[] {
-  const out: string[] = []
+function toRecords(text: string): TextRecord[] {
+  const out: TextRecord[] = []
   let record = ''
+  let malformed = false
   let quoted = false
   /** Nothing but spaces since the last separator or the start of the record. */
   let atCellStart = true
-  /** Where in `record` the open quoted cell began, to undo it if it never closes. */
-  let quoteAt = -1
-  for (let i = 0; i < text.length; i++) {
+  /** Where the open quoted cell began, in the text and in `record`, to go back to if it turns out not to be one. */
+  let openAt = -1
+  let openLength = 0
+  /** Positions of quotes found to be stray: read as ordinary characters the second time round. */
+  const stray = new Set<number>()
+  const end = () => {
+    out.push({ text: record, malformed })
+    record = ''
+    malformed = false
+    atCellStart = true
+  }
+  /** The quoted cell that began at `openAt` was not one. Go back to its quote and read on from there as ordinary text. */
+  const undo = (): number => {
+    stray.add(openAt)
+    record = record.slice(0, openLength)
+    malformed = true
+    quoted = false
+    atCellStart = true
+    return openAt
+  }
+
+  let i = 0
+  for (;;) {
+    if (i >= text.length) {
+      // The text ended inside a quoted cell: the quote never closed.
+      if (!quoted) break
+      i = undo()
+      continue
+    }
     const ch = text[i]
     if (quoted) {
-      record += ch
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          record += '"'
+      if (ch !== '"') {
+        record += ch
+        i++
+      } else if (text[i + 1] === '"') {
+        record += '""'
+        i += 2
+      } else {
+        // The closing quote: it must be followed by a separator or the end of the record.
+        let next = i + 1
+        while (text[next] === ' ') next++
+        const after = text[next]
+        if (after === undefined || after === '\n' || after === '\r' || SEPARATORS.includes(after)) {
+          record += ch
+          quoted = false
+          atCellStart = false
           i++
-        } else quoted = false
+        } else i = undo()
       }
       continue
     }
-    if (ch === '\n') {
-      out.push(record)
-      record = ''
-      atCellStart = true
-      continue
-    }
-    if (ch === '\r') continue
-    record += ch
-    if (ch === '"' && atCellStart) {
+    if (ch === '\n') end()
+    else if (ch === '"' && atCellStart && !stray.has(i)) {
       quoted = true
-      quoteAt = record.length - 1
+      openAt = i
+      openLength = record.length
+      record += ch
       atCellStart = false
-    } else if (SEPARATORS.includes(ch)) atCellStart = true
-    else if (ch !== ' ') atCellStart = false
+    } else if (ch !== '\r') {
+      record += ch
+      if (SEPARATORS.includes(ch)) atCellStart = true
+      else if (ch !== ' ') atCellStart = false
+    }
+    i++
   }
-  if (quoted) {
-    // Never closed: it was not a quoted cell. Everything from it on is read line by line.
-    out.push(...(record.slice(0, quoteAt) + record.slice(quoteAt)).split(/\r?\n/))
-  } else out.push(record)
-  return out.filter((one) => one.trim() !== '')
+  end()
+  return out.filter((one) => one.text.trim() !== '')
 }
 
 /**
@@ -196,44 +243,74 @@ function separatorsOf(record: string): readonly Separator[] {
  * headings beside one of those, or as the pair "First" and "Last" together.
  */
 const FIRST_NAME_HEADING = /^(first|given|fore|christian)( ?names?)?$/i
-const OTHER_NAMES_HEADING = /^(other|middle)( ?names?)?$/i
+/** The rest of the name, as in "Surname, Other names". */
+const OTHER_NAMES_HEADING = /^other( ?names?)?$/i
+/** A middle name. Never used in place of a first name: "Zainab Bello" is not Amina. */
+const MIDDLE_NAME_HEADING = /^middle( ?names?)?$/i
 const LAST_NAME_HEADING = /^((last|family)( ?names?)?|sur ?names?)$/i
-const FULL_NAME_HEADING = /^(((pupil|student|learner)'?s? ?)?(full ?)?names?|names? of (the )?(pupil|student|learner)s?)$/i
-/** A heading as it is compared: "Other Name(s)" is "Other Names", "First_Name*" is "First Name". */
+/** The whole name in one column, said in so many words. */
+const FULL_NAME_HEADING = /^(((pupil|student|learner)'?s? ?)?full ?names?|(pupil|student|learner)'?s? ?names?|names? of (the )?(pupil|student|learner)s?)$/i
+/** Plain "Name": the whole name when it stands alone, the first name beside "Surname". */
+const PLAIN_NAME_HEADING = /^names?$/i
+/** A heading as it is compared: "Other Name (s)" is "Other Names", "Pupil’s Name" is "Pupil's Name", "First_Name*" is "First Name". */
 const asHeading = (cell: string) =>
   cell
-    .replace(/\(s\)/gi, 's')
+    .replace(/[‘’`´]/g, "'")
+    .replace(/\s*\(s\)/gi, 's')
     .replace(/[_-]+/g, ' ')
     .replace(/[.:*]+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 const isNameHeading = (cell: string) =>
-  FIRST_NAME_HEADING.test(cell) || OTHER_NAMES_HEADING.test(cell) || LAST_NAME_HEADING.test(cell) || FULL_NAME_HEADING.test(cell)
+  FIRST_NAME_HEADING.test(cell) ||
+  OTHER_NAMES_HEADING.test(cell) ||
+  MIDDLE_NAME_HEADING.test(cell) ||
+  LAST_NAME_HEADING.test(cell) ||
+  FULL_NAME_HEADING.test(cell) ||
+  PLAIN_NAME_HEADING.test(cell)
 /** A heading that could not be anything but a name heading: it says "name". */
 const isClearNameHeading = (cell: string) => isNameHeading(cell) && /name/i.test(cell)
 /** A record is a heading row when a cell says "name", or when it has both a first-name and a last-name heading. */
 const isHeadingRow = (cells: string[]) =>
   cells.some(isClearNameHeading) || (cells.some((cell) => FIRST_NAME_HEADING.test(cell)) && cells.some((cell) => LAST_NAME_HEADING.test(cell)))
+/**
+ * A cell that talks about a pupil's name ("Pupil Name & Class", "Name in full")
+ * whether or not it is a heading we know. Somebody else's name ("Father's
+ * Name", "Name of Guardian", "School Name") is just another column.
+ */
+/** Whole headings that name somebody or something else: "Father's Name", "Name of Guardian", "School Name". */
+const SOMEONE_ELSES_NAME =
+  /^(((father|mother|parent|guardian|sponsor|teacher|school|class|house|next of kin|user)'?s? ?)names?|names? of (the )?(father|mother|parent|guardian|sponsor|teacher|school|class|house|next of kin))$/i
+const mentionsName = (cell: string) => /\b(names?|surnames?|forenames?)\b/i.test(cell) && !SOMEONE_ELSES_NAME.test(cell)
+/** Headings a class register has that are not names. Seeing these in a first line says "this is a heading row". */
+const OTHER_HEADING = /^(s\/?n|no|#|number|serial( no| number)?|sex|gender|class|arm|age|dob|date of birth|house|address|phone( no| number)?|adm(ission)?( no| number)?|reg(istration)?( no| number)?)$/i
 /** A row number at the start of a line: `1`, `12.`, `3)`. Up to four digits, not starting with 0: `0803` is the start of a phone number. */
 const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
 /** A name has a letter in it. A phone number, a date or a row number does not. */
 const hasLetter = (text: string) => /\p{L}/u.test(text)
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
+type Heading = { separators: readonly Separator[]; cells: string[] }
+
 /**
  * Is this record a heading row, and if so, what separates the register's
  * cells? A file is separated by ONE thing: tabs if there are any; otherwise
  * commas or semicolons, whichever makes the record a heading row (a heading
  * can have the other inside it: "Address (Street, Town);First Name;Surname").
- * `unclear` when both do equally well.
+ * `unclear` when both do equally well, and when the record looks like a
+ * heading row (it mentions a name, or has headings like "Class") but is not
+ * one this reader understands: reading it as a pupil would be a guess.
  */
-function readHeading(record: string): { separators: readonly Separator[]; cells: string[] } | 'unclear' | null {
+function readHeading(record: string): Heading | 'unclear' | null {
   const candidates: Separator[][] = record.includes('\t') ? [['\t']] : [[','], [';']]
-  const readings = candidates
-    .map((separators) => ({ separators, cells: splitCells(record, separators).map(asHeading) }))
+  const all = candidates.map((separators) => ({ separators, cells: splitCells(record, separators).map(asHeading) }))
+  const readings = all
     .filter((reading) => isHeadingRow(reading.cells))
     .map((reading) => ({ ...reading, score: reading.cells.filter(isNameHeading).length }))
-  if (readings.length === 0) return null
+  if (readings.length === 0) {
+    const looksLikeOne = all.some((reading) => reading.cells.some((cell) => mentionsName(cell) || OTHER_HEADING.test(cell)))
+    return looksLikeOne ? 'unclear' : null
+  }
   if (readings.length === 1) return readings[0]
   // Neither a comma nor a semicolon in it: the two readings are the same one.
   if (readings[0].cells.length === 1 && readings[1].cells.length === 1) return readings[0]
@@ -241,11 +318,43 @@ function readHeading(record: string): { separators: readonly Separator[]; cells:
   return readings[0].score > readings[1].score ? readings[0] : readings[1]
 }
 
+/** Which columns hold the names, or null when the headings do not say so clearly. */
+function nameColumns(cells: string[]): { first: number; last: number; full: number } | null {
+  const where = (pattern: RegExp) => cells.map((cell, index) => (pattern.test(cell) ? index : -1)).filter((index) => index >= 0)
+  const firsts = where(FIRST_NAME_HEADING)
+  const others = where(OTHER_NAMES_HEADING)
+  const lasts = where(LAST_NAME_HEADING)
+  const fulls = where(FULL_NAME_HEADING)
+  const plains = where(PLAIN_NAME_HEADING)
+  // Every heading that mentions a name must be one this reader understands. "Name in full",
+  // "Pupil Name & Class": not understood means not guessed at.
+  if (cells.some((cell) => mentionsName(cell) && !isNameHeading(cell))) return null
+  // Two columns headed as the same kind of name: which one is meant cannot be known.
+  if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1 || plains.length > 1 || others.length > 1) return null
+
+  // A column that says it is the whole name is the whole name, whatever else is beside it
+  // (a register often has Surname, Other names AND a worked-out Full name).
+  if (fulls.length === 1) return { first: -1, last: -1, full: fulls[0] }
+  if (lasts.length === 1) {
+    // A last-name column, and with it the first name: "First name" if there is one; else a plain
+    // "Name" column (as in Name, Surname); else "Other names" (as in Surname, Other names). A
+    // middle name is never taken for a first name, and a surname with nothing for the rest of
+    // the name is not enough: every pupil of a family would come out as the same person.
+    const first = firsts[0] ?? plains[0] ?? others[0] ?? -1
+    return first < 0 ? null : { first, last: lasts[0], full: -1 }
+  }
+  // "First name" and "Name" with no last-name column: is "Name" the last name, or the whole name?
+  if (firsts.length === 1) return plains.length === 1 ? null : { first: firsts[0], last: -1, full: -1 }
+  if (plains.length === 1) return { first: -1, last: -1, full: plains[0] }
+  // Only "Other names" or "Middle name": not enough to name a pupil.
+  return null
+}
+
 export interface ParsedClassList {
   rows: ClassListRow[]
   /** Lines that could not be read as a pupil. Nothing is created for them. */
   unreadable: string[]
-  /** The heading row does not say clearly which columns hold the names, so nothing was read. */
+  /** The headings do not say clearly which columns hold the names, so nothing was read. */
   unclearHeadings: boolean
   /** Names longer than 60 characters, shown as they will be used. */
   shortened: string[]
@@ -268,9 +377,12 @@ export interface ParsedClassList {
  *     1,Bello,Amina,F
  *
  * The reader does not guess. A line it cannot place (more than two unlabelled
- * name cells, more cells than there are headings, a name with no letter in it,
- * no first name) is reported and creates nothing; headings that do not say
- * clearly where the names are stop the whole register from being read.
+ * name cells, more cells than there are headings, a name with no letter in it
+ * or running over two lines, no first name, quote marks that do not add up) is
+ * reported and creates nothing. Headings that do not say clearly where the
+ * names are (one that mentions a name but is not understood, two of the same
+ * kind, a second heading row that differs from the first) stop the whole
+ * register from being read.
  */
 export function parseClassList(text: string): ParsedClassList {
   const records = toRecords(text.replace(/^\uFEFF/, ''))
@@ -286,42 +398,26 @@ export function parseClassList(text: string): ParsedClassList {
   let unclearHeadings = false
   // With a heading row, its separator is the register's: every record is split the same way, and a
   // record with more cells than there are headings has a stray separator in it and is not guessed at.
-  let headed: { separators: readonly Separator[]; width: number } | null = null
-  const heading = records.length > 0 ? readHeading(records[0]) : null
+  let headed: Heading | null = null
+  const heading = records.length > 0 && !records[0].malformed ? readHeading(records[0].text) : null
   if (heading === 'unclear') {
     unclearHeadings = true
     start = 1
   } else if (heading) {
-    const cells = heading.cells
-    headed = { separators: heading.separators, width: cells.length }
+    headed = heading
     start = 1
-    const where = (pattern: RegExp) => cells.map((cell, index) => (pattern.test(cell) ? index : -1)).filter((index) => index >= 0)
-    const firsts = where(FIRST_NAME_HEADING)
-    const others = where(OTHER_NAMES_HEADING)
-    const lasts = where(LAST_NAME_HEADING)
-    const fulls = where(FULL_NAME_HEADING)
-    if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1) {
-      // Two columns headed as the same kind of name: which one is meant cannot be known.
-      unclearHeadings = true
-    } else if (lasts.length === 1) {
-      // A last-name column, and with it the first name: "First name" if there is one; else a
-      // plain "Name" column (as in Name, Surname); else "Other names" (as in Surname, Other names).
-      const first = firsts[0] ?? fulls[0] ?? others[0] ?? -1
-      // A surname column and nothing recognisable for the rest of the name: every pupil of a
-      // family would come out as the same person.
-      if (first < 0) unclearHeadings = true
-      else columns = { first, last: lasts[0], full: -1 }
-    } else if (firsts.length === 1 && fulls.length === 1) {
-      // "First name" and "Name" with no last-name column: is "Name" the last name, or the whole name?
-      unclearHeadings = true
-    } else if (firsts.length === 1) {
-      columns = { first: firsts[0], last: -1, full: -1 }
-    } else if (fulls.length === 1) {
-      // One column with the whole name. A "Middle name" column beside it is not needed.
-      columns = { first: -1, last: -1, full: fulls[0] }
-    } else {
-      // Only "Other names" or "Middle name": not enough to name a pupil.
-      unclearHeadings = true
+    columns = nameColumns(heading.cells)
+    if (!columns) unclearHeadings = true
+  }
+
+  // A heading row further down (two class exports joined together). The same one again is
+  // passed over. A different one means the columns have moved: nothing more can be trusted.
+  if (!unclearHeadings) {
+    for (const record of records.slice(start)) {
+      if (record.malformed) continue
+      const cells = splitCells(record.text, headed ? headed.separators : separatorsOf(record.text)).map(asHeading)
+      if (!isHeadingRow(cells)) continue
+      if (!headed || cells.join('\n') !== headed.cells.join('\n')) unclearHeadings = true
     }
   }
 
@@ -331,20 +427,27 @@ export function parseClassList(text: string): ParsedClassList {
   }
 
   for (const record of records.slice(start)) {
-    const cells = splitCells(record, headed ? headed.separators : separatorsOf(record))
+    const cells = splitCells(record.text, headed ? headed.separators : separatorsOf(record.text))
+    // The heading row again: not a pupil.
+    if (headed && !record.malformed && cells.map(asHeading).join('\n') === headed.cells.join('\n')) continue
+
     let firstName = ''
     let lastName = ''
-    let readable = !unclearHeadings && !(headed && cells.length > headed.width)
+    let readable = !unclearHeadings && !record.malformed && !(headed && cells.length > headed.cells.length)
 
     if (!readable) {
-      // Nothing is read from a register whose headings are unclear, or from a record with a cell too many.
+      // Nothing is read from a register whose headings are unclear, or from a record that is not sound.
     } else if (columns) {
-      if (columns.full >= 0) [firstName, lastName] = fromWords(cells[columns.full] ?? '')
-      else {
+      if (columns.full >= 0) {
+        const whole = cells[columns.full] ?? ''
+        // Two names typed into one cell, one under the other, are two pupils: not read as one.
+        if (/\n/.test(whole)) readable = false
+        else [firstName, lastName] = fromWords(whole)
+      } else {
         firstName = columns.first >= 0 ? (cells[columns.first] ?? '') : ''
         lastName = columns.last >= 0 ? (cells[columns.last] ?? '') : ''
       }
-    } else if (/\n/.test(record)) {
+    } else if (/\n/.test(record.text)) {
       // No headings to say which cell is which, and a cell that runs over two lines: not guessed at.
       readable = false
     } else {
@@ -366,7 +469,7 @@ export function parseClassList(text: string): ParsedClassList {
       /\n/.test(firstName) ||
       /\n/.test(lastName)
     ) {
-      unreadable.push(oneLine(record).slice(0, 80))
+      unreadable.push(oneLine(record.text).slice(0, 80))
       continue
     }
     if (rows.length >= MAX_CLASS_LIST_ROWS) {

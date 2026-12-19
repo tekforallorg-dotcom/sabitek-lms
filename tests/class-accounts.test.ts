@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -240,8 +240,67 @@ describe('reading a class list', () => {
     expect(multiline.unreadable).toEqual([])
     // A name that runs over two lines is not a name.
     expect(parseClassList('First Name,Surname\n"Amina\nZainab",Bello').unreadable).toEqual(['"Amina Zainab",Bello'])
-    // One stray quote does not swallow the rest of the list.
-    expect(parseClassList('"Amina Bello\nChinedu Okafor\nFatima Yusuf').rows.map((row) => row.lastName)).toEqual(['Bello', 'Okafor', 'Yusuf'])
+    // One stray quote does not swallow the rest of the list: its own line is reported, the others are read.
+    const strayQuote = parseClassList('"Amina Bello\nChinedu Okafor\nFatima Yusuf')
+    expect(strayQuote.rows).toEqual([
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+      { firstName: 'Fatima', lastName: 'Yusuf' },
+    ])
+    expect(strayQuote.unreadable).toEqual(['"Amina Bello'])
+    // A quote that opens on one pupil's line and "closes" on the next pupil's: the next pupil is not swallowed.
+    const lost = parseClassList('Name,Address\nAmina Bello,"Ikeja\nChinedu Okafor,"Wuse"\nFatima Yusuf,Kano')
+    expect(lost.rows).toEqual([
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+      { firstName: 'Fatima', lastName: 'Yusuf' },
+    ])
+    expect(lost.unreadable).toEqual(['Amina Bello,"Ikeja'])
+    // A proper two-line address followed by a stray quote: the address stays one cell, and no pupil is invented.
+    const invented = parseClassList('Name,Address,Notes\nAmina Bello,"12 Allen Road\nIkeja","bus\nChinedu Okafor,Wuse,walk')
+    expect(invented.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
+    expect(invented.unreadable).toEqual(['Amina Bello,"12 Allen Road Ikeja","bus'])
+    // A quote in a headed register, with the comma it was meant to protect: reported, not misread.
+    const halfQuoted = parseClassList('First Name,Surname\n"Amina,Bello\nChinedu,Okafor')
+    expect(halfQuoted.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
+    expect(halfQuoted.unreadable).toEqual(['"Amina,Bello'])
+    // Two names typed into one full-name cell, one under the other, are not read as one pupil.
+    const twoInOne = parseClassList('Full Name,Class\n"Amina Bello\nMusa Bello",JSS1\nChinedu Okafor,JSS1')
+    expect(twoInOne.rows).toEqual([{ firstName: 'Chinedu', lastName: 'Okafor' }])
+    expect(twoInOne.unreadable).toEqual(['"Amina Bello Musa Bello",JSS1'])
+    // A word processor's curly apostrophe in a heading.
+    expect(parseClassList('Pupil’s Name,Class\nAmina Bello,JS1\nChinedu Okafor,JS2').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    // "(s)" with a space before it; and a middle name is never taken for the first name.
+    expect(parseClassList('Surname,First Name (s),Middle Name\nBello,Amina,Zainab').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    const middleOnly = parseClassList('Surname,Middle Name\nBello,Zainab')
+    expect(middleOnly.rows).toEqual([])
+    expect(middleOnly.unclearHeadings).toBe(true)
+    // A column that says it is the full name is the full name, even beside Surname and Other names.
+    expect(parseClassList('Surname,Other Name(s),Full Name\nBello,Amina,Amina Bello').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // A heading that mentions the pupil's name but is not understood stops the register: no guessing.
+    for (const register of ['Name in full,Class\nAmina Bello,JS1', 'Pupil Name & Class\nAmina Bello JS1', 'Surname,Christian & other names\nBello,Amina']) {
+      const declined = parseClassList(register)
+      expect(declined.rows, register).toEqual([])
+      expect(declined.unclearHeadings, register).toBe(true)
+    }
+    // A first line that is plainly a heading row but names no name column.
+    expect(parseClassList('S/N,Pupil,Class\n1,Amina Bello,JS1').unclearHeadings).toBe(true)
+    // Somebody else's name is just another column.
+    expect(parseClassList("First Name,Surname,Father's Name,Name of Guardian\nAmina,Bello,Musa Bello,Aisha Bello").rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    // Two class exports joined together: the heading row in the middle is not a pupil.
+    expect(parseClassList('First Name,Surname,Class\nAmina,Bello,JS1\nFirst Name,Surname,Class\nChinedu,Okafor,JS2').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    // If the second heading row puts the columns in another order, nothing can be trusted: nothing is read.
+    const moved = parseClassList('First Name,Surname\nAmina,Bello\nSurname,First Name\nOkafor,Chinedu')
+    expect(moved.rows).toEqual([])
+    expect(moved.unclearHeadings).toBe(true)
+    // The same in a list that began without headings.
+    expect(parseClassList('Amina Bello\nFirst Name,Surname\nChinedu,Okafor').unclearHeadings).toBe(true)
     // Comma and semicolon both make a heading row equally well: the reader says so instead of choosing.
     expect(parseClassList('First Name,Surname;First Name\nAmina,Bello;Amina').unclearHeadings).toBe(true)
     // Without headings, a tab line with a comma in a cell has three cells, and is not guessed at either.
@@ -1487,9 +1546,19 @@ describe('the rest of the app knows about class-list accounts', () => {
   })
 
   it('every place that creates a mail client is one of the guarded ones', () => {
-    // A new file that emails people must skip class-list accounts too.
-    const known = ['lib/email.ts', 'app/api/certificates/send-email/route.ts', 'app/api/sabiadvisor/send-email/route.ts', 'app/api/contact/route.ts']
-    for (const path of known) expect(source(path)).toContain('Resend')
+    // A new file that emails people must skip class-list accounts too. This looks through the app
+    // for mail clients, so a fifth one cannot be added without this list being looked at.
+    const known = ['app/api/certificates/send-email/route.ts', 'app/api/contact/route.ts', 'app/api/sabiadvisor/send-email/route.ts', 'lib/email.ts']
+    const found: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(join(__dirname, '..', dir), { withFileTypes: true })) {
+        const path = `${dir}/${entry.name}`
+        if (entry.isDirectory()) walk(path)
+        else if (/\.(ts|tsx)$/.test(entry.name) && /new Resend\(/.test(source(path))) found.push(path)
+      }
+    }
+    for (const dir of ['app', 'lib', 'components', 'hooks']) walk(dir)
+    expect(found.sort()).toEqual(known)
     // The contact form only ever writes to the team's own inbox.
     expect(source('app/api/contact/route.ts')).not.toMatch(/to:\s*(email|body\.email)/)
   })
@@ -1636,53 +1705,54 @@ describe('streak reminders', () => {
     expect(w.pages).toEqual([null])
   })
 
-  it('one failed look-up of two hundred people is tried again, then person by person: one bad answer does not cost them all', async () => {
+  it('a look-up that fails is narrowed down: a few people who cannot be looked up cost only themselves', async () => {
     const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
     const w = world(Array.from({ length: 200 }, (_, i) => learner(i)))
+    const everyoneBut = (...missing: number[]) => w.table.filter((_, i) => !missing.includes(i)).map((p) => p.id)
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const noPause = async () => {}
 
-    // The request for the whole chunk fails once and then works.
-    let calls = 0
-    const once = await collectStreakRecipients({
+    // Any request that includes one of six particular people fails, every time.
+    const bad = new Set([0, 1, 2, 3, 4, 5].map((i) => w.table[i].id))
+    const six = await collectStreakRecipients({
       ...w.deps,
       max: 200,
-      people: async (ids) => (++calls === 1 ? { data: null, error: { message: 'timeout' } } : w.deps.people(ids)),
+      pause: noPause,
+      people: async (ids) => (ids.some((id) => bad.has(id)) ? { data: null, error: { message: 'bad row' } } : w.deps.people(ids)),
     })
-    expect(once.recipients).toHaveLength(200)
-    expect(once.lookupFailures).toBe(0)
+    expect(six.recipients.map((r) => r.userId)).toEqual(everyoneBut(0, 1, 2, 3, 4, 5))
+    expect(six.lookupFailures).toBe(6)
 
-    // The request for the whole chunk keeps failing, but single look-ups work, except for one person.
-    const single = await collectStreakRecipients({
+    // One person in the middle.
+    const one = await collectStreakRecipients({
       ...w.deps,
       max: 200,
-      people: async (ids) =>
-        ids.length > 1 || ids[0] === 'b-learner-00007' ? { data: null, error: { message: 'bad row' } } : w.deps.people(ids),
+      pause: noPause,
+      people: async (ids) => (ids.includes(w.table[77].id) ? { data: null, error: { message: 'bad row' } } : w.deps.people(ids)),
     })
-    expect(single.recipients).toHaveLength(199)
-    expect(single.lookupFailures).toBe(1)
+    expect(one.recipients.map((r) => r.userId)).toEqual(everyoneBut(77))
+    expect(one.lookupFailures).toBe(1)
 
-    // A short outage: the two requests for the chunk and the first five single look-ups fail, then it is back.
-    // The people not yet looked up are asked for once more, together, and are reminded.
+    // A hiccup: the first seven requests fail whatever they ask for, then the database is back. Nobody is lost.
     let attempts = 0
+    const hiccup = await collectStreakRecipients({
+      ...w.deps,
+      max: 200,
+      pause: noPause,
+      people: async (ids) => (++attempts <= 7 ? { data: null, error: { message: 'blip' } } : w.deps.people(ids)),
+    })
+    expect(hiccup.recipients.map((r) => r.userId)).toEqual(everyoneBut())
+    expect(hiccup.lookupFailures).toBe(0)
+
+    // The database is down altogether: it stops after a bounded number of failed requests, pausing once on the way.
+    let down = 0
     const pauses: number[] = []
-    const recovered = await collectStreakRecipients({
+    const outage = await collectStreakRecipients({
       ...w.deps,
       max: 200,
       pause: async (ms) => {
         pauses.push(ms)
       },
-      people: async (ids) => (++attempts <= 7 ? { data: null, error: { message: 'blip' } } : w.deps.people(ids)),
-    })
-    expect(recovered.recipients).toHaveLength(195)
-    expect(recovered.lookupFailures).toBe(5)
-    expect(pauses).toHaveLength(1)
-
-    // The database is down altogether: it gives up after a few single look-ups instead of trying all two hundred.
-    let down = 0
-    const outage = await collectStreakRecipients({
-      ...w.deps,
-      max: 200,
-      pause: async () => {},
       people: async () => {
         down++
         return { data: null, error: { message: 'down' } }
@@ -1691,8 +1761,8 @@ describe('streak reminders', () => {
     quiet.mockRestore()
     expect(outage.recipients).toEqual([])
     expect(outage.lookupFailures).toBe(200)
-    // Two for the chunk, five one by one, and one last try for the rest together.
-    expect(down).toBe(2 + 5 + 1)
+    expect(down).toBe(120)
+    expect(pauses).toHaveLength(1)
   })
 
   it('a first page that cannot be read is an error; a later one ends the run with the people already found', async () => {
