@@ -1,4 +1,5 @@
 'use client'
+import { completeSignInName } from '@/lib/class-accounts'
 import { useState, useEffect } from 'react'
 import { rememberReturnPath } from '@/lib/post-auth-redirect'
 import { useForm } from 'react-hook-form'
@@ -18,7 +19,13 @@ import {
 import { Mail, Lock, ArrowRight, Building2, Award, Users, AlertCircle } from 'lucide-react'
 
 const loginSchema = z.object({
-  email: z.string().min(1, 'Email is required').email('Please enter a valid email'),
+  // An email address, or a school sign-in name such as amina.bello@gss-wuse.
+  email: z
+    .string()
+    .min(1, 'Enter your email or school sign-in name')
+    .refine((typed) => z.string().email().safeParse(completeSignInName(typed)).success, {
+      message: 'Enter an email address, or a school sign-in name like amina.bello@your-school',
+    }),
   password: z.string().min(1, 'Password is required').min(6, 'Password must be at least 6 characters'),
 })
 
@@ -72,7 +79,7 @@ export default function LoginPage() {
     setIsLoading(true)
     setError(null)
 
-    const result = await signIn(data.email, data.password)
+    const result = await signIn(completeSignInName(data.email), data.password)
 
     if (result.error) {
       setError(result.error.message)
@@ -120,13 +127,18 @@ export default function LoginPage() {
           )}
 
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700">Email Address</label>
+            <label className="text-sm font-medium text-gray-700">Email or school sign-in name</label>
             <div className="relative">
               <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-gray-400" />
               <Input
                 {...register('email')}
-                type="email"
-                placeholder="name@example.com"
+                type="text"
+                inputMode="email"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="name@example.com or amina.bello@your-school"
                 className={authInputClass}
               />
             </div>

@@ -1,0 +1,774 @@
+/**
+ * One person's class-list import into one cohort, held in the browser for as
+ * long as the page lives.
+ *
+ * Starting passwords exist only in the server's answer. They are kept here,
+ * outside any component, so they do not disappear because the panel was taken
+ * off the screen while accounts were still being made.
+ *
+ * They belong to the person who made them:
+ *
+ *  - A session is found by person and cohort (`<user id>:<cohort id>`).
+ *  - Every session has a generation. Anything that runs for a while (an
+ *    import, a run of password replacements) remembers the generation it
+ *    started under and may only write to that one. When a session is dropped
+ *    (its owner signed out, someone else signed in, the server refused the
+ *    class list), its requests are cancelled and whatever is still on its way
+ *    back is thrown away, even if a new session has since been opened under
+ *    the same person and cohort.
+ *  - Before every request, a running operation checks that its session is
+ *    still the live one. It never carries on under a later sign-in.
+ *
+ * All of this is per browser tab. Two tabs open on two cohorts do not know of
+ * each other: a pupil given a new password in both at once ends up with the
+ * later one, and the other tab's slip is out of date. Pressing "New password"
+ * again puts it right.
+ *
+ * This module has no React in it, so its behaviour is tested directly
+ * (tests/class-list-session.test.ts).
+ */
+import { authFetch } from '@/lib/auth-fetch'
+import { nameKey } from '@/lib/class-accounts'
+
+/** Pupils per request. Must not be more than the route accepts. */
+export const BATCH = 10
+/** How many times in a row one batch waits when the server says "slow down". */
+const MAX_WAITS = 3
+
+export type RowResult = {
+  key: string
+  first_name: string
+  last_name: string
+  /**
+   * What became of the pupil. `unanswered` is set here, never by the server:
+   * the pupil was sent at least once and no CLEAR answer has come back for them
+   * (the connection dropped, the server failed, or it answered `failed`, which
+   * does not say whether an account was left behind). The account may or may
+   * not exist. Sending the pupil again under the same key finds out, and makes
+   * nobody twice. `failed` on this page therefore means only: never sent, or
+   * sent once in a request the server refused whole.
+   */
+  status: 'created' | 'already_created' | 'already_in_class' | 'class_full' | 'failed' | 'unanswered'
+  /** Set here only, on a pupil set aside when an import was stopped: the teacher had said same names are different pupils. */
+  allowSameName?: boolean
+  user_id?: string
+  sign_in_name?: string | null
+  /** Only in the server's answer. It is moved to a slip and never kept on a result row. */
+  password?: string
+}
+
+/** A pupil waiting to be sent. `key` stays the same however often the pupil is sent, so no second account is made. */
+export interface PendingRow {
+  key: string
+  firstName: string
+  lastName: string
+  allowSameName: boolean
+}
+
+/** A sign-in slip: what a pupil needs to get in. Shown once, then printed or downloaded. */
+export interface Slip {
+  name: string
+  signInName: string
+  password: string
+  /** The pupil's account. A newer password for the same account replaces this slip wherever it is. */
+  userId?: string
+}
+
+export interface Session {
+  pending: PendingRow[]
+  results: RowResult[]
+  slips: Slip[]
+  /**
+   * Changes every time a slip is added or replaced. The numbers are never
+   * reused, in this session or any other, so "the slips I printed" can never be
+   * mistaken for a later set that happens to have the same count.
+   */
+  slipsRevision: number
+  /** The revision that was printed or downloaded. Slips are saved when this equals `slipsRevision`. */
+  savedRevision: number
+  progress: { done: number; total: number; waitSeconds?: number } | null
+  /** Why the import stopped with pupils still waiting. */
+  stopped: string | null
+  /** Pupils (account ids) whose new password is on its way. One at a time per pupil. */
+  replacingFor: string[]
+  /**
+   * Pupils whose new password was asked for and the answer never arrived: the
+   * password may or may not have changed. Any slip for them is taken off the
+   * page, because it may no longer work, and they stay here until a new
+   * password does arrive.
+   */
+  passwordUnknown: Array<{ userId: string; name: string }>
+  /**
+   * Slips taken off the page while their pupil's new password is on its way,
+   * with whether each had been printed or downloaded. See `holdSlips`.
+   */
+  onHold: Array<{ slip: Slip; saved: boolean }>
+}
+
+export const EMPTY: Session = {
+  pending: [],
+  results: [],
+  slips: [],
+  slipsRevision: 0,
+  savedRevision: 0,
+  progress: null,
+  stopped: null,
+  replacingFor: [],
+  passwordUnknown: [],
+  onHold: [],
+}
+
+interface Live {
+  session: Session
+  generation: number
+  /** Cancels every request this session has out when it is dropped. */
+  controller: AbortController
+  /**
+   * Keys of pupils that were sent at least once and have had no clear answer:
+   * each may have an account. A key leaves ONLY when the server answers for
+   * that pupil with something that settles it (created, already created, same
+   * name in the class, class full). A request refused whole (a 4xx) takes out
+   * only the keys that request was the first to send: it says nothing about an
+   * earlier request for the same pupil whose answer was lost.
+   */
+  sent: Set<string>
+}
+
+const lives = new Map<string, Live>()
+/**
+ * Pupils with a new password on its way, per signed-in person, across all
+ * their cohorts. A pupil can be in two cohorts of a school, and both list them:
+ * the "one at a time per pupil" rule must hold between the two.
+ */
+const replacingByPerson = new Map<string, Set<string>>()
+const personOf = (key: string) => key.slice(0, key.indexOf(':'))
+const listeners = new Set<() => void>()
+let generations = 0
+let revisions = 0
+
+export const sessionKey = (userId: string, cohortId: string) => `${userId}:${cohortId}`
+export const sessionOf = (key: string): Session => lives.get(key)?.session ?? EMPTY
+export const slipsSaved = (session: Session) => session.savedRevision === session.slipsRevision
+
+/** Leaving the page now would lose a password that exists nowhere else, or cut something off half-way. */
+export function isUnsafeToLeave(session: Session): boolean {
+  return (
+    !!session.progress ||
+    session.pending.length > 0 ||
+    session.replacingFor.length > 0 ||
+    (session.slips.length > 0 && !slipsSaved(session)) ||
+    // A pupil who may have an account and no password on this page: the key that finds out lives here only.
+    session.results.some((row) => row.status === 'unanswered') ||
+    // A pupil whose password may have changed with no slip to show for it.
+    session.passwordUnknown.length > 0
+  )
+}
+
+function warnBeforeLeaving(event: BeforeUnloadEvent) {
+  event.preventDefault()
+}
+let guarding = false
+/** One warning for the whole page, on for as long as any session has something unsaved, whatever is on screen. */
+function syncLeaveGuard() {
+  if (typeof window === 'undefined') return
+  const needed = [...lives.values()].some((live) => isUnsafeToLeave(live.session))
+  if (needed && !guarding) window.addEventListener('beforeunload', warnBeforeLeaving)
+  if (!needed && guarding) window.removeEventListener('beforeunload', warnBeforeLeaving)
+  guarding = needed
+}
+
+function notify() {
+  syncLeaveGuard()
+  listeners.forEach((listener) => listener())
+}
+
+export function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** The live session for this person and cohort, opened if there is none. */
+function open(key: string): Live {
+  let live = lives.get(key)
+  if (!live) {
+    live = { session: EMPTY, generation: ++generations, controller: new AbortController(), sent: new Set() }
+    lives.set(key, live)
+  }
+  return live
+}
+
+const isLive = (key: string, live: Live) => lives.get(key) === live
+
+/** Change a session, but only if it is still the one the caller started under. Returns whether it was. */
+function write(key: string, live: Live, next: (session: Session) => Partial<Session>): boolean {
+  if (!isLive(key, live)) return false
+  live.session = { ...live.session, ...next(live.session) }
+  notify()
+  return true
+}
+
+/**
+ * Drop sessions: their requests are cancelled, and whatever they still have on
+ * its way back is thrown away when it arrives.
+ */
+export function dropSessions(matching: (key: string) => boolean): void {
+  let any = false
+  for (const [key, live] of [...lives]) {
+    if (!matching(key)) continue
+    lives.delete(key)
+    live.controller.abort()
+    any = true
+  }
+  if (any) notify()
+}
+
+/** Slips belong to whoever is signed in. Call when that changes: with the new person's id, or null. */
+export function signedInPersonChanged(userId: string | null): void {
+  dropSessions((key) => !userId || !key.startsWith(`${userId}:`))
+}
+
+const nameOf = (row: { first_name: string; last_name: string }) => `${row.first_name} ${row.last_name}`.replace(/\s+/g, ' ').trim()
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const sameAccount = (slip: Slip, other: Slip) =>
+  slip.signInName === other.signInName || (!!slip.userId && slip.userId === other.userId)
+
+function withSlips(session: Session, made: Slip[]): Partial<Session> {
+  if (made.length === 0) return {}
+  return {
+    slips: [...session.slips.filter((slip) => !made.some((one) => sameAccount(slip, one))), ...made],
+    slipsRevision: ++revisions,
+  }
+}
+
+/**
+ * A new password was issued for these accounts in one of this person's
+ * cohorts. A slip for the same account in another of their cohorts now shows a
+ * password that no longer works: it is taken away.
+ */
+function retireSlipsElsewhere(key: string, made: Slip[]): void {
+  const person = personOf(key)
+  for (const [otherKey, other] of lives) {
+    if (otherKey === key || personOf(otherKey) !== person) continue
+    if (!other.session.slips.some((slip) => made.some((one) => sameAccount(slip, one)))) continue
+    write(otherKey, other, (session) => {
+      const slips = session.slips.filter((slip) => !made.some((one) => sameAccount(slip, one)))
+      // If what was saved is all that is left, it stays saved; otherwise the set has changed.
+      const stillSaved = slipsSaved(session)
+      const revision = ++revisions
+      return { slips, slipsRevision: revision, savedRevision: stillSaved ? revision : session.savedRevision }
+    })
+  }
+}
+
+/**
+ * Send the waiting pupils in small batches. Each batch's answer is put in the
+ * session at once (slips first), so a failure later never loses passwords
+ * already received. When it stops early, the pupils not yet answered stay
+ * waiting with their keys, and sending them again cannot make a pupil twice.
+ */
+/** Answers that say for certain whether this key has an account. */
+const SETTLED = new Set<RowResult['status']>(['created', 'already_created', 'already_in_class', 'class_full'])
+
+async function run(key: string, cohortId: string, live: Live): Promise<{ created: number }> {
+  if (live.session.progress) return { created: 0 }
+  const total = live.session.pending.length
+  let done = 0
+  let created = 0
+  let waits = 0
+  if (!write(key, live, () => ({ progress: { done, total }, stopped: null }))) return { created }
+  const stop = (reason: string) => write(key, live, () => ({ stopped: reason }))
+
+  for (;;) {
+    // Signed out, or access withdrawn: nothing more is sent for this session.
+    if (!isLive(key, live)) return { created }
+    const { pending } = live.session
+    if (pending.length === 0) break
+    // One request carries one answer to "are same names different pupils?".
+    const allowSameName = pending[0].allowSameName
+    const first = pending.findIndex((row) => row.allowSameName !== allowSameName)
+    const batch = pending.slice(0, Math.min(BATCH, first === -1 ? pending.length : first))
+
+    let res: Response
+    // The pupils this request is the first to send. The others may already have accounts from an
+    // earlier request, whatever happens to this one.
+    const firstSent = batch.filter((row) => !live.sent.has(row.key)).map((row) => row.key)
+    for (const row of batch) live.sent.add(row.key)
+    try {
+      res = await authFetch(`/api/cohorts/${cohortId}/class-list`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pupils: batch.map((row) => ({ first_name: row.firstName, last_name: row.lastName, key: row.key })),
+          allow_same_name: allowSameName,
+        }),
+        signal: live.controller.signal,
+      })
+    } catch {
+      stop('The connection dropped.')
+      break
+    }
+    const json = await res.json().catch(() => null)
+    // The answer belongs to a session that is gone: it is thrown away.
+    if (!isLive(key, live)) return { created }
+    // A 4xx is the whole request refused before anything was done: THIS request made nobody.
+    if (res.status >= 400 && res.status < 500) for (const sentKey of firstSent) live.sent.delete(sentKey)
+
+    if (res.status === 429 && waits < MAX_WAITS) {
+      // The server asked us to slow down. Wait as long as it said, then send the same pupils again.
+      waits++
+      for (let left = waitSeconds(res, json); left > 0; left--) {
+        if (!write(key, live, () => ({ progress: { done, total, waitSeconds: left } }))) return { created }
+        await sleep(1000)
+      }
+      if (!write(key, live, () => ({ progress: { done, total } }))) return { created }
+      continue
+    }
+    if (!res.ok) {
+      stop(json?.error || 'The server refused the class list.')
+      break
+    }
+    waits = 0
+
+    const answers: RowResult[] = Array.isArray(json?.results) ? json.results : []
+    const answered = new Set(answers.map((row) => row.key))
+    // Only an answer that settles the pupil takes them out of "may have an account".
+    for (const row of answers) if (SETTLED.has(row.status)) live.sent.delete(row.key)
+    if (answered.size === 0) {
+      stop('The server did not answer for these pupils.')
+      break
+    }
+    const fresh: Slip[] = answers
+      .filter((row) => row.status === 'created' && row.sign_in_name && row.password)
+      .map((row) => ({
+        name: nameOf(row),
+        signInName: row.sign_in_name as string,
+        password: row.password as string,
+        userId: row.user_id,
+      }))
+    created += fresh.length
+    done += answered.size
+    // A password lives in its slip and nowhere else: clearing the slips clears every copy.
+    const kept = answers.map((row) => {
+      const copy = { ...row }
+      delete copy.password
+      // The server's "failed" does not say whether an account was left behind.
+      if (!SETTLED.has(copy.status)) copy.status = 'unanswered'
+      // A pupil who may be sent again keeps "these are different pupils".
+      if (allowSameName && copy.status !== 'created') copy.allowSameName = true
+      return copy
+    })
+
+    const written = write(key, live, (session) => ({
+      ...withSlips(session, fresh),
+      results: [...session.results.filter((row) => !answered.has(row.key)), ...kept],
+      pending: session.pending.filter((row) => !answered.has(row.key)),
+      progress: { done, total },
+    }))
+    if (!written) return { created }
+  }
+
+  write(key, live, () => ({ progress: null }))
+  return { created }
+}
+
+/** Add pupils to this person's import for this cohort and send everything that is waiting. */
+export function startImport(key: string, cohortId: string, rows: PendingRow[]): Promise<{ created: number }> {
+  const live = open(key)
+  write(key, live, (session) => ({ pending: [...session.pending, ...rows] }))
+  return run(key, cohortId, live)
+}
+
+/**
+ * Stop a stopped import for good. The pupils still waiting become results,
+ * under the same keys and with their names as they were read, so they stay on
+ * the page and sending them again cannot make a pupil twice:
+ *
+ *  - a pupil never sent, or whose request the server refused whole, is `failed`
+ *    ("not added"): the teacher can try again or leave them out;
+ *  - a pupil who was sent and not answered for is `unanswered`: the account may
+ *    exist, so they cannot be left out, only sent again to find out.
+ *
+ * Their names are NOT written back into the text box: text in the box is read
+ * again by the reader, which can read a name differently the second time, and
+ * the box may by now hold another list.
+ */
+export function setAsideWaiting(key: string): number {
+  const live = lives.get(key)
+  if (!live || live.session.progress) return 0
+  const waiting = live.session.pending
+  const keys = new Set(waiting.map((row) => row.key))
+  write(key, live, (session) => ({
+    pending: [],
+    stopped: null,
+    results: [
+      ...session.results.filter((row) => !keys.has(row.key)),
+      ...waiting.map(
+        (row): RowResult => ({
+          key: row.key,
+          first_name: row.firstName,
+          last_name: row.lastName,
+          status: live.sent.has(row.key) ? 'unanswered' : 'failed',
+          ...(row.allowSameName ? { allowSameName: true } : {}),
+        })
+      ),
+    ],
+  }))
+  return waiting.length
+}
+
+/** A result that still wants something from the teacher: every one except an account made, whose slip is on the page. */
+const unsettled = (row: RowResult) => row.status !== 'created'
+
+/**
+ * Import a new list. Results of the list before it are cleared, except those
+ * that still want something from the teacher (not added, unanswered, made
+ * earlier with no password here, same name as a pupil in the class): those
+ * stay until they are dealt with.
+ *
+ * A pupil in the new list with the same name as one of those is taken to be
+ * that pupil, one for one. If that pupil is known to have an account (made
+ * earlier, no password here), nothing is sent: the notice that offers a new
+ * password stays as it is. Otherwise the pupil is sent under the earlier key:
+ * if the account was made by the earlier attempt, the server says so instead
+ * of making or refusing a second one. Two earlier pupils of one name and one
+ * in the new list leaves the other where it was.
+ *
+ * Nothing starts while an import is stopped with pupils waiting: the teacher
+ * first carries on or stops, so one press never sends pupils it was not about.
+ */
+export function importList(
+  key: string,
+  cohortId: string,
+  pupils: Array<{ firstName: string; lastName: string }>,
+  newKey: () => string
+): Promise<{ created: number }> {
+  const live = open(key)
+  if (live.session.progress || live.session.pending.length > 0) return Promise.resolve({ created: 0 })
+  const earlier = live.session.results.filter(unsettled)
+  const matched = new Set<string>()
+  const resent = new Set<string>()
+  const rows: PendingRow[] = []
+  for (const pupil of pupils) {
+    const name = nameKey(`${pupil.firstName} ${pupil.lastName}`)
+    const same = earlier.find((row) => !matched.has(row.key) && nameKey(nameOf(row)) === name)
+    if (!same) {
+      rows.push({ key: newKey(), firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: false })
+      continue
+    }
+    matched.add(same.key)
+    // Known to have an account: not sent again, and their notice stays.
+    if (same.status === 'already_created') continue
+    resent.add(same.key)
+    rows.push({ key: same.key, firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: !!same.allowSameName })
+  }
+  write(key, live, (session) => ({ results: session.results.filter((row) => unsettled(row) && !resent.has(row.key)) }))
+  return startImport(key, cohortId, rows)
+}
+
+/**
+ * Send again some pupils who have a result but no account from it, under the
+ * same keys. `allowSameName` says the teacher has just confirmed that same
+ * names are different pupils; a pupil set aside after that confirmation keeps it.
+ */
+export function retryResults(
+  key: string,
+  cohortId: string,
+  which: (row: RowResult) => boolean,
+  allowSameName = false
+): Promise<{ created: number }> {
+  const live = lives.get(key)
+  // Not while an import is running or stopped with pupils waiting: they would be sent too.
+  if (!live || live.session.progress || live.session.pending.length > 0) return Promise.resolve({ created: 0 })
+  // A pupil known to have an account is never sent again from here: they need a password, not an account.
+  const rows = live.session.results.filter((row) => unsettled(row) && row.status !== 'already_created' && which(row))
+  const keys = new Set(rows.map((row) => row.key))
+  write(key, live, (session) => ({ results: session.results.filter((row) => !keys.has(row.key)) }))
+  return startImport(
+    key,
+    cohortId,
+    rows.map((row) => ({
+      key: row.key,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      allowSameName: allowSameName || !!row.allowSameName,
+    }))
+  )
+}
+
+/**
+ * Take some results off the page because the teacher does not want those
+ * pupils added. Only a pupil known to have no account under their key can go:
+ * not added, class full, or same name as a classmate. A pupil with no clear
+ * answer stays (the account may exist, and the key that finds out would be
+ * lost), and so does one known to have an account and no password here.
+ */
+const CAN_BE_LEFT_OUT = new Set<RowResult['status']>(['failed', 'class_full', 'already_in_class'])
+export function leaveOut(key: string, which: (row: RowResult) => boolean): void {
+  forgetResults(key, (row) => which(row) && CAN_BE_LEFT_OUT.has(row.status))
+}
+
+/** Forget some result rows (they were dealt with, or are being sent again). */
+export function forgetResults(key: string, which: (row: RowResult) => boolean): void {
+  const live = lives.get(key)
+  if (live) write(key, live, (session) => ({ results: session.results.filter((row) => !which(row)) }))
+}
+
+export const ALREADY_ON_ITS_WAY = 'A new password for this pupil is already on its way.'
+
+/** How long the server asked us to wait, in whole seconds, kept within sensible bounds. */
+function waitSeconds(res: Response, json: { retryAfter?: unknown } | null): number {
+  const asked = Number(json?.retryAfter ?? res.headers.get('Retry-After') ?? 30)
+  return Math.min(65, Math.max(1, Number.isFinite(asked) ? Math.ceil(asked) : 30))
+}
+
+/** Every live session of the person this key belongs to (their other cohorts too). */
+function sessionsOfPerson(key: string): Array<[string, Live]> {
+  const person = personOf(key)
+  return [...lives].filter(([otherKey]) => personOf(otherKey) === person)
+}
+
+/**
+ * While a pupil's new password is on its way, the slip with the old one is
+ * taken off the page, in every cohort this person has open: the old password
+ * may stop working at any moment, and a slip on the page can be printed. The
+ * slip is kept aside, with whether it had been saved, and comes back only if
+ * the server refuses the replacement outright.
+ */
+function holdSlips(key: string, userIds: Set<string>): void {
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.slips.some((slip) => !!slip.userId && userIds.has(slip.userId))) continue
+    write(otherKey, other, (session) => {
+      const taken = session.slips.filter((slip) => !!slip.userId && userIds.has(slip.userId))
+      // If what was saved is all that is left, it stays saved; otherwise the set has changed.
+      const stillSaved = slipsSaved(session)
+      const revision = ++revisions
+      return {
+        slips: session.slips.filter((slip) => !taken.includes(slip)),
+        onHold: [...session.onHold, ...taken.map((slip) => ({ slip, saved: stillSaved }))],
+        slipsRevision: revision,
+        savedRevision: stillSaved ? revision : session.savedRevision,
+      }
+    })
+  }
+}
+
+/** The replacement was refused outright (or never asked for): the old password still works, and its slip comes back. */
+function restoreSlips(key: string, userId: string): void {
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.onHold.some((held) => held.slip.userId === userId)) continue
+    write(otherKey, other, (session) => {
+      const back = session.onHold.filter((held) => held.slip.userId === userId)
+      // Saved only if everything on the page is saved and every slip coming back had been saved too.
+      const stillSaved = slipsSaved(session) && back.every((held) => held.saved)
+      const revision = ++revisions
+      return {
+        slips: [...session.slips, ...back.map((held) => held.slip)],
+        onHold: session.onHold.filter((held) => held.slip.userId !== userId),
+        slipsRevision: revision,
+        savedRevision: stillSaved ? revision : session.savedRevision,
+      }
+    })
+  }
+}
+
+/** A new password arrived, or the old one can no longer be trusted: the slip kept aside is thrown away. */
+function dropHeldSlips(key: string, userId: string): void {
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.onHold.some((held) => held.slip.userId === userId)) continue
+    write(otherKey, other, (session) => ({ onHold: session.onHold.filter((held) => held.slip.userId !== userId) }))
+  }
+}
+
+/**
+ * A new password was asked for and no answer came: it may or may not have been
+ * set. Every slip for this pupil, in this cohort and this person's others, is
+ * gone from the page (it was taken off when the replacement started, and is now
+ * thrown away), because it may no longer work, and the pupil is listed as
+ * needing a new password until one arrives.
+ */
+function passwordMayHaveChanged(key: string, pupil: { userId: string; name: string }): void {
+  dropHeldSlips(key, pupil.userId)
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    const mine = otherKey === key
+    if (!mine && !other.session.slips.some((slip) => slip.userId === pupil.userId)) continue
+    write(otherKey, other, (session) => {
+      const slips = session.slips.filter((slip) => slip.userId !== pupil.userId)
+      const changed = slips.length !== session.slips.length
+      // If what was saved is all that is left, it stays saved; otherwise the set has changed.
+      const stillSaved = slipsSaved(session)
+      const revision = changed ? ++revisions : session.slipsRevision
+      return {
+        slips,
+        slipsRevision: revision,
+        savedRevision: stillSaved ? revision : session.savedRevision,
+        ...(mine
+          ? { passwordUnknown: [...session.passwordUnknown.filter((one) => one.userId !== pupil.userId), { userId: pupil.userId, name: pupil.name }] }
+          : {}),
+      }
+    })
+  }
+}
+
+/** A new password arrived for this pupil: nobody's page needs to keep asking for one. */
+function passwordKnown(key: string, userId: string): void {
+  dropHeldSlips(key, userId)
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    if (!other.session.passwordUnknown.some((one) => one.userId === userId)) continue
+    write(otherKey, other, (session) => ({ passwordUnknown: session.passwordUnknown.filter((one) => one.userId !== userId) }))
+  }
+}
+
+/**
+ * The attempt a replacement is sent under. The server gives one attempt one
+ * password, however often it is asked. When an attempt's answer is lost, the
+ * request may still be running on the server and may set its password later.
+ * So for ten minutes after that (far longer than a request can run: the
+ * password route allows itself one minute), every
+ * replacement this person asks for that pupil goes out under the SAME attempt:
+ * whichever request lands last, the password is the one on the slip.
+ */
+const ATTEMPT_KEPT_MS = 10 * 60_000
+const attempts = new Map<string, { attempt: string; until: number }>()
+function attemptFor(person: string, userId: string): string {
+  const kept = attempts.get(`${person}:${userId}`)
+  return kept && Date.now() < kept.until ? kept.attempt : globalThis.crypto.randomUUID()
+}
+const keepAttempt = (person: string, userId: string, attempt: string) =>
+  attempts.set(`${person}:${userId}`, { attempt, until: Date.now() + ATTEMPT_KEPT_MS })
+
+/**
+ * Give pupils a new password, one after another, through the checked password
+ * route. Each slip is stored as its answer arrives.
+ *
+ *  - One at a time per pupil. A pupil whose new password is already on its way
+ *    (from this run, another run, or a button pressed twice) is skipped: two
+ *    replacements for one pupil could answer out of order and leave the page
+ *    showing a password that no longer works.
+ *  - Not while an import is sending: its answers and these could cross.
+ *  - "Slow down" from the server is waited out, as for an import.
+ *  - It stops at the first refusal, and at once if the session is dropped: it
+ *    never carries on under whoever signs in next.
+ */
+export async function replacePasswords(
+  key: string,
+  cohortId: string,
+  pupils: Array<{ userId: string; name: string; resultKey?: string }>
+): Promise<{ made: number; failure: string | null }> {
+  const live = open(key)
+  if (live.session.progress) return { made: 0, failure: 'Wait for the accounts to finish being created.' }
+
+  // Claimed before anything is sent, so the page warns before leaving while a password is on its
+  // way, and so nothing else (here, or in another of this person's cohorts) starts a second
+  // replacement for the same pupil.
+  const person = personOf(key)
+  let busy = replacingByPerson.get(person)
+  if (!busy) {
+    busy = new Set()
+    replacingByPerson.set(person, busy)
+  }
+  const inFlight = busy
+  const seen = new Set<string>()
+  const mine = pupils.filter((pupil) => {
+    if (seen.has(pupil.userId) || inFlight.has(pupil.userId)) return false
+    seen.add(pupil.userId)
+    return true
+  })
+  // Nothing left to ask for: every pupil named already has a new password on its way.
+  if (mine.length === 0) return { made: 0, failure: pupils.length > 0 ? ALREADY_ON_ITS_WAY : null }
+  /** What this run still holds. A pupil released once is not this run's to release again. */
+  const held = new Set(mine.map((pupil) => pupil.userId))
+  for (const id of held) inFlight.add(id)
+  write(key, live, (session) => ({ replacingFor: [...session.replacingFor, ...held] }))
+  // The old slips leave the page before anything is sent.
+  holdSlips(key, held)
+  /** Pupils whose old slip must not come back: a new password arrived, or the old one can no longer be trusted. */
+  const changed = new Set<string>()
+  const release = (userId: string) => {
+    if (!held.delete(userId)) return
+    if (!changed.has(userId) && isLive(key, live)) restoreSlips(key, userId)
+    inFlight.delete(userId)
+    if (inFlight.size === 0 && replacingByPerson.get(person) === inFlight) replacingByPerson.delete(person)
+    write(key, live, (session) => ({ replacingFor: session.replacingFor.filter((id) => id !== userId) }))
+  }
+
+  let made = 0
+  let failure: string | null = null
+  try {
+    for (const pupil of mine) {
+      if (!isLive(key, live)) break
+      let waits = 0
+      const attempt = attemptFor(person, pupil.userId)
+      /** No clear answer: the password may have changed, now or when the request finishes on the server. */
+      const unsure = () => {
+        changed.add(pupil.userId)
+        keepAttempt(person, pupil.userId, attempt)
+        passwordMayHaveChanged(key, pupil)
+      }
+      for (;;) {
+        let res: Response
+        try {
+          res = await authFetch(`/api/cohorts/${cohortId}/class-list/${pupil.userId}/password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ attempt }),
+            signal: live.controller.signal,
+          })
+        } catch {
+          // Sent, and no answer: the password may have been changed.
+          if (isLive(key, live)) unsure()
+          failure = 'Could not set a new password'
+          break
+        }
+        const json = await res.json().catch(() => null)
+        if (!isLive(key, live)) break
+        // A 4xx is a refusal before anything was changed. Anything else without a password in it
+        // (a server error, an answer that cannot be read) leaves the password unknown.
+        if (!(res.status >= 400 && res.status < 500) && !(res.ok && json?.password)) unsure()
+        if (res.status === 429 && waits < MAX_WAITS) {
+          waits++
+          await sleep(waitSeconds(res, json) * 1000)
+          if (!isLive(key, live)) break
+          continue
+        }
+        if (!res.ok || !json?.password) {
+          failure = json?.error || 'Could not set a new password'
+          break
+        }
+        const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password, userId: pupil.userId }
+        changed.add(pupil.userId)
+        write(key, live, (session) => ({
+          ...withSlips(session, [slip]),
+          results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,
+        }))
+        passwordKnown(key, pupil.userId)
+        retireSlipsElsewhere(key, [slip])
+        made++
+        break
+      }
+      release(pupil.userId)
+      if (failure || !isLive(key, live)) break
+    }
+  } finally {
+    // Whatever this run still holds (it stopped early, or was dropped) is given back. Never more.
+    for (const id of [...held]) release(id)
+  }
+  return { made, failure }
+}
+
+/**
+ * The slips as they stood at `revision` were printed or downloaded. If more
+ * have arrived since, they are not counted as saved.
+ */
+export function markSaved(key: string, revision: number): void {
+  const live = lives.get(key)
+  if (live) write(key, live, () => ({ savedRevision: revision }))
+}
+
+/** Take the slips off the page. Passwords are kept nowhere else. */
+export function clearSlips(key: string): void {
+  const live = lives.get(key)
+  if (live) write(key, live, (session) => ({ slips: [], savedRevision: session.slipsRevision }))
+}

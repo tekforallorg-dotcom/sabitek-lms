@@ -4,6 +4,8 @@ import { useEffect, useState, useRef, Suspense } from 'react'
 import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import QrStudio from '@/components/qr/QrStudio'
+import ClassListPanel from '@/components/institution/ClassListPanel'
+import { csvCell, displaySignInName } from '@/lib/class-accounts'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
@@ -199,7 +201,7 @@ function CohortDetailPageContent() {
   // ── Invite Learners panel state ──
   const [invites, setInvites] = useState<CohortInvite[]>([])
   const [invitesLoading, setInvitesLoading] = useState(false)
-  const [inviteTab, setInviteTab] = useState<'link' | 'qr' | 'csv'>('link')
+  const [inviteTab, setInviteTab] = useState<'link' | 'qr' | 'csv' | 'class'>('link')
   const [generating, setGenerating] = useState(false)
   const [generateError, setGenerateError] = useState<string | null>(null)
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null)
@@ -587,15 +589,16 @@ function CohortDetailPageContent() {
   const handleExportCSV = () => {
     const rows = filteredMembers.map((m) => ({
       name: m.user.full_name || 'Unknown',
-      email: m.user.email,
+      email: displaySignInName(m.user.email),
       status: m.status,
       progress: m.progress_pct || 0,
       joined: m.joined_at || m.invited_at || m.applied_at || '',
     }))
 
     const header = 'Name,Email,Status,Progress (%),Date\n'
+    // Names are typed by members themselves. csvCell keeps a spreadsheet from running one as a formula.
     const csv = header + rows.map((r) =>
-      `"${r.name}","${r.email}","${r.status}",${r.progress},"${r.joined ? new Date(r.joined).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}"`
+      `${csvCell(r.name)},${csvCell(r.email)},${csvCell(r.status)},${r.progress},"${r.joined ? new Date(r.joined).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}"`
     ).join('\n')
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
@@ -883,7 +886,7 @@ function CohortDetailPageContent() {
                           </div>
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-gray-900 truncate">{member.user.full_name || 'Unknown'}</div>
-                            <div className="text-xs text-gray-500 truncate">{member.user.email}</div>
+                            <div className="text-xs text-gray-500 truncate">{displaySignInName(member.user.email)}</div>
                           </div>
                         </div>
                         <div className="flex items-center gap-1 flex-shrink-0 ml-2">
@@ -978,7 +981,7 @@ function CohortDetailPageContent() {
                                 </div>
                                 <div className="min-w-0">
                                   <div className="font-medium text-gray-900 truncate">{member.user.full_name || 'Unknown'}</div>
-                                  <div className="text-sm text-gray-500 truncate">{member.user.email}</div>
+                                  <div className="text-sm text-gray-500 truncate">{displaySignInName(member.user.email)}</div>
                                 </div>
                               </div>
                             </td>
@@ -1096,11 +1099,12 @@ function CohortDetailPageContent() {
               <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
               {/* ── Sub-tab switcher (Link / QR / CSV) ── */}
               <div className="px-5 pt-5 sm:px-6">
-                <div className="flex items-center gap-2 p-1 bg-gray-50 border border-gray-200 rounded-full w-fit">
+                <div className="flex flex-wrap items-center gap-2 p-1 bg-gray-50 border border-gray-200 rounded-xl sm:rounded-full w-fit">
                   {[
                     { id: 'link' as const, icon: Link2, label: 'Share Link' },
                     { id: 'qr' as const, icon: QrCode, label: 'QR Code' },
                     { id: 'csv' as const, icon: FileSpreadsheet, label: 'CSV Upload' },
+                    { id: 'class' as const, icon: Users, label: 'Class List (no email)' },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -1253,6 +1257,19 @@ function CohortDetailPageContent() {
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* ── CLASS LIST SUB-TAB: pupils without an email address ── */}
+              {inviteTab === 'class' && cohort.status !== 'archived' && user && (
+                <ClassListPanel
+                  cohortId={cohortId}
+                  userId={user.id}
+                  cohortName={cohort.name}
+                  onChanged={() => {
+                    void fetchCohort()
+                    void fetchMembers()
+                  }}
+                />
               )}
 
               {/* ── CSV UPLOAD SUB-TAB ── */}

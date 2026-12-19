@@ -3,6 +3,8 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { inviteMemberSchema } from '@/lib/validations/institution'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isClassEmail } from '@/lib/class-accounts'
+import { isClassListAccount } from '@/lib/class-accounts.server'
 
 
 export async function GET(
@@ -100,6 +102,10 @@ export async function POST(
 
     if (!invitedUser) {
       return ApiErrors.notFound('User not found. They must register first.')
+    }
+    // A class-list account is a pupil's and is never given a staff role.
+    if (isClassEmail(invitedUser.email) || (await isClassListAccount(invitedUser.id))) {
+      return ApiErrors.badRequest('That is a school sign-in account for a pupil. Add staff by their own email address.')
     }
 
     const { data: existingMember } = await supabaseAdmin

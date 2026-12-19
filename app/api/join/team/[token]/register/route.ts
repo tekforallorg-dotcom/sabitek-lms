@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isClassEmail } from '@/lib/class-accounts'
 
 
 /**
@@ -66,13 +67,21 @@ export async function POST(
       )
     }
 
+    // A school sign-in name is a pupil's, with no mailbox behind it: staff register with their own address.
+    if (isClassEmail(email)) {
+      return ApiErrors.badRequest('Please use your own email address.')
+    }
+
     const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
       user_metadata: { full_name: fullName },
-      // Marks the account as created by the server. Only the service role can
-      // set app metadata, so the sign-up gate trusts it (see enforce_signup_gate).
+      // NOTE: the sign-up gate does not see this mark (the sign-in service writes it
+      // after the gate has run), so while public sign-up is off this request is
+      // refused. It is deliberately NOT given a sign-up pass: this route confirms an
+      // address nobody has proved they own. Registering new staff from a team invite
+      // needs its own change, with the address confirmed by email first.
       app_metadata: { provisioned_by: 'server' },
     })
     if (createError || !created?.user) {
