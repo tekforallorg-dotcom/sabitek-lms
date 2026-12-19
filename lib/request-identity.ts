@@ -186,6 +186,8 @@ export function userIdFromAuthResult(
   throw new Error('Session check unavailable')
 }
 
+type Unverified = Extract<Caller, { kind: 'unverified' }>
+
 export interface CallerResolverDeps {
   /** Resolves to the user id, or null when the token is not a valid session. Throws when it cannot tell. */
   verifyToken: (token: string) => Promise<string | null>
@@ -267,6 +269,25 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     return check
   }
 
+  /**
+   * Why no new check may be started for this lane right now, as the caller to
+   * return; null when one may. Every such caller is `held`: the request must
+   * not then get the large shared allowance for reads, which would hand the
+   * handlers the very calls to the sign-in service this is holding back.
+   */
+  function holdOn(lane: string, unverified: Unverified): Unverified | null {
+    // This address has had its allowance of refused tokens for the minute.
+    const spent = windowOf(`verify-refused:${lane}`)
+    if (spent && spent.count >= VERIFY_BUDGET.limit) return { ...unverified, retryAt: spent.resetAt, held: true }
+    // The sign-in service has not been answering for this address: back off for a few seconds.
+    const silent = windowOf(`verify-unanswered:${lane}`)
+    if (silent && silent.count >= VERIFY_UNANSWERED.limit) return { ...unverified, retryAt: silent.resetAt, held: true }
+    // Too many checks running already, for the whole server or for this address.
+    if (inFlight.size >= MAX_CHECKS_RUNNING) return { ...unverified, held: true }
+    if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return { ...unverified, held: true }
+    return null
+  }
+
   /** `scope` is the kind of call (read, write, ai, money): each has its own budget of checks. */
   async function resolve(headers: Headers, scope = 'any'): Promise<Caller> {
     const address = addressOf(headers)
@@ -275,7 +296,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     // call to the sign-in service finding out it is worthless, so these requests
     // do not get the large shared allowance for reads (see decideRequest).
     const refused: Caller = { kind: 'address', key: `ip:${address}`, presented: true }
-    const unverified: Caller = { kind: 'unverified', key: `ip:${address}` }
+    const unverified: Unverified = { kind: 'unverified', key: `ip:${address}` }
 
     const { token, ambiguous } = sessionTokenOf(headers)
     if (ambiguous) return { ...unverified, held: true }
@@ -290,25 +311,15 @@ export function createCallerResolver(deps: CallerResolverDeps) {
       return known.userId ? { kind: 'person', key: `user:${known.userId}` } : refused
     }
 
+    // Checking costs a call to the sign-in service. Each kind of call has its own
+    // lane per address, so a flood of invented tokens at the AI endpoints, say,
+    // does not stop new sessions being checked for quiz submissions.
+    const lane = `${scope}:${address}`
+
     let pending = inFlight.get(id)
     if (!pending) {
-      // Checking costs a call to the sign-in service. Each kind of call has its own
-      // lane per address, so a flood of invented tokens at the AI endpoints, say,
-      // does not stop new sessions being checked for quiz submissions.
-      const lane = `${scope}:${address}`
-      // Every way out of here without a check is `held`: the request must not then
-      // get the large shared allowance for reads, which would hand the handlers the
-      // very calls to the sign-in service this is holding back.
-      //
-      // This address has had its allowance of refused tokens for the minute.
-      const spent = windowOf(`verify-refused:${lane}`)
-      if (spent && spent.count >= VERIFY_BUDGET.limit) return { ...unverified, retryAt: spent.resetAt, held: true }
-      // The sign-in service has not been answering for this address: back off for a few seconds.
-      const silent = windowOf(`verify-unanswered:${lane}`)
-      if (silent && silent.count >= VERIFY_UNANSWERED.limit) return { ...unverified, retryAt: silent.resetAt, held: true }
-      // Too many checks running already, for this address or for the whole server.
-      if (inFlight.size >= MAX_CHECKS_RUNNING) return { ...unverified, held: true }
-      if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return { ...unverified, held: true }
+      const hold = holdOn(lane, unverified)
+      if (hold) return hold
       pending = startCheck(id, token, expiresAt, lane)
     }
 
@@ -317,7 +328,9 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     const userId = await Promise.race([pending, timer.done.then(() => undefined)])
     timer.cancel()
 
-    if (userId === undefined) return unverified
+    // No answer. If this lane is being held (it may have been all along: this request
+    // may have joined a check another kind of call started), the request is held too.
+    if (userId === undefined) return holdOn(lane, unverified) ?? unverified
     if (userId === null) return refused
     // The token ran out (by more than the allowance for clock differences) while
     // it was being checked: the answer is already stale.
@@ -490,9 +503,10 @@ export async function decideRequest(
   const bucket = worthless ? 'refused' : allowance.bucket
 
   const result = rateLimit(`${caller.key}:${pathGroup(pathname)}:${bucket}`, config)
-  return result.success
-    ? { allowed: true, limit: result.limit, remaining: result.remaining, resetAt: result.resetAt }
-    : { allowed: false, limit: result.limit, resetAt: result.resetAt }
+  if (result.success) return { allowed: true, limit: result.limit, remaining: result.remaining, resetAt: result.resetAt }
+  // A held read is worth trying again as soon as checking resumes, which may be sooner than this counter starts over.
+  const retryAt = caller.kind === 'unverified' && caller.retryAt ? Math.min(result.resetAt, caller.retryAt) : result.resetAt
+  return { allowed: false, limit: result.limit, resetAt: retryAt }
 }
 
 // ── Wrong class codes ──

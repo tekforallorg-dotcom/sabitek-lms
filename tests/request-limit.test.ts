@@ -556,9 +556,9 @@ describe('who a request is counted against', () => {
       // Fifty were asked about. After that nothing more is sent until the window is over.
       expect(verifyToken).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
       // While it was still being tried, a token was simply "not checked": reads go on under the school's allowance.
-      expect(seen.slice(0, VERIFY_UNANSWERED.limit).every((c) => c.kind === 'unverified' && !c.held)).toBe(true)
-      // Once backing off, new tokens are held, and told when to try again: within fifteen seconds.
-      const held = seen.slice(VERIFY_UNANSWERED.limit)
+      expect(seen.slice(0, VERIFY_UNANSWERED.limit - 1).every((c) => c.kind === 'unverified' && !c.held)).toBe(true)
+      // From the fiftieth unanswered check on, tokens are held, and told when to try again: within fifteen seconds.
+      const held = seen.slice(VERIFY_UNANSWERED.limit - 1)
       expect(held.every((c) => c.kind === 'unverified' && c.held === true)).toBe(true)
       const retryAt = held[0].kind === 'unverified' ? held[0].retryAt! : 0
       expect(retryAt - Date.now()).toBeGreaterThan(0)
@@ -607,6 +607,31 @@ describe('who a request is counted against', () => {
     await until(() => waits.length >= MAX_CHECKS_PER_ADDRESS)
     waits.forEach((w) => w.finish())
     await Promise.all(waiting)
+  })
+
+  it('a request that joins a running check and stops waiting for it is held if its own kind of call is being held', async () => {
+    const check = deferred<string | null>()
+    const verifyToken = vi.fn(() => check.promise)
+    const { wait, waits } = manualWait()
+    const callers = createCallerResolver({ verifyToken, wait })
+    const address = freshAddress()
+    const shared = token('joined-while-held')
+    // A write starts the check.
+    const write = callers.resolve(signedIn(address, shared), 'write')
+    await until(() => verifyToken.mock.calls.length === 1)
+    // Reads from this address are being held: the sign-in service has not answered its last fifty.
+    for (let i = 0; i < VERIFY_UNANSWERED.limit; i++) rateLimit(`verify-unanswered:read:${address}`, VERIFY_UNANSWERED)
+    const read = callers.resolve(signedIn(address, shared), 'read')
+    await until(() => waits.length === 2)
+    // Both stop waiting after two seconds. The write is simply unchecked; the read is held.
+    waits.forEach((w) => w.finish())
+    expect(await write).toEqual({ kind: 'unverified', key: `ip:${address}` })
+    expect(await read).toMatchObject({ kind: 'unverified', held: true })
+    expect(verifyToken).toHaveBeenCalledTimes(1)
+    // If the check does confirm the session, the person is the person, held lane or not.
+    check.resolve('joined-user')
+    await until(() => callers.checking() === 0)
+    expect(await callers.resolve(signedIn(address, shared), 'read')).toEqual({ kind: 'person', key: 'user:joined-user' })
   })
 
   it('refuses to start more checks once a server has very many running, and starts none for the next token', async () => {
@@ -1614,12 +1639,70 @@ describe('the middleware', () => {
     // Fifty were tried and served under the school's allowance. Then the limiter stops asking,
     // and stops handing the handler requests whose tokens it could not check: thirty more, then none.
     expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
-    expect(statuses.slice(0, 80).every((status) => status === 200)).toBe(true)
-    expect(statuses.slice(80)).toEqual(Array(40).fill(429))
-    // A pupil whose session was confirmed earlier would not be asked about again; and a write is asked to
-    // retry when the pause is over, not in a minute.
-    const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token('mw-degraded-w')}` })
+    expect(statuses.slice(0, 79).every((status) => status === 200)).toBe(true)
+    expect(statuses.slice(79)).toEqual(Array(41).fill(429))
+    // The refused reads are told to come back when checking resumes (fifteen seconds at most), not in a minute.
+    const refusedRead = await call('/api/learner/dashboard-data', { address, authorization: `Bearer ${token('mw-degraded-r')}` })
+    expect(refusedRead.status).toBe(429)
+    expect(Number(refusedRead.headers.get('Retry-After'))).toBeGreaterThan(0)
+    expect(Number(refusedRead.headers.get('Retry-After'))).toBeLessThanOrEqual(VERIFY_UNANSWERED.windowSeconds)
+
+    // Writes have their own count of unanswered checks. Use it up the same way.
+    verifyMock.verify.mockClear()
+    for (let i = 0; i < VERIFY_UNANSWERED.limit; i++) {
+      const res = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-degraded-w-${i}`)}` })
+      expect(res.status).toBe(429)
+    }
+    expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
+    // The next write starts no check at all, and is told to retry when the pause ends.
+    const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token('mw-degraded-w-next')}` })
     expect(write.status).toBe(429)
+    expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
+    expect(Number(write.headers.get('Retry-After'))).toBeGreaterThan(0)
+    expect(Number(write.headers.get('Retry-After'))).toBeLessThanOrEqual(VERIFY_UNANSWERED.windowSeconds)
+  })
+
+  it('a pupil confirmed before the sign-in service went quiet carries on working through it', async () => {
+    const address = freshAddress()
+    const authorization = `Bearer ${token('mw-known-pupil', EXP)}`
+    verifyMock.verify.mockResolvedValue('mw-known-pupil')
+    expect((await call('/api/learner/dashboard-data', { address, authorization })).status).toBe(200)
+    // Now it answers nothing, and the address runs through its unanswered checks on both kinds of call.
+    verifyMock.verify.mockRejectedValue(new Error('down'))
+    for (let i = 0; i < VERIFY_UNANSWERED.limit; i++) {
+      await call('/api/learner/dashboard-data', { address, authorization: `Bearer ${token(`mw-quiet-r-${i}`)}` })
+      await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-quiet-w-${i}`)}` })
+    }
+    verifyMock.verify.mockClear()
+    // The known pupil is not asked about again, and reads and writes as themselves.
+    const read = await call('/api/learner/dashboard-data', { address, authorization })
+    const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization })
+    expect([read.status, write.status]).toEqual([200, 200])
+    expect(read.headers.get('X-RateLimit-Limit')).toBe('120')
+    expect(verifyMock.verify).not.toHaveBeenCalled()
+  })
+
+  it('a read that joins a check started by another kind of call stays held when that check gives no answer', async () => {
+    const address = freshAddress()
+    // Reads from this address are being held (the sign-in service has not been answering), and their thirty are used.
+    verifyMock.verify.mockRejectedValue(new Error('down'))
+    for (let i = 0; i < VERIFY_UNANSWERED.limit + 30; i++) {
+      await call('/api/learner/dashboard-data', { address, authorization: `Bearer ${token(`mw-join-fill-${i}`)}` })
+    }
+    const next = `Bearer ${token('mw-join-next')}`
+    expect((await call('/api/learner/dashboard-data', { address, authorization: next })).status).toBe(429)
+
+    // A write starts checking a token; reads carrying the same token join that check.
+    const check = deferred<string | null>()
+    verifyMock.verify.mockImplementation(() => check.promise)
+    const shared = `Bearer ${token('mw-join-shared')}`
+    const write = call('/api/quizzes/grade', { method: 'POST', address, authorization: shared })
+    await until(() => verifyMock.verify.mock.calls.some(([t]) => t === token('mw-join-shared')))
+    const joined = Array.from({ length: 5 }, () => call('/api/learner/dashboard-data', { address, authorization: shared }))
+    check.reject(new Error('still down'))
+    // None of the joined reads slips through on the school's 2,000: they are held like every other read here.
+    expect((await Promise.all(joined)).map((res) => res.status)).toEqual([429, 429, 429, 429, 429])
+    expect((await write).status).toBe(429)
   })
 
   it('a header carrying two tokens: reads stop at thirty, a write is refused, and the sign-in service is never asked', async () => {
