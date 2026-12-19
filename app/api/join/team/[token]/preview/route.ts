@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 
 
 const ROLE_LABELS: Record<string, string> = {
@@ -12,7 +13,7 @@ const ROLE_LABELS: Record<string, string> = {
 
 /** Public preview of a team invite: who is inviting, for what role. */
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ token: string }> }
 ) {
   const { token } = await params
@@ -20,13 +21,22 @@ export async function GET(
     return NextResponse.json({ error: 'invalid' }, { status: 400 })
   }
 
-  const { data: invite } = await supabaseAdmin
+  // Looking up invites that do not exist is counted per address. A real invite
+  // can be opened as often as needed.
+  if (tooManyWrongGuesses('invite', request.headers)) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+  }
+
+  const { data: invite, error } = await supabaseAdmin
     .from('institution_invites')
     .select('id, email, role, status, expires_at, max_uses, use_count, institution:institutions(name, slug, status)')
     .eq('token', token)
-    .single()
+    .maybeSingle()
 
-  if (!invite) return NextResponse.json({ error: 'invalid' }, { status: 404 })
+  if (!invite) {
+    if (!error) recordWrongGuess('invite', request.headers)
+    return NextResponse.json({ error: 'invalid' }, { status: 404 })
+  }
 
   if (invite.status !== 'ACTIVE') {
     return NextResponse.json({ error: invite.status.toLowerCase() }, { status: 410 })

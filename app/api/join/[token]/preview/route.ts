@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { rateLimit, RATE_LIMIT_SHARED_READ } from '@/lib/rate-limit'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 
 
 /**
@@ -42,6 +43,11 @@ export async function GET(
       'unknown'
     const rl = rateLimit(`invite_preview:${ip}`, RATE_LIMIT_SHARED_READ)
     if (!rl.success) {
+      return ApiErrors.tooManyRequests('Too many requests')
+    }
+    // Looking up invites that do not exist is counted on its own, so opening a
+    // real invite many times (a class scanning one QR code) is never slowed.
+    if (tooManyWrongGuesses('invite', request.headers)) {
       return ApiErrors.tooManyRequests('Too many requests')
     }
 
@@ -88,6 +94,7 @@ export async function GET(
       .maybeSingle()
 
     if (error || !invite) {
+      if (!error) recordWrongGuess('invite', request.headers)
       return ApiErrors.notFound('Invite not found')
     }
 

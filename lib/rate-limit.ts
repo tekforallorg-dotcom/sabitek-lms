@@ -19,13 +19,18 @@ interface RateLimitEntry {
 // Store: Map<identifier, RateLimitEntry>
 const store = new Map<string, RateLimitEntry>()
 
-// Cleanup old entries every 5 minutes
+// Finished counters are swept every 5 minutes, or every 15 seconds once there
+// are many of them. A counter lives for one window (a minute), so the store
+// never holds more than about a minute of traffic.
 const CLEANUP_INTERVAL = 5 * 60 * 1000
+const BUSY_CLEANUP_INTERVAL = 15 * 1000
+const BUSY_SIZE = 5000
 let lastCleanup = Date.now()
 
 function cleanup() {
   const now = Date.now()
-  if (now - lastCleanup < CLEANUP_INTERVAL) return
+  const interval = store.size > BUSY_SIZE ? BUSY_CLEANUP_INTERVAL : CLEANUP_INTERVAL
+  if (now - lastCleanup < interval) return
   
   lastCleanup = now
   for (const [key, entry] of store.entries()) {
@@ -102,6 +107,16 @@ export function rateLimit(
   }
 }
 
+/**
+ * True when this counter has already used up its allowance. Asking does not
+ * count as a use, so it can guard an action that is only counted when it fails
+ * (a wrong class code, an unknown invite).
+ */
+export function isRateLimited(identifier: string, config: RateLimitConfig): boolean {
+  const entry = store.get(identifier)
+  return !!entry && entry.resetAt >= Date.now() && entry.count >= config.limit
+}
+
 // ============================================
 // PRESET CONFIGURATIONS
 // ============================================
@@ -137,11 +152,12 @@ export const RATE_LIMIT_PERSON_READ: RateLimitConfig = {
 }
 
 /**
- * Signed-out reads from one internet address: 600 per minute. A school shares
- * one address, so this has to fit a class opening the same page together.
+ * Reads counted by internet address: 2,000 per minute. A school shares one
+ * address, so this has to fit every pupil opening the same page in the same
+ * minute, with room for reloads.
  */
 export const RATE_LIMIT_SHARED_READ: RateLimitConfig = {
-  limit: 600,
+  limit: 2000,
   windowSeconds: 60,
 }
 

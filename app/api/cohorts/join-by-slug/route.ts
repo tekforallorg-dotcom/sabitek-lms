@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { sendCohortWelcomeEmail } from '@/lib/email'
 import { notify } from '@/lib/notifications'
+import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 
 /**
  * Join a cohort from its vanity landing page.
@@ -56,7 +57,12 @@ export async function POST(request: NextRequest) {
       )
     }
     if (cohort.enrollment_mode === 'access_code') {
+      // Wrong codes are counted per address across every way of joining by code.
+      if (tooManyWrongGuesses('class_code', request.headers)) {
+        return NextResponse.json({ error: 'Too many wrong tries. Wait a minute and try again.' }, { status: 429 })
+      }
       if (!access_code || access_code.trim().toUpperCase() !== (cohort.access_code || '').toUpperCase()) {
+        recordWrongGuess('class_code', request.headers)
         return NextResponse.json({ error: 'That access code is not correct' }, { status: 400 })
       }
       if (cohort.access_code_expires_at && now > new Date(cohort.access_code_expires_at)) {

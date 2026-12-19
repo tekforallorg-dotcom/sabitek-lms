@@ -5,6 +5,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 
 
 const joinByCodeSchema = z.object({
@@ -34,6 +35,11 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const { access_code } = joinByCodeSchema.parse(body)
 
+    // Wrong codes are counted per address across every way of joining by code.
+    if (tooManyWrongGuesses('class_code', request.headers)) {
+      return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
+    }
+
     // Find cohort by access code
     const { data: cohort, error: cohortError } = await supabaseAdmin
       .from('cohorts')
@@ -50,6 +56,7 @@ export async function POST(request: NextRequest) {
       .single()
 
     if (cohortError || !cohort) {
+      recordWrongGuess('class_code', request.headers)
       return ApiErrors.badRequest('Invalid access code. Please check and try again.')
     }
 

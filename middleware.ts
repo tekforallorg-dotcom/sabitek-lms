@@ -8,8 +8,7 @@ import {
   getProtectedArea,
 } from '@/lib/route-access'
 import { loadAreaFacts } from '@/lib/route-access.server'
-import { rateLimit } from '@/lib/rate-limit'
-import { addressOf, pathGroup, rateLimitFor, type Caller } from '@/lib/request-identity'
+import { decideRequest } from '@/lib/request-identity'
 import { callers } from '@/lib/request-identity.server'
 
 /** Page prefixes that require a signed-in user. */
@@ -30,44 +29,32 @@ export async function middleware(request: NextRequest) {
   // ── API routes: rate limiting only (they auth via Bearer tokens) ──
   // A signed-in person is counted on their own; everyone else by address.
   // See lib/request-identity.ts for why (a school shares one address).
-  let caller: Caller = { kind: 'address', key: `ip:${addressOf(request.headers)}` }
-  let allowance = rateLimitFor(pathname, request.method, caller.kind)
+  const verdict = await decideRequest(pathname, request.method, request.headers, callers.resolve)
 
-  if (allowance) {
-    try {
-      caller = await callers.resolve(request.headers)
-      allowance = rateLimitFor(pathname, request.method, caller.kind) ?? allowance
-    } catch (error) {
-      // Never let the limiter's own trouble block a request: fall back to the address.
-      console.error('Caller lookup failed:', error)
-    }
-    const rateLimitConfig = allowance.config
-    const key = `${caller.key}:${pathGroup(pathname)}:${allowance.bucket}`
-
-    const result = rateLimit(key, rateLimitConfig)
-
-    if (!result.success) {
+  if (verdict) {
+    if (!verdict.allowed) {
+      const retryAfter = Math.max(1, Math.ceil((verdict.resetAt - Date.now()) / 1000))
       return NextResponse.json(
         {
           error: 'Too many requests',
-          retryAfter: Math.ceil((result.resetAt - Date.now()) / 1000),
+          retryAfter,
         },
         {
           status: 429,
           headers: {
-            'X-RateLimit-Limit': result.limit.toString(),
+            'X-RateLimit-Limit': verdict.limit.toString(),
             'X-RateLimit-Remaining': '0',
-            'X-RateLimit-Reset': result.resetAt.toString(),
-            'Retry-After': Math.ceil((result.resetAt - Date.now()) / 1000).toString(),
+            'X-RateLimit-Reset': verdict.resetAt.toString(),
+            'Retry-After': retryAfter.toString(),
           },
         }
       )
     }
 
     const response = NextResponse.next()
-    response.headers.set('X-RateLimit-Limit', result.limit.toString())
-    response.headers.set('X-RateLimit-Remaining', result.remaining.toString())
-    response.headers.set('X-RateLimit-Reset', result.resetAt.toString())
+    response.headers.set('X-RateLimit-Limit', verdict.limit.toString())
+    response.headers.set('X-RateLimit-Remaining', verdict.remaining.toString())
+    response.headers.set('X-RateLimit-Reset', verdict.resetAt.toString())
     response.headers.set('x-middleware-cache', 'no-cache')
 
     return response

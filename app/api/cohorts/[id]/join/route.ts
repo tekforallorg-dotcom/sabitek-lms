@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { recordWrongGuess, tooManyWrongGuesses } from '@/lib/request-identity'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
@@ -163,7 +164,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         }
 
         // Validate token
+        if (tooManyWrongGuesses('invite', request.headers)) {
+          return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
+        }
         if (memberRow.invitation_token !== input.invitation_token) {
+          recordWrongGuess('invite', request.headers)
           return ApiErrors.badRequest('Invalid invitation token')
         }
 
@@ -207,8 +212,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           return ApiErrors.badRequest('This cohort does not have an access code configured')
         }
 
-        // Validate code (case-insensitive comparison)
+        // Validate code (case-insensitive comparison). Wrong codes are counted
+        // per address across every way of joining by code.
+        if (tooManyWrongGuesses('class_code', request.headers)) {
+          return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
+        }
         if (cohort.access_code.toLowerCase() !== input.access_code.toLowerCase()) {
+          recordWrongGuess('class_code', request.headers)
           return ApiErrors.badRequest('Invalid access code')
         }
 
