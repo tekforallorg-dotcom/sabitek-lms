@@ -31,7 +31,7 @@ export async function POST(
       .from('institution_invites')
       .select('*, institution:institutions(name, status)')
       .eq('token', inviteToken)
-      .single()
+      .maybeSingle()
 
     if (!invite) return ApiErrors.notFound('Invite not found')
     if (invite.status !== 'ACTIVE') return ApiErrors.conflict('This invite is no longer active')

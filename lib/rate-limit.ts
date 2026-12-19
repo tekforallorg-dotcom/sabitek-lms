@@ -5,6 +5,10 @@
  * - Resets on deploy/restart
  * - Not shared across serverless instances
  * - Good enough for MVP, migrate to Upstash for production scale
+ *
+ * Who a request is counted against (the signed-in person, or the address for
+ * everyone else) is decided in lib/request-identity.ts. Count by address only
+ * where nobody is signed in: a school shares one address.
  */
 
 interface RateLimitEntry {
@@ -15,13 +19,18 @@ interface RateLimitEntry {
 // Store: Map<identifier, RateLimitEntry>
 const store = new Map<string, RateLimitEntry>()
 
-// Cleanup old entries every 5 minutes
+// Finished counters are swept every 5 minutes, or every 15 seconds once there
+// are many of them. A counter lives for one window (a minute), so the store
+// never holds more than about a minute of traffic.
 const CLEANUP_INTERVAL = 5 * 60 * 1000
+const BUSY_CLEANUP_INTERVAL = 15 * 1000
+const BUSY_SIZE = 5000
 let lastCleanup = Date.now()
 
 function cleanup() {
   const now = Date.now()
-  if (now - lastCleanup < CLEANUP_INTERVAL) return
+  const interval = store.size > BUSY_SIZE ? BUSY_CLEANUP_INTERVAL : CLEANUP_INTERVAL
+  if (now - lastCleanup < interval) return
   
   lastCleanup = now
   for (const [key, entry] of store.entries()) {
@@ -98,6 +107,28 @@ export function rateLimit(
   }
 }
 
+/**
+ * True when this counter has already used up its allowance. Asking does not
+ * count as a use, so it can guard an action that is only counted when it fails
+ * (a wrong class code, an unknown invite).
+ */
+export function isRateLimited(identifier: string, config: RateLimitConfig): boolean {
+  const entry = store.get(identifier)
+  return !!entry && entry.resetAt >= Date.now() && entry.count >= config.limit
+}
+
+/** How many uses this counter has recorded in its current window. Asking does not count. */
+export function usedSoFar(identifier: string): number {
+  const entry = store.get(identifier)
+  return entry && entry.resetAt >= Date.now() ? entry.count : 0
+}
+
+/** A counter's current window: how many uses, and when it starts again. Null when nothing is counted. */
+export function windowOf(identifier: string): { count: number; resetAt: number } | null {
+  const entry = store.get(identifier)
+  return entry && entry.resetAt >= Date.now() ? { count: entry.count, resetAt: entry.resetAt } : null
+}
+
 // ============================================
 // PRESET CONFIGURATIONS
 // ============================================
@@ -123,6 +154,22 @@ export const RATE_LIMIT_AI: RateLimitConfig = {
 /** Auth: 5 requests per minute (prevent brute force) */
 export const RATE_LIMIT_AUTH: RateLimitConfig = {
   limit: 5,
+  windowSeconds: 60,
+}
+
+/** One signed-in person reading: 120 requests per minute on each endpoint */
+export const RATE_LIMIT_PERSON_READ: RateLimitConfig = {
+  limit: 120,
+  windowSeconds: 60,
+}
+
+/**
+ * Reads counted by internet address: 2,000 per minute. A school shares one
+ * address, so this has to fit every pupil opening the same page in the same
+ * minute, with room for reloads.
+ */
+export const RATE_LIMIT_SHARED_READ: RateLimitConfig = {
+  limit: 2000,
   windowSeconds: 60,
 }
 
