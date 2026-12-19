@@ -192,6 +192,21 @@ describe('reading a class list', () => {
       expect(names(text, true), text).toEqual(['Amina Bello', 'Fatima Yusuf'])
       expect(names(text), text).toEqual(['Bello Amina', 'Yusuf Fatima'])
     }
+    // Every row has one cell missing: the filled second cell in ",Amina" shows there are two columns.
+    const gaps = parseClassList('Abdul Rahman,\n,Amina\nYusuf,', { lastNameFirst: true })
+    expect(gaps.rows).toEqual([{ firstName: 'Amina', lastName: '' }])
+    expect(gaps.unread).toEqual([
+      { line: 'Abdul Rahman,', reason: 'no_first_name' },
+      { line: 'Yusuf,', reason: 'no_first_name' },
+    ])
+    // Numbered lists as a word processor pastes them: a number, a tab, the name.
+    expect(names('01\tAmina Bello\n02\tChinedu Okafor\n010\tAda Obi')).toEqual(['Amina Bello', 'Chinedu Okafor', 'Ada Obi'])
+    expect(names('1.\tBello, Amina\n2.\tYusuf, Fatima\n•\tSmith; Mary Jane', true)).toEqual(['Amina Bello', 'Fatima Yusuf', 'Mary Jane Smith'])
+    // No second marker is taken off, and an empty cell after the number stays empty.
+    expect(parseClassList('1\t2. Amina Bello\n3\t\tLawal').unread).toEqual([
+      { line: '1 2. Amina Bello', reason: 'not_a_name' },
+      { line: '3 Lawal', reason: 'no_first_name' },
+    ])
     // A numbered list with commas, surname first.
     expect(names('1. Bello, Amina\n2. Yusuf, Fatima\n3) Smith, Mary Jane', true)).toEqual(['Amina Bello', 'Fatima Yusuf', 'Mary Jane Smith'])
     // One column of full names with an empty cell after each is read as one column of full names.
@@ -274,6 +289,8 @@ describe('reading a class list', () => {
       'Classic Ade',
       'Blessing Class',
     ])
+    // Nor does a name whose letters, without their accents, would spell a heading word.
+    expect(names('Léa\nNoé\nHugo')).toEqual(['Léa', 'Noé', 'Hugo'])
     // Nor does a heading word that is a person's name, standing alone.
     expect(names('Christian\nJunior\nChristian,Okafor\nChristian Junior\nAmina Bello')).toEqual([
       'Christian',

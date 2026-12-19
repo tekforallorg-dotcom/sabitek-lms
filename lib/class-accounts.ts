@@ -100,8 +100,12 @@ function tidy(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH)
 }
 
-/** A row number in a cell of its own: `1`, `12.`, `3)`. Up to four digits, not starting with 0. */
-const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
+/**
+ * A row number in a cell of its own: `1`, `12.`, `3)`, `01`, `007`. Up to four
+ * digits, or up to three when it starts with 0 (`0803` is the start of a phone
+ * number, not a row number).
+ */
+const SERIAL_CELL = /^(?:[1-9]\d{0,3}|0\d{1,2})[.)]?$/
 /** A bullet in a cell of its own, as a word processor pastes a bulleted list. A dash is not one: it means "nothing here". */
 const BULLET_CELL = /^[•·▪◦●○■]$/
 /**
@@ -155,6 +159,7 @@ const CLASS_LABEL =
 /**
  * The words of a cell as headings are compared: lower case, no possessive, no
  * digits, brackets or other marks, and "S/N" and "S/No." read as "serial".
+ * Letters stay whole letters: "Noé" is the word "noe", not the heading "no".
  */
 function headingWords(cell: string): string[] {
   return cell
@@ -163,7 +168,9 @@ function headingWords(cell: string): string[] {
     .replace(/'s\b/g, '')
     .replace(/\(s\)/g, 's')
     .replace(/\bs\s*\/\s*no?\b/g, ' serial ')
-    .replace(/[^a-z#]+/g, ' ')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/[^\p{L}#]+/gu, ' ')
     .trim()
     .split(' ')
     .filter(Boolean)
@@ -278,8 +285,8 @@ export interface ParsedClassList {
  *    A marker is only ever taken from inside one cell, so an empty cell or a
  *    dash where a name should be ("1<tab><tab>Lawal", "-<tab>Yusuf") stays
  *    what it is.
- * 2. The list has two columns if any line has two cells with something in
- *    both. In a two-column list cells are read by position, and an empty cell
+ * 2. The list has two columns if any line has something in a second cell
+ *    (",Amina" counts). In a two-column list cells are read by position, and an empty cell
  *    is an empty cell: "Abdul Rahman," in a surname-first list has no first
  *    name. In a one-column list, an empty cell after the name is only a stray
  *    separator and the name is read as one text. An empty FIRST cell is always
@@ -331,13 +338,24 @@ export function parseClassList(text: string, options: { lastNameFirst?: boolean 
 
     // What separates the cells of this line: tabs if it has any (it came from a spreadsheet);
     // otherwise commas, or semicolons, never both.
-    let cells: string[]
-    if (written.includes('\t')) cells = written.split('\t')
-    else if (written.includes(',') && written.includes(';')) {
+    const bySeparator = (part: string) =>
+      part.includes(',') && part.includes(';') ? null : part.split(part.includes(';') ? ';' : ',').map(oneLine)
+    let cells: string[] | null
+    if (written.includes('\t')) {
+      const tabbed = written.split('\t').map(oneLine)
+      cells = withoutMarker(tabbed)
+      // A numbered list from a word processor: the number, a tab, then the whole name in one cell
+      // with its own comma ("1.<tab>Bello, Amina"). The name is split on its comma; no second marker
+      // is looked for.
+      if (cells.length === 1 && tabbed.length === 2) cells = bySeparator(cells[0])
+    } else {
+      const separated = bySeparator(written)
+      cells = separated && withoutMarker(separated)
+    }
+    if (!cells) {
       notRead(at, written, 'punctuation')
       continue
-    } else cells = written.split(written.includes(';') ? ';' : ',')
-    cells = withoutMarker(cells.map(oneLine))
+    }
 
     // Empty cells after the first two are nothing; a third cell with something in it is a column.
     while (cells.length > 2 && cells[cells.length - 1] === '') cells.pop()
@@ -349,7 +367,7 @@ export function parseClassList(text: string, options: { lastNameFirst?: boolean 
   }
 
   // Step 2: the shape of the list, then the names.
-  const twoColumns = candidates.some(({ cells }) => cells.length === 2 && cells[0] !== '' && cells[1] !== '')
+  const twoColumns = candidates.some(({ cells }) => cells.length === 2 && cells[1] !== '')
 
   for (const { at, written, cells } of candidates) {
     const [one, two] = cells.length === 2 ? cells : [cells[0], null]

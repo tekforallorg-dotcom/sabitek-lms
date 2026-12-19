@@ -196,6 +196,17 @@ export default function ClassListPanel({
     else if (made > 0) toast.success(`${made} new ${made === 1 ? 'password' : 'passwords'} ready`)
   }
 
+  /** Pupils whose new password was asked for and never answered: ask again. */
+  const replaceUnknown = async () => {
+    const { made, failure } = await replacePasswords(
+      key,
+      cohortId,
+      session.passwordUnknown.map((pupil) => ({ userId: pupil.userId, name: pupil.name }))
+    )
+    if (failure) toast.error(failure)
+    else if (made > 0) toast.success(`${made} new ${made === 1 ? 'password' : 'passwords'} ready`)
+  }
+
   const resetPassword = async (pupil: Pupil) => {
     setConfirming(null)
     const { made, failure } = await replacePasswords(key, cohortId, [{ userId: pupil.user_id, name: pupil.full_name }])
@@ -238,9 +249,13 @@ export default function ClassListPanel({
   const failed = notMade.filter((row) => row.status === 'failed')
   const madeEarlier = results.filter((row) => row.status === 'already_created')
   const unanswered = results.filter((row) => row.status === 'unanswered')
+  const { passwordUnknown } = session
   const seatsLeft = list?.seat_limit == null ? null : Math.max(0, list.seat_limit - list.seats_used)
   const school = list?.school ?? 'your-school'
   const busy = !!progress
+  // Notices that send pupils wait while an import is running, or stopped with pupils waiting: the
+  // teacher first carries on or stops, so one press never sends pupils it was not about.
+  const settling = busy || pending.length > 0
 
   return (
     <div className="p-5 sm:p-6 space-y-6">
@@ -435,7 +450,7 @@ export default function ClassListPanel({
         </div>
       ) : null}
 
-      {skipped.length > 0 && !busy && (
+      {skipped.length > 0 && !settling && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
             {skipped.length} {skipped.length === 1 ? 'name is' : 'names are'} already in this class, so no second account
@@ -452,16 +467,17 @@ export default function ClassListPanel({
         </div>
       )}
 
-      {unanswered.length > 0 && !busy && (
+      {unanswered.length > 0 && !settling && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
-            {unanswered.length} {unanswered.length === 1 ? 'pupil was' : 'pupils were'} sent just as the import stopped,
-            and no answer came back, so {unanswered.length === 1 ? 'their account' : 'their accounts'} may already exist:{' '}
+            {unanswered.length} {unanswered.length === 1 ? 'pupil was' : 'pupils were'} sent, but no clear answer came
+            back, so {unanswered.length === 1 ? 'their account' : 'their accounts'} may already exist:{' '}
             {unanswered.map(nameOf).join(', ')}.
           </p>
           <p>
             Check again to find out. A pupil who was made is not made twice, and you will be offered a new password for
-            them.
+            them. If you leave this page first, look in the class below: a pupil listed there has an account, and
+            &quot;New password&quot; gives them one.
           </p>
           <Button type="button" size="sm" className={`${primaryBtn} px-4`} onClick={() => sendAgain(unanswered, false)}>
             Check {unanswered.length === 1 ? 'this pupil' : `these ${unanswered.length}`} again
@@ -469,7 +485,7 @@ export default function ClassListPanel({
         </div>
       )}
 
-      {notMade.length > 0 && !busy && (
+      {notMade.length > 0 && !settling && (
         <div className="bg-red-50 border border-red-100 rounded-xl p-4 text-sm text-red-600 space-y-3">
           <p className="flex items-start gap-3">
             <AlertCircle className="w-5 h-5 flex-shrink-0" />
@@ -489,6 +505,30 @@ export default function ClassListPanel({
               Leave {notMade.length === 1 ? 'this pupil' : 'them'} out
             </Button>
           </div>
+        </div>
+      )}
+
+      {passwordUnknown.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
+          <p>
+            A new password was asked for {passwordUnknown.length === 1 ? 'this pupil' : `these ${passwordUnknown.length} pupils`}{' '}
+            and no answer came back, so it may or may not have changed: {passwordUnknown.map((pupil) => pupil.name).join(', ')}.
+          </p>
+          <p>
+            Any slip for {passwordUnknown.length === 1 ? 'them' : 'each of them'} has been taken off this page, because
+            it may no longer work. A slip you already printed or downloaded may not work either. Give{' '}
+            {passwordUnknown.length === 1 ? 'them' : 'each'} a new password now.
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            disabled={replacing || busy}
+            onClick={() => void replaceUnknown()}
+            className={`${primaryBtn} px-4`}
+          >
+            <KeyRound className="w-4 h-4 mr-2" />
+            {replacing ? 'Working...' : 'Give a new password'}
+          </Button>
         </div>
       )}
 
