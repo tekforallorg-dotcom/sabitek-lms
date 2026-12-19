@@ -164,11 +164,14 @@ export type CreatedClassAccount =
 /**
  * Make one pupil's account and put them in the cohort.
  *
- * The account is created with a pass for its exact address (see
- * lib/signup-pass.server.ts), and then enrolled by one database function that
- * holds the cohort's row while it checks the seat limit, the name and the
- * key. If the pupil cannot be enrolled the account is removed again. An
- * account that could not be removed is reported in `leftBehind`.
+ * The account's id is chosen here, before anything is created. The sign-up
+ * pass names it (see lib/signup-pass.server.ts), the account is created with
+ * it, and it is what the pupil is enrolled under. So when an answer is lost on
+ * the way back (the account was made but we were not told; the pupil was
+ * enrolled but we were not told), the truth can be looked up by that id before
+ * anything is removed. An account is only removed when it is known not to be
+ * enrolled. One whose state could not be established, or that could not be
+ * removed, is left alone and reported in `leftBehind`.
  */
 export async function createClassAccount(input: {
   firstName: string
@@ -191,9 +194,11 @@ export async function createClassAccount(input: {
 
   for (const number of numbers) {
     const email = classEmail(base, number, input.school)
-    if (!(await issueSignupPass(email, 'class_account'))) return { ok: false, reason: 'failed' }
+    const userId = await issueSignupPass(email, 'class_account')
+    if (!userId) return { ok: false, reason: 'failed' }
 
     const { data, error } = await supabaseAdmin.auth.admin.createUser({
+      id: userId,
       email,
       password,
       // No mailbox exists, so there is nothing to confirm and nothing is sent.
@@ -208,15 +213,21 @@ export async function createClassAccount(input: {
 
     if (isEmailTaken(error)) {
       // Someone took this name in the same moment. The pass was not used; try the next number.
-      await withdrawSignupPass(email)
+      await withdrawSignupPass(email, userId)
       continue
     }
     if (error || !data?.user) {
       console.error('Class account create failed:', error?.message)
-      await withdrawSignupPass(email)
-      return { ok: false, reason: 'failed' }
+      await withdrawSignupPass(email, userId)
+      // The account may have been made all the same, if only the answer was lost. Look by its id.
+      const made = await supabaseAdmin.auth.admin.getUserById(userId)
+      if (made.data?.user?.email?.toLowerCase() !== email) {
+        const known = !made.error || made.error.status === 404
+        // Not there: a clean failure. Could not tell: say so, and leave whatever is there.
+        return known ? { ok: false, reason: 'failed' } : { ok: false, reason: 'failed', leftBehind: userId }
+      }
+      // It exists, with the password we sent: carry on and enrol it.
     }
-    const userId = data.user.id
 
     const { data: outcome, error: enrollError } = await supabaseAdmin.rpc('enroll_class_account', {
       p_user_id: userId,
@@ -230,8 +241,16 @@ export async function createClassAccount(input: {
     })
     if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password }
 
-    if (enrollError) console.error('Class account could not join the cohort:', enrollError.message)
-    // Do not leave an account nobody can find: remove it again.
+    if (enrollError) {
+      console.error('Class account could not join the cohort:', enrollError.message)
+      // The pupil may have been enrolled all the same, if only the answer was lost. Look before removing anything.
+      const record = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
+      if (record.data) return { ok: true, userId, email, password }
+      // Could not tell whether they are enrolled: leave the account alone and say so.
+      if (record.error) return { ok: false, reason: 'failed', leftBehind: userId }
+    }
+
+    // Known not to be enrolled. Do not leave an account nobody can find: remove it again.
     const removed = await removeAccount(userId)
     const reason =
       outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : ('failed' as const)
@@ -243,27 +262,27 @@ export async function createClassAccount(input: {
 
 export interface ClassAccountRecord {
   userId: string
-  email: string
-  /** Null when the pupil has not signed in yet. */
-  lastSignInAt: string | null
+  cohortId: string | null
+  nameKey: string
+  createdBy: string | null
 }
 
 /**
  * The class account made earlier for this key, if there is one. Sending the
  * same pupil again (a dropped connection, a second press of the button) finds
- * the first account instead of making another.
+ * the first account instead of making another. Throws when the lookup itself
+ * fails, so a fault is never taken for "no such account".
  */
 export async function findClassAccountByKey(institutionId: string, importKey: string): Promise<ClassAccountRecord | null> {
-  const { data: record } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from('class_accounts')
-    .select('user_id')
+    .select('user_id, cohort_id, name_key, created_by')
     .eq('institution_id', institutionId)
     .eq('import_key', importKey)
     .maybeSingle()
-  if (!record) return null
-  const { data, error } = await supabaseAdmin.auth.admin.getUserById(record.user_id)
-  if (error || !data?.user?.email) return null
-  return { userId: record.user_id, email: data.user.email, lastSignInAt: data.user.last_sign_in_at ?? null }
+  if (error) throw new Error(`Class account lookup failed: ${error.message}`)
+  if (!data) return null
+  return { userId: data.user_id, cohortId: data.cohort_id, nameKey: data.name_key, createdBy: data.created_by }
 }
 
 /**
@@ -306,9 +325,15 @@ export async function resettableClassAccount(userId: string, institutionId: stri
   return { email: account.email }
 }
 
-/** True when this account was made from a class list. Such an account is a pupil's and is never given a staff role. */
+/**
+ * True when this account was made from a class list. Such an account is a
+ * pupil's and is never given a staff role. Throws when the lookup itself
+ * fails: a fault must not be taken for "an ordinary account". (The database
+ * refuses a staff row for a class account as well.)
+ */
 export async function isClassListAccount(userId: string): Promise<boolean> {
-  const { data } = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
+  const { data, error } = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
+  if (error) throw new Error(`Class account lookup failed: ${error.message}`)
   return !!data
 }
 

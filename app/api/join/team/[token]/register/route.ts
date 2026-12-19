@@ -2,7 +2,6 @@ import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { isClassEmail } from '@/lib/class-accounts'
-import { issueSignupPass } from '@/lib/signup-pass.server'
 
 
 /**
@@ -73,17 +72,16 @@ export async function POST(
       return ApiErrors.badRequest('Please use your own email address.')
     }
 
-    // The sign-up gate lets the server create this one account (see lib/signup-pass.server.ts).
-    if (!(await issueSignupPass(email, 'team_invite'))) {
-      return ApiErrors.internal('Could not create the account. Please try again.')
-    }
     const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
       user_metadata: { full_name: fullName },
-      // A record of where the account came from. The sign-up gate does not rely
-      // on it (it is written after the gate has run): the pass above is what counts.
+      // NOTE: the sign-up gate does not see this mark (the sign-in service writes it
+      // after the gate has run), so while public sign-up is off this request is
+      // refused. It is deliberately NOT given a sign-up pass: this route confirms an
+      // address nobody has proved they own. Registering new staff from a team invite
+      // needs its own change, with the address confirmed by email first.
       app_metadata: { provisioned_by: 'server' },
     })
     if (createError || !created?.user) {

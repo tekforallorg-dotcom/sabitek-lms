@@ -4760,18 +4760,21 @@ export type Database = {
           email: string
           expires_at: string
           purpose: string
+          user_id: string
         }
         Insert: {
           created_at?: string
           email: string
           expires_at?: string
           purpose: string
+          user_id: string
         }
         Update: {
           created_at?: string
           email?: string
           expires_at?: string
           purpose?: string
+          user_id?: string
         }
         Relationships: []
       }

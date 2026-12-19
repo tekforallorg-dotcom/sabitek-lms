@@ -11,7 +11,7 @@ import {
   findClassAccountByKey,
   loadClassListContext,
   loadRoster,
-  newStartingPassword,
+  type ClassAccountRecord,
   type ClassListAccess,
 } from '@/lib/class-accounts.server'
 
@@ -101,34 +101,34 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
 type Row = { key: string; first_name: string; last_name: string }
 type RowResult =
-  /** `again` is true when the account was made by an earlier request and has been given a fresh password now. */
-  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string; again: boolean })
-  /** Made by an earlier request, and the pupil has signed in since: no password is shown or changed. */
+  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string })
+  /**
+   * This key already made this pupil, in this cohort, for this person. No
+   * password is shown or changed: it was shown once, to the request that made
+   * the account. If that answer never arrived, the page offers "New password".
+   */
   | (Row & { status: 'already_created'; user_id: string; sign_in_name: string })
   | (Row & { status: 'already_in_class'; sign_in_name: string | null })
   | (Row & { status: 'class_full' | 'failed' })
 
 /**
- * The answer for a pupil whose key already has an account. The first answer
- * may never have reached the page (a dropped connection), and passwords are
- * not kept, so a pupil who has not signed in yet is given a fresh one. A pupil
- * who has signed in keeps theirs.
+ * The answer for a pupil whose key already has an account. A key is only
+ * honoured for exactly what it made: the same person sending the same pupil to
+ * the same cohort. Anything else is refused, so a key cannot be used to learn
+ * about, or reach, an account it did not make. The password is never touched
+ * here: replacing one goes through the password route and its checks.
  */
 async function answerForExisting(
   row: Row,
-  existing: { userId: string; email: string; lastSignInAt: string | null }
+  existing: ClassAccountRecord,
+  expected: { cohortId: string; nameKey: string; actorId: string }
 ): Promise<RowResult> {
-  const signInName = displaySignInName(existing.email)
-  if (existing.lastSignInAt) {
-    return { ...row, status: 'already_created', user_id: existing.userId, sign_in_name: signInName }
+  if (existing.cohortId !== expected.cohortId || existing.nameKey !== expected.nameKey || existing.createdBy !== expected.actorId) {
+    return { ...row, status: 'failed' }
   }
-  const password = newStartingPassword()
-  const { error } = await supabaseAdmin.auth.admin.updateUserById(existing.userId, { password })
-  if (error) {
-    console.error('Class account password could not be set again:', error.message)
-    return { ...row, status: 'already_created', user_id: existing.userId, sign_in_name: signInName }
-  }
-  return { ...row, status: 'created', user_id: existing.userId, sign_in_name: signInName, password, again: true }
+  const { data } = await supabaseAdmin.from('users').select('email').eq('id', existing.userId).maybeSingle()
+  if (!data?.email) return { ...row, status: 'failed' }
+  return { ...row, status: 'already_created', user_id: existing.userId, sign_in_name: displaySignInName(data.email) }
 }
 
 /**
@@ -175,7 +175,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const results: RowResult[] = []
     const createdIds: string[] = []
-    const reissuedIds: string[] = []
     const leftBehind: string[] = []
 
     for (const pupil of pupils) {
@@ -183,11 +182,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       const name = fullName({ firstName: pupil.first_name, lastName: pupil.last_name })
       const key = nameKey(name)
 
+      const expected = { cohortId, nameKey: key, actorId: auth.user.id }
       const earlier = await findClassAccountByKey(institution.id, pupil.key)
       if (earlier) {
-        const answer = await answerForExisting(row, earlier)
-        if (answer.status === 'created') reissuedIds.push(earlier.userId)
-        results.push(answer)
+        results.push(await answerForExisting(row, earlier, expected))
         continue
       }
 
@@ -226,7 +224,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           user_id: created.userId,
           sign_in_name: signInName,
           password: created.password,
-          again: false,
         })
         continue
       }
@@ -235,11 +232,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       if (created.reason === 'same_key') {
         // The same pupil was being created by another request at the same moment. Answer with that account.
         const winner = await findClassAccountByKey(institution.id, pupil.key)
-        if (winner) {
-          const answer = await answerForExisting(row, winner)
-          if (answer.status === 'created') reissuedIds.push(winner.userId)
-          results.push(answer)
-        } else results.push({ ...row, status: 'failed' })
+        results.push(winner ? await answerForExisting(row, winner, expected) : { ...row, status: 'failed' })
       } else if (created.reason === 'same_name') {
         results.push({ ...row, status: 'already_in_class', sign_in_name: null })
       } else if (created.reason === 'class_full') {
@@ -251,7 +244,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     // Who made which accounts, and anything that could not be tidied up. Never a password.
     const entries = []
-    if (createdIds.length > 0 || reissuedIds.length > 0) {
+    if (createdIds.length > 0) {
       entries.push({
         actor_user_id: auth.user.id,
         action: 'class_list.accounts_created',
@@ -261,7 +254,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           institution_id: institution.id,
           count: createdIds.length,
           user_ids: createdIds,
-          password_set_again_for: reissuedIds,
         },
       })
     }
@@ -274,7 +266,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         after: { institution_id: institution.id, user_ids: leftBehind },
       })
     }
-    if (entries.length > 0) await supabaseAdmin.from('audit_logs').insert(entries)
+    if (entries.length > 0) {
+      const { error: logError } = await supabaseAdmin.from('audit_logs').insert(entries)
+      // The accounts exist either way. What could not be written down is at least in the server log.
+      if (logError) console.error('Class list audit entry not written:', logError.message, JSON.stringify(entries))
+    }
 
     return privateJson({ results, created: createdIds.length }, createdIds.length > 0 ? 201 : 200)
   } catch (error) {

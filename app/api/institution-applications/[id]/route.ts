@@ -7,7 +7,9 @@ import { sendWorkspaceWelcomeEmail, sendApplicationRejectionEmail } from '@/lib/
 import crypto from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { TablesInsert } from '@/types/supabase'
-import { issueSignupPass } from '@/lib/signup-pass.server'
+import { issueSignupPass, withdrawSignupPass } from '@/lib/signup-pass.server'
+import { isClassEmail } from '@/lib/class-accounts'
+import { isClassListAccount } from '@/lib/class-accounts.server'
 
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://sabitek.app'
@@ -76,22 +78,38 @@ async function provisionWorkspace(application: {
   let tempPassword: string | undefined
   let userId: string
 
-  // 1. Find or create auth user
-  const { data: existingAuth } = await supabaseAdmin.auth.admin.listUsers()
-  const existingUser = existingAuth?.users?.find(
-    (u) => u.email?.toLowerCase() === email
-  )
+  // A school sign-in name is a pupil's, with no mailbox: it cannot own an organisation.
+  if (isClassEmail(email)) {
+    return { success: false, error: 'That address is a school sign-in name for a pupil. An organisation needs a real email address.' }
+  }
 
-  if (existingUser) {
-    userId = existingUser.id
+  // 1. Find or create auth user. An existing account is found by its profile's
+  // address (one indexed lookup), not by reading the first page of all accounts.
+  const { data: existingProfileByEmail, error: lookupError } = await supabaseAdmin
+    .from('users')
+    .select('id')
+    .eq('email', email)
+    .maybeSingle()
+  if (lookupError) {
+    console.error('Failed to look up the applicant:', lookupError)
+    return { success: false, error: 'Failed to look up the applicant. Please try again.' }
+  }
+
+  if (existingProfileByEmail) {
+    userId = existingProfileByEmail.id
+    if (await isClassListAccount(userId)) {
+      return { success: false, error: 'That account is a pupil\'s school sign-in account. It cannot own an organisation.' }
+    }
   } else {
     // Create new auth user with temp password
     tempPassword = generateTempPassword()
-    // The sign-up gate lets the server create this one account (see lib/signup-pass.server.ts).
-    if (!(await issueSignupPass(email, 'institution_application'))) {
+    // The sign-up gate lets the server create this one account, under this id (see lib/signup-pass.server.ts).
+    const passId = await issueSignupPass(email, 'institution_application')
+    if (!passId) {
       return { success: false, error: 'Failed to create user account.' }
     }
     const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
+      id: passId,
       email,
       password: tempPassword,
       email_confirm: true,
@@ -104,6 +122,7 @@ async function provisionWorkspace(application: {
       app_metadata: { provisioned_by: 'server' },
     })
 
+    if (createError || !newAuth.user) await withdrawSignupPass(email, passId)
     if (createError || !newAuth.user) {
       console.error('Failed to create auth user:', createError)
       return { success: false, error: 'Failed to create user account.' }

@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { sendStreakReminderEmail, sendCohortReminderEmail, sendProgramCompletionEmail } from '@/lib/email'
 import { computeProgramCourseStates } from '@/lib/access/program-sequence'
 import { notify } from '@/lib/notifications'
+import { isClassEmail } from '@/lib/class-accounts'
 
 // Streaks are tracked in Africa/Lagos time (WAT, UTC+1) so "today" and
 // "yesterday" must be derived in that zone, never from the server clock.
@@ -86,7 +87,7 @@ export async function GET(request: NextRequest) {
               .select('email, full_name')
               .eq('id', m.user_id)
               .single()
-            if (!u?.email) continue
+            if (!u?.email || isClassEmail(u.email)) continue
             const r = await sendCohortReminderEmail({
               to: u.email,
               firstName: (u.full_name || 'there').split(' ')[0],
@@ -182,7 +183,7 @@ export async function GET(request: NextRequest) {
             .select('email, full_name')
             .eq('id', c.user_id)
             .single()
-          if (u?.email) {
+          if (u?.email && !isClassEmail(u.email)) {
             sendProgramCompletionEmail({
               to: u.email,
               firstName: (u.full_name || 'there').split(' ')[0],

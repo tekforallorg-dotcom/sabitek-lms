@@ -15,10 +15,13 @@
 --    team invite, and the account made when an organisation is approved. On
 --    the day this was written, no account in the database carried that mark.
 --
---    The server now writes a pass for the exact address a moment before it
---    asks for the account ("signup_passes"). The gate uses up the pass and
---    lets that one row through. A pass lasts two minutes, works once, and can
---    only be written with the service role.
+--    The server now writes a pass a moment before it asks for the account
+--    ("signup_passes"): the exact address AND the id the new account will
+--    have, which the server chooses and hands to the sign-in service. The gate
+--    uses up the pass and lets that one row through. Someone signing up in the
+--    ordinary way at the same moment cannot use it: they do not choose their
+--    account's id. A pass lasts two minutes, works once, and can only be
+--    written with the service role.
 --
 -- 2. School sign-in names (addresses under class.sabitek.app) are reserved.
 --    They have no mailbox. Only a pass of the kind 'class_account' can make
@@ -33,6 +36,9 @@
 --    pupil. That record, not the look of an address, decides who appears in a
 --    class list and whose password staff may replace. The key makes creation
 --    safe to repeat: sending the same pupil again finds the first account.
+--    A class account is a pupil's, and staff of its school can replace its
+--    password, so it may never hold a staff role: "institution_members"
+--    refuses one, whichever way the row is written.
 --
 -- 4. "enroll_class_account" puts a new class account in its cohort. It holds
 --    the cohort's row while it checks the seat limit and the name, so two
@@ -44,8 +50,11 @@
 -- ── 1. Passes ──
 
 create table public.signup_passes (
-  email text primary key,
-  purpose text not null check (purpose in ('class_account', 'team_invite', 'institution_application')),
+  -- The id the server chose for the account. The gate lets through only a row with this id
+  -- and this address. Two requests for the same address each hold their own pass.
+  user_id uuid primary key,
+  email text not null,
+  purpose text not null check (purpose in ('class_account', 'institution_application')),
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default (now() + interval '2 minutes')
 );
@@ -55,6 +64,7 @@ comment on table public.signup_passes is
 
 alter table public.signup_passes enable row level security;
 revoke all on table public.signup_passes from anon, authenticated;
+grant select, insert, update, delete on table public.signup_passes to service_role;
 
 -- ── 2. School sign-in names ──
 
@@ -81,13 +91,19 @@ declare
   v_token text;
   v_pass text;
 begin
-  -- A pass the server wrote a moment ago for exactly this address. It is used
-  -- up here, so it lets one account through. (The app metadata the server
-  -- sends is not on the row yet at this point, so it cannot be what is trusted.)
+  -- A pass the server wrote a moment ago for exactly this address and this
+  -- account id. It is used up here, so it lets one account through. (The app
+  -- metadata the server sends is not on the row yet at this point, so it
+  -- cannot be what is trusted. The id is: only the server's own request to
+  -- the sign-in service can choose it.)
   delete from signup_passes
-   where email = lower(new.email)
+   where user_id = new.id
+     and email = lower(new.email)
      and expires_at > now()
   returning purpose into v_pass;
+
+  -- Passes that ran out unused are cleared as accounts are made. There are never many.
+  delete from signup_passes where expires_at <= now();
 
   -- School sign-in names are reserved for class lists, whatever else is open.
   if is_class_email(new.email) and v_pass is distinct from 'class_account' then
@@ -208,6 +224,30 @@ create index class_accounts_created_by_idx on public.class_accounts (created_by)
 
 alter table public.class_accounts enable row level security;
 revoke all on table public.class_accounts from anon, authenticated;
+grant select, insert, update, delete on table public.class_accounts to service_role;
+
+-- A class account never holds a staff role, however the membership row is written
+-- (a server route, or the data API under the members rules).
+create function public.refuse_class_account_as_staff()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+begin
+  if exists (select 1 from class_accounts ca where ca.user_id = new.user_id) then
+    raise exception 'A school sign-in account cannot be given a staff role'
+      using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$function$;
+
+revoke execute on function public.refuse_class_account_as_staff() from public, anon, authenticated;
+
+create trigger institution_members_no_class_accounts
+  before insert or update of user_id on public.institution_members
+  for each row execute function public.refuse_class_account_as_staff();
 
 -- ── 4. Putting a class account in its cohort ──
 
@@ -229,6 +269,7 @@ as $function$
 declare
   v_limit integer;
   v_used integer;
+  v_constraint text;
 begin
   -- Hold the cohort's row: one pupil at a time is added to a class.
   select c.seat_limit
@@ -284,8 +325,13 @@ begin
   return 'enrolled';
 exception
   when unique_violation then
-    -- The same key arrived twice at once for different cohorts, or the pupil is somehow already in the class.
-    return 'same_key';
+    -- The same key arrived twice at once for two cohorts of the school. Both inserts
+    -- above are undone. Any other clash is a fault, and is passed on as one.
+    get stacked diagnostics v_constraint = constraint_name;
+    if v_constraint = 'class_accounts_import_key_unique' then
+      return 'same_key';
+    end if;
+    raise;
 end;
 $function$;
 

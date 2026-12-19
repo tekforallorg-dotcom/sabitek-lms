@@ -2,11 +2,18 @@
 --
 -- Class-list accounts that already exist keep working as accounts (they can
 -- sign in), but the app code that lists them and replaces their passwords
--- needs "class_accounts", so roll the code back first. Accounts made by the
+-- needs "class_accounts", so roll the code back first.
+--
+-- THIS DROPS "class_accounts": the record of which accounts are class
+-- accounts, for which school, and their keys. Once pupils have been created,
+-- copy that table somewhere first (it cannot be rebuilt from anything else),
+-- or their passwords can no longer be replaced by their teachers. Accounts made by the
 -- server (team-invite registration, organisation approval) go back to being
 -- refused by the gate while public sign-up is off, as they were before.
 
 drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text);
+drop trigger if exists institution_members_no_class_accounts on public.institution_members;
+drop function if exists public.refuse_class_account_as_staff();
 drop table if exists public.class_accounts;
 
 drop trigger if exists on_auth_user_class_email on auth.users;

@@ -71,6 +71,14 @@ const SCHEMA = `
   );
   create table public.cohort_invites (token text, cohort_id uuid, status text, expires_at timestamptz, max_uses integer, use_count integer default 0);
   create table public.institution_invites (token text, institution_id uuid, status text, expires_at timestamptz, max_uses integer, use_count integer default 0);
+  create type public.institution_role as enum ('institution_admin', 'program_manager', 'facilitator', 'viewer', 'instructor');
+  create table public.institution_members (
+    id uuid primary key default gen_random_uuid(),
+    institution_id uuid not null references public.institutions (id),
+    user_id uuid not null references public.users (id) on delete cascade,
+    role institution_role not null,
+    status text not null default 'active'
+  );
   create table public.cohort_members (
     id uuid primary key default gen_random_uuid(),
     cohort_id uuid not null references public.cohorts (id),
@@ -101,13 +109,18 @@ const one = async <T = Record<string, unknown>>(sql: string, params: unknown[] =
  * database role: insert the row with only the provider in its app metadata,
  * then write the caller's app metadata in the same transaction.
  */
-async function adminCreate(email: string, appMetadata: object = {}, userMetadata: object = {}): Promise<string> {
+async function adminCreate(
+  email: string,
+  appMetadata: object = {},
+  userMetadata: object = {},
+  id: string = crypto.randomUUID()
+): Promise<string> {
   await db.exec('begin; set local role supabase_auth_admin;')
   try {
     const row = await one<{ id: string }>(
-      `insert into auth.users (email, raw_app_meta_data, raw_user_meta_data)
-       values ($1, '{"provider":"email","providers":["email"]}'::jsonb, $2::jsonb) returning id`,
-      [email, JSON.stringify(userMetadata)]
+      `insert into auth.users (id, email, raw_app_meta_data, raw_user_meta_data)
+       values ($1, $2, '{"provider":"email","providers":["email"]}'::jsonb, $3::jsonb) returning id`,
+      [id, email, JSON.stringify(userMetadata)]
     )
     await db.query(`update auth.users set raw_app_meta_data = raw_app_meta_data || $2::jsonb where id = $1`, [
       row.id,
@@ -121,20 +134,33 @@ async function adminCreate(email: string, appMetadata: object = {}, userMetadata
   }
 }
 
-const pass = (email: string, purpose: string, lifetime = '2 minutes') =>
-  db.query(
-    `insert into public.signup_passes (email, purpose, expires_at) values ($1, $2, now() + $3::interval)
-     on conflict (email) do update set purpose = excluded.purpose, expires_at = excluded.expires_at`,
-    [email, purpose, lifetime]
-  )
+/**
+ * Write a pass as the server does: with the service role, for an address and the id the account will have.
+ * Returns that id, to hand to adminCreate.
+ */
+async function pass(email: string, purpose: string, lifetime = '2 minutes'): Promise<string> {
+  const id = crypto.randomUUID()
+  await db.exec('begin; set local role service_role;')
+  try {
+    await db.query(
+      `insert into public.signup_passes (email, user_id, purpose, expires_at) values ($1, $2, $3, now() + $4::interval)`,
+      [email, id, purpose, lifetime]
+    )
+    await db.exec('commit;')
+  } catch (error) {
+    await db.exec('rollback;')
+    throw error
+  }
+  return id
+}
 
 const publicSignup = (open: boolean) =>
   db.query(`update public.platform_settings set value = $1::jsonb where key = 'public_signup_enabled'`, [String(open)])
 
 /** A class account, made properly: pass, then the account. */
 async function classAccount(email: string, name = 'Amina Bello'): Promise<string> {
-  await pass(email, 'class_account')
-  return adminCreate(email, { provisioned_by: 'server', class_account: true }, { full_name: name })
+  const id = await pass(email, 'class_account')
+  return adminCreate(email, { provisioned_by: 'server', class_account: true }, { full_name: name }, id)
 }
 
 const enroll = async (
@@ -208,31 +234,50 @@ describe('after the migration', () => {
     ])
     school = { institution: institution.id, cohort: cohort.id, small: small.id, other: other.id, otherCohort: otherCohort.id }
 
-    await pass('head@gss-wuse.example', 'team_invite')
-    staff = await adminCreate('head@gss-wuse.example', { provisioned_by: 'server' }, { full_name: 'Head Teacher' })
+    const headId = await pass('head@gss-wuse.example', 'institution_application')
+    staff = await adminCreate('head@gss-wuse.example', { provisioned_by: 'server' }, { full_name: 'Head Teacher' }, headId)
   })
 
   describe('accounts the server makes', () => {
-    it('a pass lets exactly one account through, for exactly that address', async () => {
-      await pass('new.staff@example.org', 'team_invite')
-      const id = await adminCreate('new.staff@example.org', { provisioned_by: 'server' }, { full_name: 'New Staff' })
+    it('a pass lets exactly one account through, for exactly that address and that account id', async () => {
+      const id = await pass('new.staff@example.org', 'institution_application')
+      expect(await adminCreate('new.staff@example.org', { provisioned_by: 'server' }, { full_name: 'New Staff' }, id)).toBe(id)
       const profile = await one(`select email, full_name, role::text from public.users where id = $1`, [id])
       expect(profile).toEqual({ email: 'new.staff@example.org', full_name: 'New Staff', role: 'learner' })
       // Used up.
       expect((await db.query(`select 1 from public.signup_passes where email = 'new.staff@example.org'`)).rows).toHaveLength(0)
-      // It does not cover another address.
-      await pass('one@example.org', 'institution_application')
-      await expect(adminCreate('two@example.org', { provisioned_by: 'server' })).rejects.toThrow(/Sign up is by invite only/)
+      // It does not cover another address, even with the right id.
+      const other = await pass('one@example.org', 'institution_application')
+      await expect(adminCreate('two@example.org', { provisioned_by: 'server' }, {}, other)).rejects.toThrow(/Sign up is by invite only/)
+    })
+
+    it('someone signing up in the ordinary way at the same moment cannot use the pass: they do not choose the account id', async () => {
+      const id = await pass('raced@example.org', 'institution_application')
+      // An ordinary sign-up for the same address arrives first. The sign-in service gives it an id of its own.
+      await expect(adminCreate('raced@example.org', {}, { role: 'instructor' })).rejects.toThrow(/Sign up is by invite only/)
+      // The pass is still there for the server's own request.
+      expect(await adminCreate('raced@example.org', { provisioned_by: 'server' }, {}, id)).toBe(id)
     })
 
     it('a pass is matched whatever the capitals in the address the sign-in service stores', async () => {
-      await pass('mixed.case@example.org', 'team_invite')
-      await adminCreate('Mixed.Case@Example.org', { provisioned_by: 'server' })
+      const id = await pass('mixed.case@example.org', 'institution_application')
+      await adminCreate('Mixed.Case@Example.org', { provisioned_by: 'server' }, {}, id)
     })
 
-    it('a pass that has run out is refused', async () => {
-      await pass('late@example.org', 'team_invite', '-1 second')
-      await expect(adminCreate('late@example.org', { provisioned_by: 'server' })).rejects.toThrow(/Sign up is by invite only/)
+    it('a pass that has run out is refused, and is cleared away the next time an account is made', async () => {
+      const id = await pass('late@example.org', 'institution_application', '-1 second')
+      await expect(adminCreate('late@example.org', { provisioned_by: 'server' }, {}, id)).rejects.toThrow(/Sign up is by invite only/)
+      const good = await pass('ontime@example.org', 'institution_application')
+      await adminCreate('ontime@example.org', { provisioned_by: 'server' }, {}, good)
+      expect((await db.query(`select 1 from public.signup_passes where user_id = $1`, [id])).rows).toHaveLength(0)
+    })
+
+    it('two requests for the same address each hold their own pass: the second does not undo the first', async () => {
+      const first = await pass('same.name@example.org', 'institution_application')
+      const second = await pass('same.name@example.org', 'institution_application')
+      expect(await adminCreate('same.name@example.org', { provisioned_by: 'server' }, {}, first)).toBe(first)
+      // The second request now finds the address taken; its pass is still its own, unused.
+      expect((await db.query(`select 1 from public.signup_passes where user_id = $1`, [second])).rows).toHaveLength(1)
     })
 
     it('the server mark alone still opens nothing', async () => {
@@ -240,11 +285,11 @@ describe('after the migration', () => {
     })
 
     it('a failed creation leaves the pass for the retry', async () => {
-      await pass('retry@example.org', 'team_invite')
+      const id = await pass('retry@example.org', 'institution_application')
       await db.exec('begin; set local role supabase_auth_admin;')
-      await db.query(`insert into auth.users (email, raw_app_meta_data) values ('retry@example.org', '{}'::jsonb)`)
+      await db.query(`insert into auth.users (id, email, raw_app_meta_data) values ($1, 'retry@example.org', '{}'::jsonb)`, [id])
       await db.exec('rollback;')
-      await adminCreate('retry@example.org', { provisioned_by: 'server' })
+      await adminCreate('retry@example.org', { provisioned_by: 'server' }, {}, id)
     })
 
     it('the public switch and invite links work as before', async () => {
@@ -263,28 +308,43 @@ describe('after the migration', () => {
       await expect(adminCreate('guess@example.org', {}, { invite_token: 'not-a-token' })).rejects.toThrow(/invite only/)
     })
 
-    it('only the server can write or read a pass', async () => {
+    it('only the server can write or read a pass, and the server can', async () => {
       for (const role of ['anon', 'authenticated']) {
         await db.exec(`begin; set local role ${role};`)
         await expect(
-          db.query(`insert into public.signup_passes (email, purpose) values ('me@example.org', 'team_invite')`)
+          db.query(`insert into public.signup_passes (email, user_id, purpose) values ('me@example.org', gen_random_uuid(), 'class_account')`)
         ).rejects.toThrow(/permission denied/)
         await db.exec('rollback;')
         await db.exec(`begin; set local role ${role};`)
         await expect(db.query(`select * from public.signup_passes`)).rejects.toThrow(/permission denied/)
         await db.exec('rollback;')
       }
+      // The server's own role: write, read, replace and withdraw a pass, and read the class records.
+      await db.exec('begin; set local role service_role;')
+      await db.query(`insert into public.signup_passes (email, user_id, purpose) values ('server@example.org', gen_random_uuid(), 'class_account')`)
+      await db.query(`insert into public.signup_passes (email, user_id, purpose) values ('server@example.org', gen_random_uuid(), 'class_account')`)
+      expect((await db.query(`select 1 from public.signup_passes where email = 'server@example.org'`)).rows).toHaveLength(2)
+      await db.query(`delete from public.signup_passes where email = 'server@example.org'`)
+      await db.query(`select user_id from public.class_accounts limit 1`)
+      await db.exec('commit;')
+    })
+
+    it('a pass can only be for a class account or an approved organisation', async () => {
+      await expect(
+        db.query(`insert into public.signup_passes (email, user_id, purpose) values ('x@example.org', gen_random_uuid(), 'team_invite')`)
+      ).rejects.toThrow(/check constraint/)
     })
   })
 
   describe('school sign-in names are reserved', () => {
     it('a class pass makes a class account, always a learner', async () => {
       const email = fresh('amina.bello')
-      await pass(email, 'class_account')
+      const passId = await pass(email, 'class_account')
       const id = await adminCreate(
         email,
         { provisioned_by: 'server', class_account: true },
-        { full_name: 'Amina Bello', role: 'instructor' }
+        { full_name: 'Amina Bello', role: 'instructor' },
+        passId
       )
       const profile = await one(`select full_name, role::text, is_super_admin from public.users where id = $1`, [id])
       expect(profile).toEqual({ full_name: 'Amina Bello', role: 'learner', is_super_admin: false })
@@ -301,8 +361,8 @@ describe('after the migration', () => {
       await expect(adminCreate(fresh('invited'), {}, { invite_token: 'class-invite-token' })).rejects.toThrow(reserved)
 
       const email = fresh('wrongpass')
-      await pass(email, 'team_invite')
-      await expect(adminCreate(email, { provisioned_by: 'server' })).rejects.toThrow(reserved)
+      const wrongKind = await pass(email, 'institution_application')
+      await expect(adminCreate(email, { provisioned_by: 'server' }, {}, wrongKind)).rejects.toThrow(reserved)
     })
 
     it('the app and the database agree on what a school sign-in name is', async () => {
@@ -449,6 +509,31 @@ describe('after the migration', () => {
       expect((await db.query(`select 1 from public.cohort_members where user_id = $1`, [id])).rows).toHaveLength(0)
     })
 
+    it('a class account can never be given a staff role, whichever way the row is written', async () => {
+      const pupil = await classAccount(fresh('nostaff'))
+      expect(await enroll(pupil)).toBe('enrolled')
+      const refused = /cannot be given a staff role/
+      await expect(
+        db.query(`insert into public.institution_members (institution_id, user_id, role) values ($1, $2, 'institution_admin')`, [school.other, pupil])
+      ).rejects.toThrow(refused)
+      // Moving an existing staff row onto the pupil is refused too.
+      const row = await one<{ id: string }>(
+        `insert into public.institution_members (institution_id, user_id, role) values ($1, $2, 'facilitator') returning id`,
+        [school.institution, staff]
+      )
+      await expect(db.query(`update public.institution_members set user_id = $1 where id = $2`, [pupil, row.id])).rejects.toThrow(refused)
+      // Ordinary staff rows are untouched by the rule.
+      await db.query(`update public.institution_members set role = 'program_manager' where id = $1`, [row.id])
+      await db.query(`delete from public.institution_members where id = $1`, [row.id])
+    })
+
+    it('a clash that is not a repeated key is passed on as a fault, not reported as "same key"', async () => {
+      const pupil = await classAccount(fresh('clash'))
+      expect(await enroll(pupil)).toBe('enrolled')
+      // The same account again, under a new key: it already holds a seat in this cohort.
+      await expect(enroll(pupil, { name: 'someone else' })).rejects.toThrow(/duplicate key|unique/)
+    })
+
     it('signed-out and signed-in visitors cannot enrol anyone, read the records, or use the helper', async () => {
       const id = await classAccount(fresh('private'))
       for (const role of ['anon', 'authenticated']) {
@@ -478,8 +563,8 @@ describe('after the migration', () => {
       expect(gate.body).toContain(`new.raw_app_meta_data->>'provisioned_by' = 'server'`)
       const left = await db.query(
         `select 1 from pg_class where relname in ('signup_passes', 'class_accounts') and relnamespace = 'public'::regnamespace
-         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account')
-         union all select 1 from pg_trigger where tgname = 'on_auth_user_class_email'`
+         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff')
+         union all select 1 from pg_trigger where tgname in ('on_auth_user_class_email', 'institution_members_no_class_accounts')`
       )
       expect(left.rows).toHaveLength(0)
       // And sign-up still works as before.

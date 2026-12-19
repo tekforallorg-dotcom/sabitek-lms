@@ -1260,9 +1260,10 @@ function CohortDetailPageContent() {
               )}
 
               {/* ── CLASS LIST SUB-TAB: pupils without an email address ── */}
-              {inviteTab === 'class' && cohort.status !== 'archived' && (
+              {inviteTab === 'class' && cohort.status !== 'archived' && user && (
                 <ClassListPanel
                   cohortId={cohortId}
+                  userId={user.id}
                   cohortName={cohort.name}
                   onChanged={() => {
                     void fetchCohort()

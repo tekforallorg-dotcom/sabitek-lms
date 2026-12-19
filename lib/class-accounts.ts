@@ -128,8 +128,12 @@ const FIRST_HEADER = /first|given|fore|other/i
 const LAST_HEADER = /last|surname|family/i
 /** A heading that names a name column: "Name", "First name", "Surname", "Student names". A pupil called Namena does not match. */
 const NAME_HEADER = /\b(names?|surname)\b/i
-/** Other headings a class register commonly has. They mark a line as a heading row; their columns are ignored. */
-const OTHER_HEADER = /^(sex|gender|class|arm|age|dob|date of birth|house|adm(ission)?( no\.?| number)?|reg(istration)?( no\.?| number)?)$/i
+/**
+ * A cell that is nothing but a name heading: "First Name", "Surname", "Other
+ * names", "Student's name". One of these makes its line a heading row, whatever
+ * the other columns are called ("Parent phone", "House", anything).
+ */
+const NAME_HEADING_CELL = /^((first|last|other|given|fore|middle|full|family|pupil'?s?|student'?s?|learner'?s?) ?)?names?$|^surname$/i
 /** A row number at the start of a line: `1`, `12.`, `3)`. */
 const SERIAL_CELL = /^\d+[.)]?$/
 
@@ -177,10 +181,8 @@ export function parseClassList(text: string): ParsedClassList {
   let start = 0
   if (lines.length > 0) {
     const cells = splitCells(lines[0])
-    // A heading row: at least one cell names a name column, and every cell is a heading of some kind.
-    const looksLikeHeader =
-      cells.some((cell) => NAME_HEADER.test(cell)) &&
-      cells.every((cell) => cell === '' || SERIAL_HEADER.test(cell) || NAME_HEADER.test(cell) || OTHER_HEADER.test(cell))
+    // A heading row: at least one cell is exactly a name heading. Other columns may be called anything.
+    const looksLikeHeader = cells.some((cell) => NAME_HEADING_CELL.test(cell))
     if (looksLikeHeader) {
       const first = cells.findIndex((cell) => FIRST_HEADER.test(cell) && !LAST_HEADER.test(cell))
       const last = cells.findIndex((cell) => LAST_HEADER.test(cell))
@@ -239,14 +241,17 @@ export function parseClassList(text: string): ParsedClassList {
   return { rows, unreadable, shortened, tooMany }
 }
 
-/** The name a pupil is listed under, used to spot a pupil who is already in the class. */
+/**
+ * The name a pupil is listed under, used to spot a pupil who is already in the
+ * class. Each part is at most 60 characters; the two together are not cut again.
+ */
 export function fullName(row: ClassListRow): string {
-  return tidy(`${row.firstName} ${row.lastName}`)
+  return `${tidy(row.firstName)} ${tidy(row.lastName)}`.trim()
 }
 
-/** A name in the one form used to compare names: tidied and lower-cased. Stored with each class account. */
+/** A name in the one form used to compare names: spaces tidied, lower-cased. Stored with each class account. */
 export function nameKey(name: string): string {
-  return tidy(name).toLowerCase()
+  return name.replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 export function sameName(a: string, b: string): boolean {
