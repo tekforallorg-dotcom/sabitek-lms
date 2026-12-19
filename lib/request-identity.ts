@@ -30,7 +30,7 @@
  */
 import {
   rateLimit,
-  reserve,
+  windowOf,
   RATE_LIMIT_AI,
   RATE_LIMIT_AUTH,
   RATE_LIMIT_PERSON_READ,
@@ -50,22 +50,29 @@ export type Caller =
    */
   | { kind: 'address'; key: string; presented?: boolean }
   /**
-   * A token that looks real but could not be checked right now; `retryAt` is
-   * when it is worth trying again. Or (`ambiguous`) a header the limiter
-   * declined to read: two token-shaped values, or far too long.
+   * A token that looks real but was not checked; `retryAt` is when it is worth
+   * trying again. `held` marks the two cases where even reads are held to the
+   * tight allowance: a header the limiter declined to read (two token-shaped
+   * values, or far too long), and an address that has used up its allowance of
+   * refused tokens for the minute.
    */
-  | { kind: 'unverified'; key: string; retryAt?: number; ambiguous?: boolean }
+  | { kind: 'unverified'; key: string; retryAt?: number; held?: boolean }
 
 /**
- * Token checks one address may have running or refused per minute, for each
- * kind of call (reads, writes, AI, money). A check that confirms a session is
- * given back, so real pupils arriving never use the budget up: only tokens the
- * sign-in service refuses, or cannot answer for, do. Sized so a whole school
- * can be mid-check at the same moment, three times over.
+ * Tokens the sign-in service may REFUSE for one address per minute, for each
+ * kind of call (reads, writes, AI, money). Real pupils arriving never use it:
+ * a confirmed session is not counted. Once an address has had this many
+ * refused, no more of its unknown tokens are checked until the minute is up,
+ * so invented tokens cannot be used to make this server pour calls into the
+ * sign-in service. Sessions already confirmed are not affected.
  */
-export const VERIFY_BUDGET: RateLimitConfig = { limit: 3000, windowSeconds: 60 }
+export const VERIFY_BUDGET: RateLimitConfig = { limit: 100, windowSeconds: 60 }
+/** Checks one address may have running at the same moment, for each kind of call: a whole school arriving together, three times over. */
+export const MAX_CHECKS_PER_ADDRESS = 3000
 /** Checks that may be running at once on one server, for all addresses together. */
 export const MAX_CHECKS_RUNNING = 5000
+/** A check that has not answered by now is given up on, so it stops holding a place. */
+export const VERIFY_GIVE_UP_MS = 10_000
 
 const MAX_HEADER_LENGTH = 8192
 const MAX_REMEMBERED = 10_000
@@ -176,6 +183,8 @@ export interface CallerResolverDeps {
   now?: () => number
   /** Resolves after `ms`. Replaced in tests. */
   wait?: (ms: number) => { done: Promise<void>; cancel: () => void }
+  /** The same, for giving up on a check that never answers. Replaced in tests. */
+  giveUp?: (ms: number) => { done: Promise<void>; cancel: () => void }
 }
 
 function defaultWait(ms: number) {
@@ -189,6 +198,9 @@ function defaultWait(ms: number) {
 export function createCallerResolver(deps: CallerResolverDeps) {
   const now = deps.now ?? Date.now
   const wait = deps.wait ?? defaultWait
+  const giveUp = deps.giveUp ?? defaultWait
+  /** Checks running now, per address and kind of call. */
+  const running = new Map<string, number>()
   const remembered = new Map<string, { userId: string | null; until: number }>()
   /** Checks still running, one per token, shared by every request that carries that token. */
   const inFlight = new Map<string, Promise<string | null | undefined>>()
@@ -212,20 +224,32 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     id: string,
     token: string,
     expiresAt: number,
-    giveBack: () => void
+    lane: string
   ): Promise<string | null | undefined> {
-    const check = deps
-      .verifyToken(token)
+    running.set(lane, (running.get(lane) ?? 0) + 1)
+    const deadline = giveUp(VERIFY_GIVE_UP_MS)
+    const check = Promise.race([
+      deps.verifyToken(token),
+      deadline.done.then((): string | null => {
+        throw new Error('Session check gave no answer')
+      }),
+    ])
       .then(
         (userId) => {
           remember(id, userId, expiresAt)
-          // A confirmed session costs the address nothing.
-          if (userId) giveBack()
+          // Only a token the sign-in service refused is counted against the address.
+          if (userId === null) rateLimit(`verify-refused:${lane}`, VERIFY_BUDGET)
           return userId
         },
         () => undefined
       )
-      .finally(() => inFlight.delete(id))
+      .finally(() => {
+        deadline.cancel()
+        inFlight.delete(id)
+        const left = (running.get(lane) ?? 1) - 1
+        if (left > 0) running.set(lane, left)
+        else running.delete(lane)
+      })
     inFlight.set(id, check)
     return check
   }
@@ -241,7 +265,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     const unverified: Caller = { kind: 'unverified', key: `ip:${address}` }
 
     const { token, ambiguous } = sessionTokenOf(headers)
-    if (ambiguous) return { ...unverified, ambiguous: true }
+    if (ambiguous) return { ...unverified, held: true }
     if (!token) return headers.get('authorization')?.trim() ? refused : byAddress
     const expiresAt = tokenExpiry(token)
     // A token well past its expiry is refused by every handler, so its sender is signed out.
@@ -256,12 +280,16 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     let pending = inFlight.get(id)
     if (!pending) {
       if (inFlight.size >= MAX_CHECKS_RUNNING) return unverified
-      // Checking costs a call to the sign-in service, so an address gets a budget of
-      // them for each kind of call. Refused tokens on one kind (a flood of invented
-      // tokens at the AI endpoints, say) do not stop new sessions being checked on another.
-      const budget = reserve(`verify:${scope}:${address}`, VERIFY_BUDGET)
-      if (!budget.success) return { ...unverified, retryAt: budget.resetAt }
-      pending = startCheck(id, token, expiresAt, budget.giveBack)
+      // Checking costs a call to the sign-in service. Each kind of call has its own
+      // lane per address, so a flood of invented tokens at the AI endpoints, say,
+      // does not stop new sessions being checked for quiz submissions.
+      const lane = `${scope}:${address}`
+      // This address has had its allowance of refused tokens for the minute: no more
+      // unknown tokens are checked for it until then.
+      const spent = windowOf(`verify-refused:${lane}`)
+      if (spent && spent.count >= VERIFY_BUDGET.limit) return { ...unverified, retryAt: spent.resetAt, held: true }
+      if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return unverified
+      pending = startCheck(id, token, expiresAt, lane)
     }
 
     // Wait a bounded time. The check itself keeps running and is shared by later requests.
@@ -433,10 +461,11 @@ export async function decideRequest(
   // shared allowance is for a school reading while signed out; these requests
   // would each make the handler ask the sign-in service about a worthless
   // token, so they keep the old tight allowance.
-  // The same goes for a header the limiter declined to read: nothing honest sends one.
+  // The same goes for a header the limiter declined to read, and for an address
+  // that has used up its allowance of refused tokens: nothing honest does either.
   const worthless =
     allowance.bucket === 'read' &&
-    ((caller.kind === 'address' && caller.presented === true) || (caller.kind === 'unverified' && caller.ambiguous === true))
+    ((caller.kind === 'address' && caller.presented === true) || (caller.kind === 'unverified' && caller.held === true))
   const config = worthless ? RATE_LIMIT_STANDARD : allowance.config
   const bucket = worthless ? 'refused' : allowance.bucket
 
@@ -459,12 +488,18 @@ export const MAX_CLASS_CODE_LENGTH = 50
 export const CLASS_CODE_LOOKUP_DEADLINE_MS = 8_000
 /** A try that never reported back stops holding its place after this long. Well past the lookup deadline. */
 const CHECK_HELD_FOR_MS = 60_000
-/** A code that was right is let through without a place for this long. It is still checked every time. */
-const RIGHT_REMEMBERED_FOR_MS = 10 * 60_000
-const MAX_RIGHT_REMEMBERED = 100
 const SWEEP_EVERY_MS = 60_000
 /** Addresses that may have guesses on record at once on one server. Past this, new ones are refused. */
 const MAX_ADDRESSES_GUESSING = 20_000
+
+/**
+ * A class code as it is compared everywhere: trimmed, upper-cased. The routes
+ * compare with this too, so what the gate remembers as wrong is exactly what a
+ * route would find wrong.
+ */
+export function normalizeClassCode(code: string): string {
+  return code.trim().toUpperCase()
+}
 
 interface Reservation {
   waiting: number
@@ -476,8 +511,6 @@ interface AddressGuesses {
   checking: Map<string, Reservation>
   /** Codes found wrong, and until when each one counts. */
   wrong: Map<string, number>
-  /** Codes found right, and until when each one is remembered. */
-  right: Map<string, number>
 }
 const guessesByAddress = new Map<string, AddressGuesses>()
 let lastSweep = 0
@@ -485,11 +518,10 @@ let lastSweep = 0
 function prune(state: AddressGuesses, at: number) {
   for (const [guess, entry] of state.checking) if (entry.since + CHECK_HELD_FOR_MS <= at) state.checking.delete(guess)
   for (const [guess, until] of state.wrong) if (until <= at) state.wrong.delete(guess)
-  for (const [guess, until] of state.right) if (until <= at) state.right.delete(guess)
 }
 
 function isEmpty(state: AddressGuesses): boolean {
-  return state.checking.size === 0 && state.wrong.size === 0 && state.right.size === 0
+  return state.checking.size === 0 && state.wrong.size === 0
 }
 
 function sweep(at: number) {
@@ -504,9 +536,12 @@ function sweep(at: number) {
  * The record for one address, with everything out of date removed. The only
  * place a record is added, so the bound on addresses holds everywhere. Null
  * when there is no record and none may be (or need be) made.
+ *
+ * Records of addresses that have gone quiet are cleared the next time any
+ * code is checked on this server, at most once a minute. A server on which no
+ * code is checked at all keeps its last few records until it is recycled.
  */
 function recordFor(address: string, at: number, create: boolean): AddressGuesses | null {
-  // Records of addresses that have gone quiet are cleared once a minute, however little traffic there is.
   if (at - lastSweep >= SWEEP_EVERY_MS || at < lastSweep) sweep(at)
   const existing = guessesByAddress.get(address)
   if (existing) {
@@ -516,7 +551,7 @@ function recordFor(address: string, at: number, create: boolean): AddressGuesses
   if (!create) return null
   if (guessesByAddress.size >= MAX_ADDRESSES_GUESSING) sweep(at)
   if (guessesByAddress.size >= MAX_ADDRESSES_GUESSING) return null
-  const made: AddressGuesses = { checking: new Map(), wrong: new Map(), right: new Map() }
+  const made: AddressGuesses = { checking: new Map(), wrong: new Map() }
   guessesByAddress.set(address, made)
   return made
 }
@@ -552,10 +587,7 @@ export type ClassCodeGate =
  * a code. A group of accounts behind one address cannot share out the
  * guessing, and a class typing its code is not slowed:
  *
- *  - A right answer costs nothing, and a code that was right is remembered for
- *    ten minutes: once one pupil at an address has got the class code right,
- *    everyone else there with the same code goes straight to the check,
- *    whatever is on the wrong count. (It is still checked each time.)
+ *  - A right answer costs nothing.
  *  - The same wrong code counts once a minute however many people send it, and
  *    is answered "wrong" without another lookup. Thirty pupils copying one
  *    typo from the board are one wrong try, and the corrected code works
@@ -568,11 +600,17 @@ export type ClassCodeGate =
  *    checks one cohort (its page or its id). The same text tried against two
  *    cohorts is two guesses.
  *
- * What it cannot do: tell a first correct code from a guess before looking.
- * So after thirty different wrong codes from one address in a minute, a code
- * nobody there has got right yet waits out the minute, right or not. Letting
- * it through "if it is right" would answer every guess. Before this change a
- * route allowed thirty tries a minute per address in total, right or wrong.
+ * Once thirty different wrong codes are on the count, EVERY code from that
+ * address is refused until one of them is a minute old: right, wrong, seen
+ * before or not. Anything else would answer a guess for free. (Remembering
+ * codes that were right, or answering "wrong" for ones seen before, would let
+ * someone at the address tell them apart from codes nobody has tried.) So a
+ * class whose address has just sent thirty different mistakes waits out the
+ * minute. Before this change a route allowed thirty tries a minute per
+ * address in total, right or wrong.
+ *
+ * A wrong answer is never taken back by a later one: if two lookups of the
+ * same code overlap and disagree, it stays on the count for its minute.
  *
  * Invite links are not counted like this. An invite token is 24 random bytes
  * (lib/crypto.ts): it cannot be guessed, and counting unknown ones only
@@ -591,35 +629,30 @@ export function beginClassCodeCheck(
 ): ClassCodeGate {
   const now = options.now ?? Date.now
   const address = addressOf(headers)
-  const typed = code.trim().toUpperCase()
+  const typed = normalizeClassCode(code)
   // Nothing, or more than a code can hold: wrong without a lookup, and nothing is kept.
   if (!typed || typed.length > MAX_CLASS_CODE_LENGTH) return { verdict: 'wrong' }
   const guess = `${options.scope ?? ''}:${typed}`
 
   const state = recordFor(address, now(), true)
   if (!state) return { verdict: 'refused' }
-  if (state.wrong.has(guess)) return { verdict: 'wrong' }
 
-  // A code someone at this address got right in the last ten minutes needs no place.
-  const knownRight = state.right.has(guess)
-  let reservation: Reservation | null = null
-  if (!knownRight) {
-    const sameCode = state.checking.get(guess)
-    if (!sameCode) {
-      // Places in use: different wrong codes this minute, plus different codes being checked now.
-      let inUse = state.wrong.size
-      for (const key of state.checking.keys()) if (!state.wrong.has(key)) inUse++
-      if (inUse >= CLASS_CODE_TRIES.limit) {
-        dropIfEmpty(address)
-        return { verdict: 'refused' }
-      }
-    }
-    reservation = sameCode ?? { waiting: 0, since: now() }
-    reservation.waiting++
-    // The place is held from the latest request for this code, not the first.
-    reservation.since = now()
-    if (!sameCode) state.checking.set(guess, reservation)
+  const sameCode = state.checking.get(guess)
+  if (!sameCode) {
+    // Places in use: different wrong codes this minute, plus different codes being checked now.
+    let inUse = state.wrong.size
+    for (const key of state.checking.keys()) if (!state.wrong.has(key)) inUse++
+    // Full: the same answer for every code, whatever is known about it.
+    if (inUse >= CLASS_CODE_TRIES.limit) return { verdict: 'refused' }
+    // Found wrong within the last minute: it still is, and needs no second lookup.
+    if (state.wrong.has(guess)) return { verdict: 'wrong' }
   }
+
+  const reservation: Reservation = sameCode ?? { waiting: 0, since: now() }
+  reservation.waiting++
+  // The place is held from the latest request for this code, not the first.
+  reservation.since = now()
+  if (!sameCode) state.checking.set(guess, reservation)
 
   let settled = false
   return {
@@ -628,25 +661,14 @@ export function beginClassCodeCheck(
       if (settled) return
       settled = true
       const at = now()
-      if (reservation) reservation.waiting--
-      // A wrong or right answer is recorded even if this address's record has been cleared meanwhile.
-      const current = recordFor(address, at, outcome !== 'unknown')
+      reservation.waiting--
+      // A wrong answer is recorded even if this address's record has been cleared meanwhile.
+      const current = recordFor(address, at, outcome === 'wrong')
       if (current) {
         // Give the place back only if it is still this try's own: a try that reports
         // back late must not take away the place of a newer try for the same code.
-        if (reservation && current.checking.get(guess) === reservation && reservation.waiting <= 0) {
-          current.checking.delete(guess)
-        }
-        if (outcome === 'wrong') {
-          current.right.delete(guess)
-          current.wrong.set(guess, at + CLASS_CODE_TRIES.windowSeconds * 1000)
-        } else if (outcome === 'right') {
-          current.wrong.delete(guess)
-          if (!current.right.has(guess) && current.right.size >= MAX_RIGHT_REMEMBERED) {
-            current.right.delete(current.right.keys().next().value as string)
-          }
-          current.right.set(guess, at + RIGHT_REMEMBERED_FOR_MS)
-        }
+        if (current.checking.get(guess) === reservation && reservation.waiting <= 0) current.checking.delete(guess)
+        if (outcome === 'wrong') current.wrong.set(guess, at + CLASS_CODE_TRIES.windowSeconds * 1000)
       }
       dropIfEmpty(address)
     },

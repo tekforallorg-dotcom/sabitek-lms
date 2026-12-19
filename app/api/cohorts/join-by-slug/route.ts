@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { sendCohortWelcomeEmail } from '@/lib/email'
 import { notify } from '@/lib/notifications'
-import { beginClassCodeCheck } from '@/lib/request-identity'
+import { beginClassCodeCheck, normalizeClassCode } from '@/lib/request-identity'
 
 /**
  * Join a cohort from its vanity landing page.
@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
       if (guess.verdict === 'refused') {
         return NextResponse.json({ error: 'Too many wrong tries. Wait a minute and try again.' }, { status: 429 })
       }
-      const rightCode = guess.verdict === 'check' && typed.toUpperCase() === configured.toUpperCase()
+      const rightCode = guess.verdict === 'check' && normalizeClassCode(typed) === normalizeClassCode(configured)
       if (guess.verdict === 'check') guess.settle(rightCode ? 'right' : 'wrong')
       if (!rightCode) {
         return NextResponse.json({ error: 'That access code is not correct' }, { status: 400 })

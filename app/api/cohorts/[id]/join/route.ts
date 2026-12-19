@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server'
-import { beginClassCodeCheck } from '@/lib/request-identity'
+import { beginClassCodeCheck, normalizeClassCode } from '@/lib/request-identity'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
@@ -218,7 +218,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           return ApiErrors.tooManyRequests('Too many wrong tries. Wait a minute and try again.')
         }
         const rightCode =
-          guess.verdict === 'check' && cohort.access_code.trim().toLowerCase() === input.access_code.trim().toLowerCase()
+          guess.verdict === 'check' && normalizeClassCode(cohort.access_code) === normalizeClassCode(input.access_code)
         if (guess.verdict === 'check') guess.settle(rightCode ? 'right' : 'wrong')
         if (!rightCode) {
           return ApiErrors.badRequest('Invalid access code')

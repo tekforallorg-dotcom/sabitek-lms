@@ -5,8 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isRateLimited,
   rateLimit,
-  reserve,
   usedSoFar,
+  windowOf,
   RATE_LIMIT_AI,
   RATE_LIMIT_AUTH,
   RATE_LIMIT_PERSON_READ,
@@ -18,8 +18,10 @@ import {
   CLASS_CODE_LOOKUP_DEADLINE_MS,
   HANDLER_READINGS,
   MAX_CLASS_CODE_LENGTH,
+  MAX_CHECKS_PER_ADDRESS,
   MAX_CHECKS_RUNNING,
   VERIFY_BUDGET,
+  VERIFY_GIVE_UP_MS,
   VERIFY_WAIT_MS,
   addressOf,
   addressesWithGuesses,
@@ -80,7 +82,13 @@ vi.mock('@/lib/supabase-admin', () => {
       return Promise.resolve({ data: null, error: null })
     }
     chain.maybeSingle = answer
-    chain.single = answer
+    // The real `.single()` answers with an error when there is no row; `.maybeSingle()` does not.
+    chain.single = async () => {
+      const result = await answer()
+      return result.data === null && !result.error
+        ? { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } }
+        : result
+    }
     return chain
   }
   return {
@@ -472,11 +480,11 @@ describe('who a request is counted against', () => {
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
     const caller = await callers.resolve(headersFor(address, `Bearer ${token('x')} ${token('y')}`))
-    expect(caller).toEqual({ kind: 'unverified', key: `ip:${address}`, ambiguous: true })
+    expect(caller).toEqual({ kind: 'unverified', key: `ip:${address}`, held: true })
     expect(await callers.resolve(headersFor(address, `Bearer ${'a'.repeat(9000)}`))).toEqual({
       kind: 'unverified',
       key: `ip:${address}`,
-      ambiguous: true,
+      held: true,
     })
     expect(verifyToken).not.toHaveBeenCalled()
   })
@@ -492,7 +500,11 @@ describe('who a request is counted against', () => {
     }
     expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
     // Past the budget a token is unverified, not signed out, and says when checks are available again.
+    // It is also held to the tight allowance for reads: this address is sending worthless tokens.
     expect(new Set(past.map((c) => c.kind))).toEqual(new Set(['unverified']))
+    expect(past.every((c) => c.kind === 'unverified' && c.held === true)).toBe(true)
+    // The budget is small: a hundred refused tokens a minute, where a school arriving costs it nothing.
+    expect(VERIFY_BUDGET.limit).toBe(100)
     const retryAt = past[0].kind === 'unverified' ? past[0].retryAt : undefined
     expect(retryAt).toBeGreaterThan(Date.now() + 30_000)
     expect(retryAt).toBeLessThanOrEqual(Date.now() + 60_000)
@@ -527,15 +539,47 @@ describe('who a request is counted against', () => {
     expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 500)
   })
 
-  it('a check that the sign-in service could not answer does use the budget', async () => {
+  it('a check that the sign-in service could not answer is not held against the address', async () => {
     const verifyToken = vi.fn(async () => {
       throw new Error('down')
     })
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
-    for (let i = 0; i < VERIFY_BUDGET.limit + 10; i++) await callers.resolve(signedIn(address, token(`down-${i}`)), 'write')
-    // Not remembered, so every one asked again, until the budget stopped the asking.
-    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
+    const kinds = new Set<string>()
+    for (let i = 0; i < VERIFY_BUDGET.limit + 10; i++) {
+      const caller = await callers.resolve(signedIn(address, token(`down-${i}`)), 'write')
+      kinds.add(`${caller.kind}:${caller.kind === 'unverified' ? !!caller.held : ''}`)
+    }
+    // Not refused, so not counted: every one was asked about, and none is marked as worthless.
+    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 10)
+    expect([...kinds]).toEqual(['unverified:false'])
+  })
+
+  it('one address may have 3,000 checks running at once for one kind of call, and no more', async () => {
+    const never = new Promise<string | null>(() => {})
+    const verifyToken = vi.fn(() => never)
+    const { wait, waits } = manualWait()
+    const giveUp = manualWait()
+    const callers = createCallerResolver({ verifyToken, wait, giveUp: giveUp.wait })
+    const address = freshAddress()
+    const waiting: Promise<Caller>[] = []
+    for (let i = 0; i < MAX_CHECKS_PER_ADDRESS; i++) waiting.push(callers.resolve(signedIn(address, token(`many-${i}`)), 'read'))
+    await until(() => callers.checking() === MAX_CHECKS_PER_ADDRESS)
+    expect((await callers.resolve(signedIn(address, token('many-extra')), 'read')).kind).toBe('unverified')
+    expect(verifyToken).toHaveBeenCalledTimes(MAX_CHECKS_PER_ADDRESS)
+    // Another kind of call from the same address has its own room.
+    void callers.resolve(signedIn(address, token('many-write')), 'write')
+    await until(() => verifyToken.mock.calls.length === MAX_CHECKS_PER_ADDRESS + 1)
+
+    // Checks that never answer are given up on, and their places come back.
+    expect(giveUp.waits.every((w) => w.ms === VERIFY_GIVE_UP_MS)).toBe(true)
+    giveUp.waits.forEach((w) => w.finish())
+    await until(() => callers.checking() === 0)
+    void callers.resolve(signedIn(address, token('many-after')), 'read')
+    await until(() => verifyToken.mock.calls.length === MAX_CHECKS_PER_ADDRESS + 2)
+    await until(() => waits.length >= MAX_CHECKS_PER_ADDRESS)
+    waits.forEach((w) => w.finish())
+    await Promise.all(waiting)
   })
 
   it('refuses to start more checks once a server has very many running, and starts none for the next token', async () => {
@@ -584,54 +628,25 @@ describe('who a request is counted against', () => {
     expect(await asked).toEqual({ kind: 'person', key: 'user:still-valid-user' })
   })
 
-  it('a refused check started beside a real one does not use the real one\'s place', async () => {
+  it('once an address has had its refused tokens for the minute, a check already running still finishes, and nothing new is asked', async () => {
     const slow = deferred<string | null>()
-    const verifyToken = vi.fn(async (t: string) => {
-      if (t === token('slow-real', EXP)) return slow.promise
-      if (t === token('next-real', EXP)) return 'next-real'
-      return null
-    })
+    const verifyToken = vi.fn(async (t: string) => (t === token('slow-real', EXP) ? slow.promise : null))
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
-    for (let i = 0; i < VERIFY_BUDGET.limit - 1; i++) await callers.resolve(signedIn(address, token(`no-${i}`)), 'write')
-    // The last place goes to a real pupil whose check is still running.
+    // A real pupil's check is still running when the address reaches its hundredth refused token.
     const real = callers.resolve(signedIn(address, token('slow-real', EXP)), 'write')
-    await until(() => verifyToken.mock.calls.length === VERIFY_BUDGET.limit)
-    // More invented tokens are turned away without adding to the count.
+    await until(() => verifyToken.mock.calls.length === 1)
+    for (let i = 0; i < VERIFY_BUDGET.limit; i++) await callers.resolve(signedIn(address, token(`no-${i}`)), 'write')
+    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 1)
+    // More tokens are turned away without asking, real or not: there is no telling them apart without asking.
     for (let i = 0; i < 5; i++) {
-      expect((await callers.resolve(signedIn(address, token(`extra-${i}`)), 'write')).kind).toBe('unverified')
+      expect(await callers.resolve(signedIn(address, token(`extra-${i}`)), 'write')).toMatchObject({ kind: 'unverified', held: true })
     }
+    expect(verifyToken).toHaveBeenCalledTimes(VERIFY_BUDGET.limit + 1)
+    // The pupil whose check was already running is confirmed, and stays known.
     slow.resolve('slow-real')
-    expect((await real).kind).toBe('person')
-    // The real pupil's place came back, so the next real pupil is checked.
-    expect(await callers.resolve(signedIn(address, token('next-real', EXP)), 'write')).toEqual({
-      kind: 'person',
-      key: 'user:next-real',
-    })
-  })
-
-  it('1,000 pupils arriving from one address in one burst are 1,000 separate callers', async () => {
-    const verifyToken = vi.fn(async (t: string) => `id-${t.slice(-12)}`)
-    const callers = createCallerResolver({ verifyToken })
-    const address = freshAddress()
-    const pupils = Array.from({ length: 1000 }, (_, i) => token(`pupil-${i}`))
-    // Each pupil's page sends three requests at once.
-    const results = await Promise.all(pupils.flatMap((t) => [1, 2, 3].map(() => callers.resolve(signedIn(address, t)))))
-    expect(results.every((c) => c.kind === 'person')).toBe(true)
-    expect(new Set(results.map((c) => c.key)).size).toBe(1000)
-    expect(verifyToken).toHaveBeenCalledTimes(1000)
-  })
-
-  it('keeps its memory bounded', async () => {
-    const callers = createCallerResolver({ verifyToken: async (t) => `id-${t.slice(-10)}` })
-    for (let batch = 0; batch < 5; batch++) {
-      const address = freshAddress()
-      await Promise.all(
-        Array.from({ length: 2500 }, (_, i) => callers.resolve(signedIn(address, token(`mem-${batch}-${i}`))))
-      )
-    }
-    expect(callers.remembered()).toBeLessThanOrEqual(10_000)
-    expect(callers.remembered()).toBeGreaterThan(9_000)
+    expect(await real).toEqual({ kind: 'person', key: 'user:slow-real' })
+    expect(await callers.resolve(signedIn(address, token('slow-real', EXP)), 'ai')).toEqual({ kind: 'person', key: 'user:slow-real' })
   })
 })
 
@@ -674,7 +689,8 @@ describe('how much a caller may do', () => {
     expect(RATE_LIMIT_PERSON_READ.limit).toBe(120)
     // 1,000 pupils opening the same signed-out page in one minute, twice over.
     expect(RATE_LIMIT_SHARED_READ.limit).toBeGreaterThanOrEqual(2000)
-    expect(VERIFY_BUDGET.limit).toBeGreaterThanOrEqual(3000)
+    // A whole school may be part-way through its first check at the same moment, three times over.
+    expect(MAX_CHECKS_PER_ADDRESS).toBeGreaterThanOrEqual(3000)
   })
 
   it('counts reads and writes apart, per endpoint', () => {
@@ -971,7 +987,7 @@ describe('deciding a request', () => {
 
   it('a read sent with a header the limiter declined to read (two tokens, or far too long) is held to thirty as well', async () => {
     const address = freshAddress()
-    const declined = async (): Promise<Caller> => ({ kind: 'unverified', key: `ip:${address}`, ambiguous: true })
+    const declined = async (): Promise<Caller> => ({ kind: 'unverified', key: `ip:${address}`, held: true })
     const verdicts = []
     for (let i = 0; i < 35; i++) verdicts.push(await run('/api/auth/resolve-route', 'GET', address, declined))
     expect(verdicts.filter((v) => v?.allowed)).toHaveLength(30)
@@ -1058,31 +1074,45 @@ describe('wrong class codes', () => {
     expect(verdict(headers, 'ONEMORE')).toBe('refused')
   })
 
-  it('once one pupil has the class code right, the rest of the school gets through whatever is on the wrong count', () => {
+  it('once thirty different wrong codes are on the count, every code gets the same refusal, whatever is known about it', () => {
     const headers = headersFor(freshAddress())
-    let clock = Date.now()
-    const now = () => clock
-    expect(right(headers, 'K3P9XMQ7', { now, scope: 'jss-1a' })).toBe('check')
-    // Thirty different mistakes, from the join page and from class pages: the count is full.
-    for (let i = 0; i < 30; i++) expect(wrong(headers, `MISTAKE${i}`, { now, scope: i % 2 ? 'jss-1a' : undefined })).toBe('check')
-    expect(verdict(headers, 'NEVERSEEN', { now, scope: 'jss-1a' })).toBe('refused')
-    // The code that was right still goes to the check, for as many pupils as send it.
-    for (let i = 0; i < 200; i++) expect(right(headers, ' k3p9xmq7', { now, scope: 'jss-1a' })).toBe('check')
-    // It is remembered for this class only, and for ten minutes.
-    expect(verdict(headers, 'K3P9XMQ7', { now, scope: 'jss-1b' })).toBe('refused')
-    clock += 61_000
-    expect(wrongClassCodesSoFar(headers, now)).toBe(0)
-    clock += 10 * 60_000
-    for (let i = 0; i < 30; i++) wrong(headers, `LATER${i}`, { now })
-    expect(verdict(headers, 'K3P9XMQ7', { now, scope: 'jss-1a' })).toBe('refused')
+    // A code this address got right a moment ago, and thirty different mistakes.
+    expect(right(headers, 'K3P9XMQ7', { scope: 'jss-1a' })).toBe('check')
+    for (let i = 0; i < 30; i++) expect(wrong(headers, `MISTAKE${i}`, { scope: i % 2 ? 'jss-1a' : undefined })).toBe('check')
+    // Right before, wrong before, or never seen: nobody at the address can tell which from the answer.
+    expect(verdict(headers, 'K3P9XMQ7', { scope: 'jss-1a' })).toBe('refused')
+    expect(verdict(headers, 'MISTAKE1', { scope: 'jss-1a' })).toBe('refused')
+    expect(verdict(headers, 'MISTAKE0')).toBe('refused')
+    expect(verdict(headers, 'NEVERSEEN', { scope: 'jss-1a' })).toBe('refused')
+    expect(wrongClassCodesSoFar(headers)).toBe(30)
   })
 
-  it('a remembered code that stops being right (the teacher changed it) is counted as wrong like any other', () => {
+  it('a code that was right and is then wrong (the teacher changed it) is counted like any other, and never past thirty', () => {
     const headers = headersFor(freshAddress())
     expect(right(headers, 'OLDCODE1')).toBe('check')
-    expect(wrong(headers, 'OLDCODE1')).toBe('check')
-    expect(wrongClassCodesSoFar(headers)).toBe(1)
-    expect(verdict(headers, 'OLDCODE1')).toBe('wrong')
+    for (let i = 0; i < 30; i++) wrong(headers, `FILLER${i}`)
+    // The count is full, so the changed code is not even compared: it cannot become a thirty-first wrong code.
+    expect(verdict(headers, 'OLDCODE1')).toBe('refused')
+    expect(wrongClassCodesSoFar(headers)).toBe(30)
+
+    const other = headersFor(freshAddress())
+    expect(right(other, 'OLDCODE1')).toBe('check')
+    expect(wrong(other, 'OLDCODE1')).toBe('check')
+    expect(wrongClassCodesSoFar(other)).toBe(1)
+    expect(verdict(other, 'OLDCODE1')).toBe('wrong')
+  })
+
+  it('two lookups of the same code that overlap and disagree: the wrong answer stays on the count', () => {
+    const headers = headersFor(freshAddress())
+    for (let i = 0; i < 29; i++) wrong(headers, `EARLY${i}`)
+    const older = beginClassCodeCheck(headers, 'CHANGING')
+    const newer = beginClassCodeCheck(headers, 'CHANGING')
+    // The newer lookup answers first, wrong. Then the older one answers right (the code was changed in between).
+    settle(newer, 'wrong')
+    expect(wrongClassCodesSoFar(headers)).toBe(30)
+    settle(older, 'right')
+    expect(wrongClassCodesSoFar(headers)).toBe(30)
+    expect(verdict(headers, 'ANOTHER')).toBe('refused')
   })
 
   it('the same text tried against two classes is two guesses', () => {
@@ -1098,9 +1128,10 @@ describe('wrong class codes', () => {
     let clock = Date.now()
     const now = () => clock
     for (let i = 0; i < 30; i++) expect(wrong(headers, `ROUND${i}`, { now })).toBe('check')
-    // At second 59 the same thirty are sent again: no lookups, and the minute is not restarted for a guesser's benefit.
+    // At second 59 the same thirty are sent again: no lookups, the same refusal as anything else,
+    // and nothing about the minute changes.
     clock += 59_000
-    for (let i = 0; i < 30; i++) expect(verdict(headers, `ROUND${i}`, { now })).toBe('wrong')
+    for (let i = 0; i < 30; i++) expect(verdict(headers, `ROUND${i}`, { now })).toBe('refused')
     expect(verdict(headers, 'DIFFERENT', { now })).toBe('refused')
     // At second 61 the first minute's thirty have run out, and that is all: thirty more, not sixty.
     clock += 2_000
@@ -1241,7 +1272,9 @@ describe('wrong class codes', () => {
       expect(begin, path).toBeGreaterThan(-1)
       expect(text.indexOf('guess.settle(', begin), path).toBeGreaterThan(begin)
       // "Too many tries" is answered before anything is compared: otherwise every guess would still get an answer.
-      expect(text.indexOf("guess.verdict === 'refused'", begin), path).toBeLessThan(text.indexOf('guess.settle(', begin))
+      const refusal = text.indexOf("guess.verdict === 'refused'", begin)
+      expect(refusal, path).toBeGreaterThan(begin)
+      expect(refusal, path).toBeLessThan(text.indexOf('guess.settle(', begin))
     }
   })
 
@@ -1381,7 +1414,7 @@ describe('the routes themselves', () => {
     cohort.access_code = 'K3P9XMQ7'
     // Global join: spaces alone are not a code either.
     const lookupsBefore = db.cohortLookups
-    expect((await joinByCode(address, '   ')).status).not.toBe(200)
+    expect((await joinByCode(address, '   ')).status).toBe(400)
     expect(db.cohortLookups).toBe(lookupsBefore)
 
     // Not text at all: refused before a place is taken, and nothing is left held.
@@ -1392,6 +1425,11 @@ describe('the routes themselves', () => {
     // A real wrong code is one wrong try, against this class.
     expect((await join('WRONG123')).status).toBe(400)
     expect(wrongClassCodesSoFar(headersFor(address))).toBe(1)
+    // The class page compares the way the gate remembers: capitals and spaces do not make a different code.
+    expect(source('app/api/cohorts/join-by-slug/route.ts')).toContain('normalizeClassCode(typed) === normalizeClassCode(configured)')
+    expect(source('app/api/cohorts/[id]/join/route.ts')).toContain(
+      'normalizeClassCode(cohort.access_code) === normalizeClassCode(input.access_code)'
+    )
     // The same wrong code again is the same answer, still one wrong try.
     expect((await join('wrong123 ')).status).toBe(400)
     expect(wrongClassCodesSoFar(headersFor(address))).toBe(1)
@@ -1425,7 +1463,7 @@ describe('the routes themselves', () => {
       )
       statuses.add(check.status)
       previews.add(preview.status)
-      if (i === 0) expect(await check.json()).toMatchObject({ allowed: true })
+      expect(await check.json()).toMatchObject({ allowed: true })
     }
     // Every one of the thousand is answered: "yes, this invite opens sign-up", and (the pretend
     // database holding no invites) "not found" for its details. Never "too many", never an error.
@@ -1467,33 +1505,34 @@ describe('the middleware', () => {
     verifyMock.verify.mockReset()
   })
 
-  it('a place can be given back once, only in the minute it was taken, and a refusal adds nothing', () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      const key = `reserve-${freshAddress()}`
-      const config = { limit: 2, windowSeconds: 60 }
-      const first = reserve(key, config)
-      const second = reserve(key, config)
-      expect([first.success, second.success]).toEqual([true, true])
-      // Full: refused, and the count does not creep past the limit.
-      for (let i = 0; i < 5; i++) expect(reserve(key, config).success).toBe(false)
-      expect(usedSoFar(key)).toBe(2)
-      first.giveBack()
-      first.giveBack()
-      expect(usedSoFar(key)).toBe(1)
-      expect(reserve(key, config).success).toBe(true)
+  it('a counter can be read without being counted', () => {
+    const key = `window-${freshAddress()}`
+    expect(windowOf(key)).toBeNull()
+    const first = rateLimit(key, { limit: 5, windowSeconds: 60 })
+    rateLimit(key, { limit: 5, windowSeconds: 60 })
+    expect(windowOf(key)).toEqual({ count: 2, resetAt: first.resetAt })
+    expect(windowOf(key)).toEqual({ count: 2, resetAt: first.resetAt })
+  })
 
-      // The minute turns. A place taken in the old minute is not handed back to the new one.
-      vi.setSystemTime(Date.now() + 61_000)
-      const fresh = reserve(key, config)
-      expect(usedSoFar(key)).toBe(1)
-      second.giveBack()
-      expect(usedSoFar(key)).toBe(1)
-      fresh.giveBack()
-      expect(usedSoFar(key)).toBe(0)
-    } finally {
-      vi.useRealTimers()
+  it('a flood of invented tokens at one endpoint: the sign-in service is asked a hundred times, not once per request', async () => {
+    verifyMock.verify.mockResolvedValue(null)
+    const address = freshAddress()
+    const statuses: number[] = []
+    for (let i = 0; i < 400; i++) {
+      const authorization = `Bearer ${token(`mw-pour-${i}`)}`
+      statuses.push((await call('/api/auth/resolve-route', { address, authorization })).status)
     }
+    // Thirty reach the handler, as on the old limiter. The rest are refused here.
+    expect(statuses.filter((status) => status === 200)).toHaveLength(30)
+    expect(statuses.filter((status) => status === 429)).toHaveLength(370)
+    // And after the hundredth refused token, the sign-in service is not asked again this minute.
+    expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
+    // Another endpoint, same address, same flood: its reads are refused too once its thirty are used,
+    // without one more call to the sign-in service.
+    for (let i = 0; i < 40; i++) {
+      await call('/api/learner/dashboard-data', { address, authorization: `Bearer ${token(`mw-pour-b-${i}`)}` })
+    }
+    expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_BUDGET.limit)
   })
 
   it('a header carrying two tokens: reads stop at thirty, a write is refused, and the sign-in service is never asked', async () => {
