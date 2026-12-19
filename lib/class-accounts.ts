@@ -126,15 +126,23 @@ function splitCells(line: string): string[] {
 /**
  * Name headings, matched against the WHOLE cell. "Other names" is a name
  * column; "Mother Phone" is not, though it contains "other".
+ *
+ * A heading with the word "name" in it (or "Surname") is enough to make its
+ * line a heading row. The bare words ("First", "Last", "Other") are read as
+ * headings only in a row that has one of those.
  */
-const FIRST_NAME_HEADING = /^(first|given|fore|christian) ?names?$/i
-const OTHER_NAMES_HEADING = /^(other|middle) ?names?$/i
-const LAST_NAME_HEADING = /^((last|family|sur) ?names?|surname)$/i
-const FULL_NAME_HEADING = /^((full|pupil'?s?|student'?s?|learner'?s?) ?)?names?$/i
+const FIRST_NAME_HEADING = /^(first|given|fore|christian)( ?names?)?$/i
+const OTHER_NAMES_HEADING = /^(other|middle)( ?names?)?$/i
+const LAST_NAME_HEADING = /^((last|family)( ?names?)?|sur ?names?)$/i
+const FULL_NAME_HEADING = /^(((pupil|student|learner)'?s? ?)?(full ?)?names?|names? of (the )?(pupil|student|learner)s?)$/i
 const isNameHeading = (cell: string) =>
   FIRST_NAME_HEADING.test(cell) || OTHER_NAMES_HEADING.test(cell) || LAST_NAME_HEADING.test(cell) || FULL_NAME_HEADING.test(cell)
-/** A row number at the start of a line: `1`, `12.`, `3)`. */
-const SERIAL_CELL = /^\d+[.)]?$/
+/** A heading that could not be anything but a name heading: it says "name". */
+const isClearNameHeading = (cell: string) => isNameHeading(cell) && /name/i.test(cell)
+/** A row number at the start of a line: `1`, `12.`, `3)`. Up to four digits, not starting with 0: `0803` is the start of a phone number. */
+const SERIAL_CELL = /^[1-9]\d{0,3}[.)]?$/
+/** A name has a letter in it. A phone number, a date or a row number does not. */
+const hasLetter = (text: string) => /\p{L}/u.test(text)
 
 export interface ParsedClassList {
   rows: ClassListRow[]
@@ -166,11 +174,13 @@ export interface ParsedClassList {
  * reported as unreadable instead of being guessed at.
  */
 export function parseClassList(text: string): ParsedClassList {
+  // Lines are not trimmed as a whole: in a pasted spreadsheet a line can begin with an empty
+  // cell (a blank row number), and trimming it away would shift every column. Cells are trimmed.
   const lines = text
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+    .map((line) => line.replace(/\r$/, ''))
+    .filter((line) => line.trim() !== '')
 
   const rows: ClassListRow[] = []
   const unreadable: string[] = []
@@ -184,19 +194,31 @@ export function parseClassList(text: string): ParsedClassList {
   let unclearHeadings = false
   if (lines.length > 0) {
     const cells = splitCells(lines[0])
-    if (cells.some(isNameHeading)) {
+    if (cells.some(isClearNameHeading)) {
       start = 1
       const where = (heading: RegExp) => cells.map((cell, index) => (heading.test(cell) ? index : -1)).filter((index) => index >= 0)
       const firsts = where(FIRST_NAME_HEADING)
       const others = where(OTHER_NAMES_HEADING)
       const lasts = where(LAST_NAME_HEADING)
       const fulls = where(FULL_NAME_HEADING)
-      // Two columns headed as the same kind of name: which one is meant cannot be known.
-      if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1 || (firsts.length === 0 && others.length > 1)) {
+      if (firsts.length > 1 || lasts.length > 1 || fulls.length > 1) {
+        // Two columns headed as the same kind of name: which one is meant cannot be known.
         unclearHeadings = true
+      } else if (lasts.length === 1) {
+        // A last-name column, and with it the first name: "First name" if there is one; else a
+        // plain "Name" column (as in Name, Surname); else "Other names" (as in Surname, Other names).
+        columns = { first: firsts[0] ?? fulls[0] ?? others[0] ?? -1, last: lasts[0], full: -1 }
+      } else if (firsts.length === 1 && fulls.length === 1) {
+        // "First name" and "Name" with no last-name column: is "Name" the last name, or the whole name?
+        unclearHeadings = true
+      } else if (firsts.length === 1) {
+        columns = { first: firsts[0], last: -1, full: -1 }
+      } else if (fulls.length === 1) {
+        // One column with the whole name. A "Middle name" column beside it is not needed.
+        columns = { first: -1, last: -1, full: fulls[0] }
       } else {
-        // "First name" is used when there is one; "Other names" (as in Surname, Other names) when there is not.
-        columns = { first: firsts[0] ?? others[0] ?? -1, last: lasts[0] ?? -1, full: fulls[0] ?? -1 }
+        // Only "Other names" or "Middle name": not enough to name a pupil.
+        unclearHeadings = true
       }
     }
   }
@@ -232,8 +254,9 @@ export function parseClassList(text: string): ParsedClassList {
       else readable = false
     }
 
-    if (!readable || !firstName || !/\p{L}/u.test(firstName + lastName)) {
-      unreadable.push(line.slice(0, 80))
+    // Each part of a name must have a letter in it. A phone number in a name column is not a name.
+    if (!readable || !firstName || !hasLetter(firstName) || (lastName !== '' && !hasLetter(lastName))) {
+      unreadable.push(line.trim().slice(0, 80))
       continue
     }
     if (rows.length >= MAX_CLASS_LIST_ROWS) {

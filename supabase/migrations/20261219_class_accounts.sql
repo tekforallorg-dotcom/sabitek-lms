@@ -45,6 +45,15 @@
 --    people adding pupils at the same moment cannot overfill the class or
 --    create the same pupil twice.
 --
+-- 5. Two small helpers for the server only. "remove_unenrolled_class_account"
+--    takes back a class account that was made but could not be enrolled, and
+--    does it in one step: it holds the profile's row, looks for a seat or a
+--    class record, and removes the profile only if there is none. Checking in
+--    one request and deleting in another could remove a pupil that something
+--    else enrolled in between. "account_id_for_email" finds an account by the
+--    address it signs in with NOW (a profile's address is a copy taken when
+--    the account was made, and can be out of date).
+--
 -- To undo: 20261219_class_accounts_rollback.sql.
 
 -- ── 1. Passes ──
@@ -342,3 +351,50 @@ revoke execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, t
   from public, anon, authenticated;
 grant execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text)
   to service_role;
+
+-- ── 5. Helpers for the server ──
+
+create function public.remove_unenrolled_class_account(p_user_id uuid)
+ returns text
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+begin
+  -- Hold the profile's row. A seat or a class record being written for this
+  -- account at the same moment has to wait for this, or this for it.
+  perform 1 from users u where u.id = p_user_id for update;
+  if not found then
+    return 'missing';
+  end if;
+
+  -- Only ever a school sign-in account: this must not be a way to delete anyone else.
+  if not exists (select 1 from users u where u.id = p_user_id and is_class_email(u.email)) then
+    return 'not_class_account';
+  end if;
+
+  if exists (select 1 from cohort_members cm where cm.user_id = p_user_id)
+     or exists (select 1 from class_accounts ca where ca.user_id = p_user_id) then
+    return 'enrolled';
+  end if;
+
+  delete from users u where u.id = p_user_id;
+  return 'removed';
+end;
+$function$;
+
+revoke execute on function public.remove_unenrolled_class_account(uuid) from public, anon, authenticated;
+grant execute on function public.remove_unenrolled_class_account(uuid) to service_role;
+
+create function public.account_id_for_email(p_email text)
+ returns uuid
+ language sql
+ stable
+ security definer
+ set search_path to ''
+as $function$
+  select u.id from auth.users u where lower(u.email) = lower(btrim(p_email)) limit 1;
+$function$;
+
+revoke execute on function public.account_id_for_email(text) from public, anon, authenticated;
+grant execute on function public.account_id_for_email(text) to service_role;

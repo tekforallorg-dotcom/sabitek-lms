@@ -4,6 +4,7 @@ import { sendStreakReminderEmail, sendCohortReminderEmail, sendProgramCompletion
 import { computeProgramCourseStates } from '@/lib/access/program-sequence'
 import { notify } from '@/lib/notifications'
 import { isClassEmail } from '@/lib/class-accounts'
+import { collectStreakRecipients } from '@/lib/nudge-recipients'
 
 // Streaks are tracked in Africa/Lagos time (WAT, UTC+1) so "today" and
 // "yesterday" must be derived in that zone, never from the server clock.
@@ -40,11 +41,24 @@ export async function GET(request: NextRequest) {
 
     // Genuinely-about-to-break streaks only: active (>= 3) and last studied
     // yesterday. Studied-today rows are already safe; older rows already broke.
-    const { data: streaks, error: streaksError } = await supabaseAdmin
-      .from('study_streaks')
-      .select('user_id, current_streak, last_study_date')
-      .gte('current_streak', 3)
-      .eq('last_study_date', yesterday)
+    // Read a page at a time, leaving out people with no mailbox before the run's
+    // allowance is counted (see lib/nudge-recipients.ts).
+    const {
+      recipients,
+      lookupFailures,
+      error: streaksError,
+    } = await collectStreakRecipients({
+      max: MAX_PER_RUN,
+      streakPage: (from, to) =>
+        supabaseAdmin
+          .from('study_streaks')
+          .select('user_id, current_streak')
+          .gte('current_streak', 3)
+          .eq('last_study_date', yesterday)
+          .order('user_id')
+          .range(from, to),
+      people: (ids) => supabaseAdmin.from('users').select('id, email, full_name').in('id', ids),
+    })
 
     if (streaksError) {
       console.error('nudges: failed to load streaks:', streaksError)
@@ -202,64 +216,32 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ checked: 0, sent: 0, failed: 0 , cohort_reminded: cohortReminded, program_completions: completions })
     }
 
-    const rows = streaks || []
-
-    // Who each streak belongs to, read in a few requests instead of one per person.
-    const people = new Map<string, { email: string | null; full_name: string | null }>()
-    let failed = 0
-    for (let i = 0; i < rows.length; i += 200) {
-      const ids = rows.slice(i, i + 200).map((row) => row.user_id)
-      const { data: found, error: peopleError } = await supabaseAdmin.from('users').select('id, email, full_name').in('id', ids)
-      if (peopleError) {
-        console.error('nudges: failed to load a page of users:', peopleError)
-        failed += ids.length
-        continue
-      }
-      for (const person of found || []) people.set(person.id, person)
-    }
-
-    // A pupil with a school sign-in name has no mailbox. They are not recipients, so they are
-    // left out BEFORE the run's allowance is counted (a school of pupils must not use it up and
-    // crowd out people who can be reminded), and they are not failures.
-    const deliverable = rows.filter((row) => {
-      const address = people.get(row.user_id)?.email?.trim()
-      return !!address && !isClassEmail(address)
-    })
-    if (deliverable.length > MAX_PER_RUN) {
-      console.log(`nudges: ${deliverable.length} people to remind, capping at ${MAX_PER_RUN} this run`)
-    }
-    const batch = deliverable.slice(0, MAX_PER_RUN)
-
     let sent = 0
+    let failed = lookupFailures
 
     // Sequential so a single failure never aborts the batch.
-    for (const streak of batch) {
+    for (const recipient of recipients) {
       try {
-        const user = people.get(streak.user_id)
-        const email = user?.email?.trim()
-        if (!email) continue
-
-        const firstName = (user?.full_name || '').trim().split(/\s+/)[0] || 'there'
-
+        const firstName = (recipient.fullName || '').trim().split(/\s+/)[0] || 'there'
         const result = await sendStreakReminderEmail({
-          to: email,
+          to: recipient.email,
           firstName,
-          streakDays: streak.current_streak ?? 0,
+          streakDays: recipient.streakDays,
         })
 
         if (result.success) {
           sent++
         } else {
-          console.error(`nudges: send failed for ${streak.user_id}:`, result.error)
+          console.error(`nudges: send failed for ${recipient.userId}:`, result.error)
           failed++
         }
       } catch (err) {
-        console.error(`nudges: unexpected error for ${streak.user_id}:`, err)
+        console.error(`nudges: unexpected error for ${recipient.userId}:`, err)
         failed++
       }
     }
 
-    return NextResponse.json({ checked: batch.length, sent, failed })
+    return NextResponse.json({ checked: recipients.length, sent, failed })
   } catch (error) {
     // Never surface a 500 for partial failures; report what we can.
     console.error('nudges: unexpected error:', error)

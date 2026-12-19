@@ -76,12 +76,11 @@ export default function ClassListPanel({
   )
   const { pending, results, slips, progress, stopped } = session
   const saved = slipsSaved(session)
-  const replacing = session.replacing > 0
+  const replacing = session.replacingFor.length > 0
 
   const [list, setList] = useState<ClassList | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [text, setText] = useState('')
-  const [resetting, setResetting] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   /** After the print dialog closes: did the slips (as they stood then) actually print? */
   const [askPrinted, setAskPrinted] = useState<number | null>(null)
@@ -176,9 +175,7 @@ export default function ClassListPanel({
 
   const resetPassword = async (pupil: Pupil) => {
     setConfirming(null)
-    setResetting(pupil.user_id)
     const { made, failure } = await replacePasswords(key, cohortId, [{ userId: pupil.user_id, name: pupil.full_name }])
-    setResetting(null)
     if (failure) toast.error(failure)
     else if (made > 0) toast.success(`New password ready for ${pupil.full_name}`)
   }
@@ -569,12 +566,12 @@ export default function ClassListPanel({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={resetting === pupil.user_id}
+                      disabled={busy || session.replacingFor.includes(pupil.user_id)}
                       onClick={() => setConfirming(pupil.user_id)}
                       className={secondaryBtn}
                     >
                       <KeyRound className="w-4 h-4 mr-2" />
-                      {resetting === pupil.user_id ? 'Working...' : 'New password'}
+                      {session.replacingFor.includes(pupil.user_id) ? 'Working...' : 'New password'}
                     </Button>
                   )}
                 </div>

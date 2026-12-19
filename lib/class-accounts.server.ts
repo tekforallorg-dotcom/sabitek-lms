@@ -146,17 +146,22 @@ async function freeNumbers(base: string, school: string): Promise<number[] | nul
 }
 
 /**
- * Take a just-made account away again, when the pupil could not be put in the
- * class. The profile row refers to the account with no cascade, so the profile
- * goes first (taking its class record and seat with it), then the account.
- * Returns false when something is left behind; the caller records that.
+ * Take a just-made account away again, when the pupil is known not to have
+ * been enrolled by this request. One database step holds the profile's row,
+ * looks for a seat or a class record, and removes the profile only if there is
+ * none (remove_unenrolled_class_account): checking in one request and deleting
+ * in another could remove a pupil that something else enrolled in between. The
+ * sign-in account is deleted only after the database confirms the profile went.
+ * Returns false when anything is left behind; the caller records that.
  */
 async function removeAccount(userId: string): Promise<boolean> {
-  const { error: profileError } = await supabaseAdmin.from('users').delete().eq('id', userId)
-  if (profileError) {
-    console.error('Class account clean-up: profile not removed:', profileError.message)
+  const { data: outcome, error } = await supabaseAdmin.rpc('remove_unenrolled_class_account', { p_user_id: userId })
+  if (error) {
+    console.error('Class account clean-up: profile not removed:', error.message)
     return false
   }
+  // 'enrolled': something gave it a seat after all, so it stays. 'missing': there is no profile to remove.
+  if (outcome !== 'removed' && outcome !== 'missing') return false
   const { error: accountError } = await supabaseAdmin.auth.admin.deleteUser(userId)
   if (accountError) {
     console.error('Class account clean-up: account not removed:', accountError.message)
@@ -261,12 +266,10 @@ export async function createClassAccount(input: {
     }
 
     // The database answered, and the answer was not "enrolled": the pupil is known not to be
-    // in the class through this request. Remove the account again, unless something else has
-    // given it a seat in the meantime.
+    // in the class through this request. Remove the account again. The removal itself checks,
+    // in the same step, that nothing else has given the account a seat in the meantime.
     const reason =
       outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : ('failed' as const)
-    const seated = await supabaseAdmin.from('cohort_members').select('id').eq('user_id', userId).limit(1)
-    if (seated.error || (seated.data?.length ?? 0) > 0) return { ok: false, reason, leftBehind: userId }
     const removed = await removeAccount(userId)
     return removed ? { ok: false, reason } : { ok: false, reason, leftBehind: userId }
   }

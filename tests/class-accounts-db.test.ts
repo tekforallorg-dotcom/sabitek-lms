@@ -539,6 +539,66 @@ describe('after the migration', () => {
       await expect(enroll(pupil, { name: 'someone else' })).rejects.toThrow(/duplicate key|unique/)
     })
 
+    it('taking back an account that was not enrolled: one step, and never an enrolled pupil or anyone who is not a class account', async () => {
+      const remove = async (id: string) =>
+        (await one<{ result: string }>(`select public.remove_unenrolled_class_account($1) as result`, [id])).result
+
+      // Made, never enrolled: the profile goes, and then the account can go.
+      const loose = await classAccount(fresh('loose'))
+      expect(await remove(loose)).toBe('removed')
+      expect((await db.query(`select 1 from public.users where id = $1`, [loose])).rows).toHaveLength(0)
+      await db.query(`delete from auth.users where id = $1`, [loose])
+      expect(await remove(loose)).toBe('missing')
+
+      // Enrolled through the class list: left exactly as it is.
+      const enrolled = await classAccount(fresh('kept'))
+      expect(await enroll(enrolled)).toBe('enrolled')
+      expect(await remove(enrolled)).toBe('enrolled')
+      // Given a seat by some other route, with no class record: also left.
+      const seated = await classAccount(fresh('seated'))
+      await db.query(`insert into public.cohort_members (cohort_id, user_id, status) values ($1, $2, 'invited')`, [school.small, seated])
+      expect(await remove(seated)).toBe('enrolled')
+      for (const id of [enrolled, seated]) {
+        expect((await db.query(`select 1 from public.users where id = $1`, [id])).rows).toHaveLength(1)
+        expect((await db.query(`select 1 from public.cohort_members where user_id = $1`, [id])).rows).toHaveLength(1)
+      }
+      await db.query(`delete from public.cohort_members where user_id = $1`, [seated])
+
+      // Never anyone who is not a school sign-in account, even with no seat anywhere.
+      expect(await remove(staff)).toBe('not_class_account')
+      expect((await db.query(`select 1 from public.users where id = $1`, [staff])).rows).toHaveLength(1)
+
+      for (const role of ['anon', 'authenticated']) {
+        await db.exec(`begin; set local role ${role};`)
+        await expect(db.query(`select public.remove_unenrolled_class_account('${staff}')`)).rejects.toThrow(/permission denied/)
+        await db.exec('rollback;')
+      }
+    })
+
+    it('an account is found by the address it signs in with now, whatever its profile still says', async () => {
+      const find = async (email: string) =>
+        (await one<{ id: string | null }>(`select public.account_id_for_email($1) as id`, [email])).id
+      await publicSignup(true)
+      const id = await adminCreate('before.change@example.org')
+      await publicSignup(false)
+      await db.exec('begin; set local role supabase_auth_admin;')
+      await db.query(`update auth.users set email = 'After.Change@example.org' where id = $1`, [id])
+      await db.exec('commit;')
+      // The profile is a copy from when the account was made.
+      expect((await one<{ email: string }>(`select email from public.users where id = $1`, [id])).email).toBe('before.change@example.org')
+      expect(await find(' after.change@EXAMPLE.org ')).toBe(id)
+      expect(await find('before.change@example.org')).toBeNull()
+      expect(await find('nobody@example.org')).toBeNull()
+      for (const role of ['anon', 'authenticated']) {
+        await db.exec(`begin; set local role ${role};`)
+        await expect(db.query(`select public.account_id_for_email('after.change@example.org')`)).rejects.toThrow(/permission denied/)
+        await db.exec('rollback;')
+      }
+      await db.exec('begin; set local role service_role;')
+      expect(await find('after.change@example.org')).toBe(id)
+      await db.exec('commit;')
+    })
+
     it('signed-out and signed-in visitors cannot enrol anyone, read the records, or use the helper', async () => {
       const id = await classAccount(fresh('private'))
       for (const role of ['anon', 'authenticated']) {
@@ -568,7 +628,7 @@ describe('after the migration', () => {
       expect(gate.body).toContain(`new.raw_app_meta_data->>'provisioned_by' = 'server'`)
       const left = await db.query(
         `select 1 from pg_class where relname in ('signup_passes', 'class_accounts') and relnamespace = 'public'::regnamespace
-         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff')
+         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff', 'remove_unenrolled_class_account', 'account_id_for_email')
          union all select 1 from pg_trigger where tgname in ('on_auth_user_class_email', 'institution_members_no_class_accounts')`
       )
       expect(left.rows).toHaveLength(0)

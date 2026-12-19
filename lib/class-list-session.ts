@@ -59,15 +59,19 @@ export interface Session {
   pending: PendingRow[]
   results: RowResult[]
   slips: Slip[]
-  /** Goes up every time a slip is added or replaced. */
+  /**
+   * Changes every time a slip is added or replaced. The numbers are never
+   * reused, in this session or any other, so "the slips I printed" can never be
+   * mistaken for a later set that happens to have the same count.
+   */
   slipsRevision: number
   /** The revision that was printed or downloaded. Slips are saved when this equals `slipsRevision`. */
   savedRevision: number
   progress: { done: number; total: number; waitSeconds?: number } | null
   /** Why the import stopped with pupils still waiting. */
   stopped: string | null
-  /** Password replacements under way. */
-  replacing: number
+  /** Pupils (account ids) whose new password is on its way. One at a time per pupil. */
+  replacingFor: string[]
 }
 
 export const EMPTY: Session = {
@@ -78,7 +82,7 @@ export const EMPTY: Session = {
   savedRevision: 0,
   progress: null,
   stopped: null,
-  replacing: 0,
+  replacingFor: [],
 }
 
 interface Live {
@@ -91,6 +95,7 @@ interface Live {
 const lives = new Map<string, Live>()
 const listeners = new Set<() => void>()
 let generations = 0
+let revisions = 0
 
 export const sessionKey = (userId: string, cohortId: string) => `${userId}:${cohortId}`
 export const sessionOf = (key: string): Session => lives.get(key)?.session ?? EMPTY
@@ -98,7 +103,7 @@ export const slipsSaved = (session: Session) => session.savedRevision === sessio
 
 /** Leaving the page now would lose a password that exists nowhere else, or cut something off half-way. */
 export function isUnsafeToLeave(session: Session): boolean {
-  return !!session.progress || session.pending.length > 0 || session.replacing > 0 || (session.slips.length > 0 && !slipsSaved(session))
+  return !!session.progress || session.pending.length > 0 || session.replacingFor.length > 0 || (session.slips.length > 0 && !slipsSaved(session))
 }
 
 function warnBeforeLeaving(event: BeforeUnloadEvent) {
@@ -173,7 +178,7 @@ function withSlips(session: Session, made: Slip[]): Partial<Session> {
   if (made.length === 0) return {}
   return {
     slips: [...session.slips.filter((slip) => !made.some((one) => one.signInName === slip.signInName)), ...made],
-    slipsRevision: session.slipsRevision + 1,
+    slipsRevision: ++revisions,
   }
 }
 
@@ -224,9 +229,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
     if (res.status === 429 && waits < MAX_WAITS) {
       // The server asked us to slow down. Wait as long as it said, then send the same pupils again.
       waits++
-      const asked = Number(json?.retryAfter ?? res.headers.get('Retry-After') ?? 30)
-      const seconds = Math.min(65, Math.max(1, Number.isFinite(asked) ? Math.ceil(asked) : 30))
-      for (let left = seconds; left > 0; left--) {
+      for (let left = waitSeconds(res, json); left > 0; left--) {
         if (!write(key, live, () => ({ progress: { done, total, waitSeconds: left } }))) return { created }
         await sleep(1000)
       }
@@ -292,11 +295,24 @@ export function forgetResults(key: string, which: (row: RowResult) => boolean): 
   if (live) write(key, live, (session) => ({ results: session.results.filter((row) => !which(row)) }))
 }
 
+/** How long the server asked us to wait, in whole seconds, kept within sensible bounds. */
+function waitSeconds(res: Response, json: { retryAfter?: unknown } | null): number {
+  const asked = Number(json?.retryAfter ?? res.headers.get('Retry-After') ?? 30)
+  return Math.min(65, Math.max(1, Number.isFinite(asked) ? Math.ceil(asked) : 30))
+}
+
 /**
  * Give pupils a new password, one after another, through the checked password
- * route. Each slip is stored as its answer arrives. Stops at the first refusal,
- * and at once if the session is dropped: it never carries on under whoever
- * signs in next.
+ * route. Each slip is stored as its answer arrives.
+ *
+ *  - One at a time per pupil. A pupil whose new password is already on its way
+ *    (from this run, another run, or a button pressed twice) is skipped: two
+ *    replacements for one pupil could answer out of order and leave the page
+ *    showing a password that no longer works.
+ *  - Not while an import is sending: its answers and these could cross.
+ *  - "Slow down" from the server is waited out, as for an import.
+ *  - It stops at the first refusal, and at once if the session is dropped: it
+ *    never carries on under whoever signs in next.
  */
 export async function replacePasswords(
   key: string,
@@ -304,38 +320,58 @@ export async function replacePasswords(
   pupils: Array<{ userId: string; name: string; resultKey?: string }>
 ): Promise<{ made: number; failure: string | null }> {
   const live = open(key)
-  // Counted before anything is sent, so the page warns before leaving while a password is on its way.
-  write(key, live, (session) => ({ replacing: session.replacing + 1 }))
+  if (live.session.progress) return { made: 0, failure: 'Wait for the accounts to finish being created.' }
+  // Claimed before anything is sent, so the page warns before leaving while a password is on its
+  // way, and so nothing else starts a second replacement for the same pupil.
+  const mine = pupils.filter((pupil) => !live.session.replacingFor.includes(pupil.userId))
+  if (mine.length === 0) return { made: 0, failure: null }
+  write(key, live, (session) => ({ replacingFor: [...session.replacingFor, ...mine.map((pupil) => pupil.userId)] }))
+  const release = (userId: string) =>
+    write(key, live, (session) => ({ replacingFor: session.replacingFor.filter((id) => id !== userId) }))
+
   let made = 0
   let failure: string | null = null
   try {
-    for (const pupil of pupils) {
+    for (const pupil of mine) {
       if (!isLive(key, live)) break
-      let res: Response
-      try {
-        res = await authFetch(`/api/cohorts/${cohortId}/class-list/${pupil.userId}/password`, {
-          method: 'POST',
-          signal: live.controller.signal,
-        })
-      } catch {
-        failure = 'Could not set a new password'
+      let waits = 0
+      for (;;) {
+        let res: Response
+        try {
+          res = await authFetch(`/api/cohorts/${cohortId}/class-list/${pupil.userId}/password`, {
+            method: 'POST',
+            signal: live.controller.signal,
+          })
+        } catch {
+          failure = 'Could not set a new password'
+          break
+        }
+        const json = await res.json().catch(() => null)
+        if (!isLive(key, live)) break
+        if (res.status === 429 && waits < MAX_WAITS) {
+          waits++
+          await sleep(waitSeconds(res, json) * 1000)
+          if (!isLive(key, live)) break
+          continue
+        }
+        if (!res.ok || !json?.password) {
+          failure = json?.error || 'Could not set a new password'
+          break
+        }
+        const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password }
+        write(key, live, (session) => ({
+          ...withSlips(session, [slip]),
+          results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,
+        }))
+        made++
         break
       }
-      const json = await res.json().catch(() => null)
-      if (!isLive(key, live)) break
-      if (!res.ok || !json?.password) {
-        failure = json?.error || 'Could not set a new password'
-        break
-      }
-      const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password }
-      write(key, live, (session) => ({
-        ...withSlips(session, [slip]),
-        results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,
-      }))
-      made++
+      release(pupil.userId)
+      if (failure || !isLive(key, live)) break
     }
   } finally {
-    write(key, live, (session) => ({ replacing: Math.max(0, session.replacing - 1) }))
+    // Whatever was claimed and not reached is given back.
+    write(key, live, (session) => ({ replacingFor: session.replacingFor.filter((id) => !mine.some((pupil) => pupil.userId === id)) }))
   }
   return { made, failure }
 }

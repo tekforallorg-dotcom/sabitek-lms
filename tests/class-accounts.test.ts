@@ -178,6 +178,33 @@ describe('reading a class list', () => {
     expect(parseClassList('Surname,First name,Other names,Lastly seen\nBello,Amina,Zainab,Monday').rows).toEqual([
       { firstName: 'Amina', lastName: 'Bello' },
     ])
+    // Headings teachers actually write.
+    expect(parseClassList('Student Full Name,Mother Phone\nAmina Bello,08012345678').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    expect(parseClassList('Name,Surname,Class\nAmina,Bello,JS1').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(parseClassList('Surname,First,Sex\nBello,Amina,F').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    expect(parseClassList('Full Name,Middle Name,Class\nAmina Bello,Zainab,JS1').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
+    expect(parseClassList('Name of Student,Class\nAmina Bello,JS1').rows).toEqual([{ firstName: 'Amina', lastName: 'Bello' }])
+    // Pasted from a spreadsheet, with the row-number cell left blank: the columns must not shift.
+    expect(parseClassList('S/N\tFirst Name\tSurname\tMother Phone\n\tAmina\tBello\t08012345678\n2\tChinedu\tOkafor\t0802').rows).toEqual([
+      { firstName: 'Amina', lastName: 'Bello' },
+      { firstName: 'Chinedu', lastName: 'Okafor' },
+    ])
+    // A part of a name with no letter in it is not a name, wherever it came from.
+    const phones = parseClassList('Amina,08012345678\n0803,Bello\nFatima,Yusuf')
+    expect(phones.rows).toEqual([{ firstName: 'Fatima', lastName: 'Yusuf' }])
+    expect(phones.unreadable).toEqual(['Amina,08012345678', '0803,Bello'])
+    // "First name" beside a plain "Name" and no last-name column: which is which cannot be known.
+    expect(parseClassList('First name,Name\nAmina,Bello').unclearHeadings).toBe(true)
+    expect(parseClassList('Other names,Class\nAmina,JS1').unclearHeadings).toBe(true)
+    // The bare words are headings only beside a heading that says "name".
+    expect(parseClassList('First,Last\nAmina,Bello').rows).toEqual([
+      { firstName: 'First', lastName: 'Last' },
+      { firstName: 'Amina', lastName: 'Bello' },
+    ])
     // Two columns headed as the same kind of name: nothing is read, and the reader says why.
     const unclear = parseClassList('Surname,Surname,First name\nBello,Musa,Amina')
     expect(unclear.rows).toEqual([])
@@ -296,6 +323,8 @@ const db = vi.hoisted(() => {
     loseEnrollAnswer: false,
     /** Looking a class record up by its account alone fails. */
     failRecordLookup: false,
+    /** The sign-in service answers every "who is this?" with a fault of its own. */
+    authDown: false,
     createUserCalls: 0,
     nextId: 1,
   }
@@ -439,6 +468,23 @@ const db = vi.hoisted(() => {
   const supabaseAdmin = {
     from: (table: string) => new Query(table),
     rpc: async (name: string, args: Row) => {
+      if (name === 'remove_unenrolled_class_account') {
+        // As the database function: one step, and only a class account that holds no seat and has no record.
+        const tables = state.tables
+        const profile = (tables.users || []).find((u) => u.id === args.p_user_id)
+        if (!profile) return { data: 'missing', error: null }
+        if (!isClass(String(profile.email))) return { data: 'not_class_account', error: null }
+        const held =
+          (tables.cohort_members || []).some((m) => m.user_id === args.p_user_id) ||
+          (tables.class_accounts || []).some((r) => r.user_id === args.p_user_id)
+        if (held) return { data: 'enrolled', error: null }
+        tables.users = tables.users.filter((u) => u.id !== args.p_user_id)
+        return { data: 'removed', error: null }
+      }
+      if (name === 'account_id_for_email') {
+        const wanted = String(args.p_email).trim().toLowerCase()
+        return { data: state.authUsers.find((u) => u.email === wanted)?.id ?? null, error: null }
+      }
       if (name !== 'enroll_class_account') return { data: null, error: { message: `unknown function ${name}` } }
       if (state.failEnroll) return { data: null, error: { message: 'enrol failed' } }
       const outcome = enroll(args)
@@ -447,6 +493,7 @@ const db = vi.hoisted(() => {
     },
     auth: {
       getUser: async (token: string) => {
+        if (state.authDown) return { data: { user: null }, error: { status: 503, message: 'Service Unavailable' } }
         const id = state.sessions[token]
         const account = state.authUsers.find((u) => u.id === id)
         return id
@@ -572,6 +619,7 @@ beforeEach(() => {
   db.state.loseCreateAnswer = false
   db.state.loseEnrollAnswer = false
   db.state.failRecordLookup = false
+  db.state.authDown = false
   db.state.createUserCalls = 0
   db.state.authUsers = []
   db.state.sessions = {}
@@ -977,7 +1025,8 @@ describe('creating a class list', () => {
     const boss = admin()
     const original = db.supabaseAdmin.rpc
     // The seat goes between this request reading the class and the database enrolling the pupil.
-    db.supabaseAdmin.rpc = async () => ({ data: 'class_full', error: null })
+    db.supabaseAdmin.rpc = async (name: string, args: Row) =>
+      name === 'enroll_class_account' ? { data: 'class_full', error: null } : original(name, args)
     try {
       const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
       expect((await res.json()).results[0].status).toBe('class_full')
@@ -991,7 +1040,8 @@ describe('creating a class list', () => {
   it('a definite "no" from the database removes the account again: profile first, then the account', async () => {
     const boss = admin()
     const original = db.supabaseAdmin.rpc
-    db.supabaseAdmin.rpc = async () => ({ data: 'no_cohort', error: null })
+    db.supabaseAdmin.rpc = async (name: string, args: Row) =>
+      name === 'enroll_class_account' ? { data: 'no_cohort', error: null } : original(name, args)
     let res
     try {
       res = await createList(boss.token, { pupils: pupils('Amina Bello') })
@@ -1016,7 +1066,8 @@ describe('creating a class list', () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       // The database says "class full", but the account has a seat (another route put it in a cohort).
-      db.supabaseAdmin.rpc = async (_name: string, args: Row) => {
+      db.supabaseAdmin.rpc = async (name: string, args: Row) => {
+        if (name !== 'enroll_class_account') return original(name, args)
         db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: SECOND_COHORT, user_id: args.p_user_id, status: 'active' })
         return { data: 'class_full', error: null }
       }
@@ -1025,7 +1076,8 @@ describe('creating a class list', () => {
       expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')).toBeDefined()
 
       // The database says "class full" and the account cannot be deleted.
-      db.supabaseAdmin.rpc = async () => ({ data: 'class_full', error: null })
+      db.supabaseAdmin.rpc = async (name: string, args: Row) =>
+        name === 'enroll_class_account' ? { data: 'class_full', error: null } : original(name, args)
       db.state.failAccountDelete = true
       await createList(boss.token, { pupils: pupils('Chinedu Okafor') })
     } finally {
@@ -1054,6 +1106,23 @@ describe('creating a class list', () => {
       ['class_list.cleanup_failed', [kept[0].id]],
       ['class_list.cleanup_failed', [kept[1].id]],
     ])
+  })
+
+  it('a sign-in service that cannot answer is a server error, not "signed out"', async () => {
+    const boss = admin()
+    const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+    db.state.authDown = true
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The page drops a person's unsaved slips on 401 or 403. The refresh after an import must get neither.
+    expect((await readList(boss.token)).status).toBe(500)
+    expect((await createList(boss.token, { pupils: pupils('Chinedu Okafor') })).status).toBe(500)
+    expect((await newPassword(boss.token, made.user_id)).status).toBe(500)
+    quiet.mockRestore()
+    db.state.authDown = false
+    // A token the sign-in service refuses, and no token at all, are still "sign in".
+    expect((await readList('token-nobody')).status).toBe(401)
+    expect((await createList(null, { pupils: pupils('Chinedu Okafor') })).status).toBe(401)
+    expect((await readList(boss.token)).status).toBe(200)
   })
 
   it('a database fault while checking who is asking is a server error, not "no access"', async () => {
@@ -1312,14 +1381,13 @@ describe('accounts the server makes for staff', () => {
     expect(pass).toBeLessThan(text.indexOf('auth.admin.createUser('))
     expect(text).toContain('id: passId,')
     expect(text).toContain('await withdrawSignupPass(email, passId)')
-    // An existing account is found by its profile's address, not on the first page of every account there is.
+    // An existing account is found by the address it signs in with now (a server-only database
+    // function), not on the first page of every account there is, and not by a profile's copy.
     expect(text).not.toContain('listUsers')
+    expect(text).toContain("supabaseAdmin.rpc('account_id_for_email', { p_email: email })")
+    expect(text).not.toMatch(/from\('users'\)\s*\.select\('id'\)\s*\.eq\('email', email\)/)
     expect(text).toContain("if (isClassEmail(email))")
     expect(text).toContain('if (await isClassListAccount(userId))')
-    // A profile's address is a copy; the workspace goes to the account only if it still signs in with it.
-    const check = text.indexOf("if ((account.user.email || '').toLowerCase() !== email)")
-    expect(check).toBeGreaterThan(text.indexOf('supabaseAdmin.auth.admin.getUserById(userId)'))
-    expect(check).toBeLessThan(text.indexOf("from('institution_members')"))
   })
 
   it('registering from a team invite is NOT given a pass: it confirms an address nobody has proved they own', () => {
@@ -1433,11 +1501,86 @@ describe('the rest of the app knows about class-list accounts', () => {
     expect(panel).toContain('supabase.auth.onAuthStateChange((_event, authSession) => signedInPersonChanged(authSession?.user?.id ?? null))')
     expect(panel).toContain('if (res.status === 401 || res.status === 403) dropSessions(')
     expect(panel).toContain('Did the slips print?')
-    // Reminders: pupils with no mailbox are left out before the run's allowance is counted, in all three loops.
+    // (Who gets a streak reminder is tested by running it: see "streak reminders" below.)
     const nudges = source('app/api/cron/nudges/route.ts')
-    expect(nudges.match(/isClassEmail\(/g)!.length).toBeGreaterThanOrEqual(3)
-    const allowance = nudges.indexOf('const batch = deliverable.slice(0, MAX_PER_RUN)')
-    expect(allowance).toBeGreaterThan(nudges.indexOf('return !!address && !isClassEmail(address)'))
-    expect(nudges).not.toContain('rows.slice(0, MAX_PER_RUN)')
+    expect(nudges).toContain('await collectStreakRecipients({')
+    expect(nudges).toContain(".order('user_id')")
+    expect(nudges).toContain('.range(from, to)')
+  })
+})
+
+describe('streak reminders', () => {
+  /** A pretend streak table and people table, handed out a page at a time like the real ones. */
+  function world(people: Array<{ id: string; email: string | null }>) {
+    const pages: Array<[number, number]> = []
+    return {
+      pages,
+      deps: {
+        streakPage: async (from: number, to: number) => {
+          pages.push([from, to])
+          // At most 1,000 rows per request, whatever is asked for.
+          const rows = people.slice(from, Math.min(to, from + 999) + 1).map((p) => ({ user_id: p.id, current_streak: 5 }))
+          return { data: rows, error: null }
+        },
+        people: async (ids: string[]) => ({
+          data: people.filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, email: p.email, full_name: `Person ${p.id}` })),
+          error: null,
+        }),
+      },
+    }
+  }
+  const pupil = (i: number) => ({ id: `pupil-${i}`, email: `pupil${i}@gss-wuse.class.sabitek.app` })
+  const learner = (i: number) => ({ id: `learner-${i}`, email: `learner${i}@example.com` })
+
+  it('a thousand pupils with streaks do not keep forty ordinary learners from being reminded', async () => {
+    const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
+    // The pupils fill the whole first page; the ordinary learners come after them.
+    const everyone = [...Array.from({ length: 1000 }, (_, i) => pupil(i)), ...Array.from({ length: 40 }, (_, i) => learner(i))]
+    const { deps, pages } = world(everyone)
+    const result = await collectStreakRecipients({ ...deps, max: 200 })
+    expect(result.error).toBeNull()
+    expect(result.recipients.map((r) => r.email)).toEqual(Array.from({ length: 40 }, (_, i) => `learner${i}@example.com`))
+    expect(result.recipients[0]).toEqual({ userId: 'learner-0', email: 'learner0@example.com', fullName: 'Person learner-0', streakDays: 5 })
+    // It read on past the first page to find them, and pupils were not counted as failures.
+    expect(pages).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ])
+    expect(result.lookupFailures).toBe(0)
+    expect(result.seen).toBe(1040)
+  })
+
+  it('stops at the allowance, counting only people who can be reminded', async () => {
+    const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
+    const everyone = Array.from({ length: 900 }, (_, i) => (i % 3 === 0 ? pupil(i) : learner(i)))
+    const { deps, pages } = world([...everyone, { id: 'no-address', email: null }])
+    const result = await collectStreakRecipients({ ...deps, max: 200 })
+    expect(result.recipients).toHaveLength(200)
+    expect(result.recipients.every((r) => r.email.endsWith('@example.com'))).toBe(true)
+    // In the table's order, and no further than needed.
+    expect(result.recipients.map((r) => r.userId)).toEqual(everyone.filter((p) => p.id.startsWith('learner')).slice(0, 200).map((p) => p.id))
+    expect(pages).toEqual([[0, 999]])
+  })
+
+  it('a first page that cannot be read is an error; a later one ends the run with the people already found', async () => {
+    const { collectStreakRecipients } = await import('@/lib/nudge-recipients')
+    const broken = await collectStreakRecipients({
+      max: 200,
+      streakPage: async () => ({ data: null, error: { message: 'down' } }),
+      people: async () => ({ data: [], error: null }),
+    })
+    expect(broken.error).toEqual({ message: 'down' })
+
+    const everyone = [...Array.from({ length: 1000 }, (_, i) => (i < 10 ? learner(i) : pupil(i))), learner(5000)]
+    const { deps } = world(everyone)
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const partial = await collectStreakRecipients({
+      ...deps,
+      max: 200,
+      streakPage: async (from, to) => (from === 0 ? deps.streakPage(from, to) : { data: null, error: { message: 'down' } }),
+    })
+    quiet.mockRestore()
+    expect(partial.error).toBeNull()
+    expect(partial.recipients).toHaveLength(10)
   })
 })

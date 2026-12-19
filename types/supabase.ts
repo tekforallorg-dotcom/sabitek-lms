@@ -5537,6 +5537,7 @@ export type Database = {
       }
     }
     Functions: {
+      account_id_for_email: { Args: { p_email: string }; Returns: string }
       add_milestone: {
         Args: {
           p_metadata?: Json
@@ -5650,6 +5651,10 @@ export type Database = {
       is_program_member: {
         Args: { p_program_id: string; p_user_id: string }
         Returns: boolean
+      }
+      remove_unenrolled_class_account: {
+        Args: { p_user_id: string }
+        Returns: string
       }
       update_study_streak: { Args: { p_user_id: string }; Returns: undefined }
       wallet_apply: {

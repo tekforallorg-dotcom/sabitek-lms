@@ -11,6 +11,8 @@
 -- server (team-invite registration, organisation approval) go back to being
 -- refused by the gate while public sign-up is off, as they were before.
 
+drop function if exists public.account_id_for_email(text);
+drop function if exists public.remove_unenrolled_class_account(uuid);
 drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text);
 drop trigger if exists institution_members_no_class_accounts on public.institution_members;
 drop function if exists public.refuse_class_account_as_staff();
