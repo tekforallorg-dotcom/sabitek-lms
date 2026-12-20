@@ -520,8 +520,12 @@ export interface RosterMember {
   joined_at: string | null
   /** Made from a class list of this institution. */
   class_account: boolean
-  /** For a class account: the attempt whose password it has now, or is being given. Null when nobody holds its password. */
-  password_attempt: string | null
+  /**
+   * For a class account: the attempt whose password the account is KNOWN to
+   * have. Null when that is not known (nobody holds its password, or it was
+   * changed some other way, by the pupil for one).
+   */
+  current_attempt: string | null
 }
 
 const PAGE = 1000
@@ -552,10 +556,10 @@ export async function loadRoster(cohortId: string, institutionId: string): Promi
     const ids = members.slice(i, i + CHUNK).map((member) => member.user_id)
     const [usersRes, classRes] = await Promise.all([
       supabaseAdmin.from('users').select('id, full_name, email').in('id', ids),
-      supabaseAdmin.from('class_accounts').select('user_id, password_attempt').eq('institution_id', institutionId).in('user_id', ids),
+      supabaseAdmin.from('class_accounts').select('user_id, password_confirmed').eq('institution_id', institutionId).in('user_id', ids),
     ])
     if (usersRes.error || !usersRes.data || classRes.error || !classRes.data) return null
-    const classIds = new Map(classRes.data.map((row) => [row.user_id, row.password_attempt]))
+    const classIds = new Map(classRes.data.map((row) => [row.user_id, row.password_confirmed]))
     const byId = new Map(usersRes.data.map((user) => [user.id, user]))
     for (const member of members.slice(i, i + CHUNK)) {
       const user = byId.get(member.user_id)
@@ -567,7 +571,7 @@ export async function loadRoster(cohortId: string, institutionId: string): Promi
         status: member.status,
         joined_at: member.joined_at,
         class_account: classIds.has(member.user_id),
-        password_attempt: classIds.get(member.user_id) ?? null,
+        current_attempt: classIds.get(member.user_id) ?? null,
       })
     }
   }

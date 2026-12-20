@@ -299,6 +299,11 @@ describe('reading a class list', () => {
     expect(parseClassList('Jose\u0301 Silva').rows).toEqual(parseClassList('Jos\u00e9 Silva').rows)
     expect(parseClassList('Jose\u0301 Silva').rows[0].firstName).toHaveLength(4)
     expect(nameKey('Jose\u0301 Silva')).toBe(nameKey('Jos\u00e9 Silva'))
+    // And so is a name with a straight apostrophe or a curly one, or one kind of hyphen or another.
+    expect(nameKey('Mary O\u2019Neil')).toBe(nameKey("Mary O'Neil"))
+    expect(nameKey('Mary O\u2018Neil')).toBe(nameKey("Mary O'Neil"))
+    expect(nameKey('Mary\u2011Jane Obi')).toBe(nameKey('Mary-Jane Obi'))
+    expect(nameKey("Mary O'Neil")).not.toBe(nameKey('Mary ONeil'))
     // Nor does a heading word that is a person's name, standing alone.
     expect(names('Christian\nJunior\nChristian,Okafor\nChristian Junior\nAmina Bello')).toEqual([
       'Christian',
@@ -522,6 +527,8 @@ const db = vi.hoisted(() => {
     /** The sign-in service answers every "who is this?" with a fault of its own. */
     authDown: false,
     createUserCalls: 0,
+    /** The sign-in service refuses to change a password. */
+    failPasswordUpdate: false,
     nextId: 1,
     /** How far the database's clock is ahead of the real one, in milliseconds. */
     clockAhead: 0,
@@ -671,6 +678,8 @@ const db = vi.hoisted(() => {
       // The starting password counts as an attempt from the moment of enrolment.
       password_attempt: args.p_password_attempt ?? null,
       password_attempt_at: args.p_password_attempt ? Date.now() + state.clockAhead : null,
+      // Known to have this attempt's password: the account was made with it a moment ago.
+      password_confirmed: args.p_password_attempt ?? null,
     })
     return 'enrolled'
   }
@@ -707,6 +716,11 @@ const db = vi.hoisted(() => {
         record.password_attempt = args.p_attempt
         record.password_attempt_at = now
         return { data: 0, error: null }
+      }
+      if (name === 'confirm_class_password_attempt') {
+        const record = (state.tables.class_accounts || []).find((r) => r.user_id === args.p_user_id && r.password_attempt === args.p_attempt)
+        if (record) record.password_confirmed = args.p_attempt
+        return { data: !!record, error: null }
       }
       if (name !== 'enroll_class_account') return { data: null, error: { message: `unknown function ${name}` } }
       if (state.beforeEnroll) await state.beforeEnroll(args)
@@ -780,7 +794,10 @@ const db = vi.hoisted(() => {
         updateUserById: async (id: string, change: { password: string }) => {
           const user = state.authUsers.find((u) => u.id === id)
           if (!user) return { data: { user: null }, error: { message: 'not found' } }
+          if (state.failPasswordUpdate) return { data: { user: null }, error: { message: 'update refused' } }
           user.password = change.password
+          // What the database trigger does whenever a password changes: what was known is forgotten.
+          for (const record of state.tables.class_accounts || []) if (record.user_id === id) record.password_confirmed = null
           return { data: { user }, error: null }
         },
         deleteUser: async (id: string) => {
@@ -850,6 +867,7 @@ beforeEach(() => {
   db.state.authDown = false
   db.state.createUserCalls = 0
   db.state.clockAhead = 0
+  db.state.failPasswordUpdate = false
   db.state.beforeEnroll = null
   db.state.authUsers = []
   db.state.sessions = {}
@@ -963,6 +981,7 @@ describe('creating a class list', () => {
       // The starting password counts as an attempt, recorded with the enrolment and named on the slip.
       password_attempt: results[0].attempt,
       password_attempt_at: expect.any(Number),
+      password_confirmed: results[0].attempt,
     })
     // Each pass was used up.
     expect(db.state.tables.signup_passes).toEqual([])
@@ -1451,10 +1470,27 @@ describe('creating a class list', () => {
     // Later the colleague does replace it. The class then names the new attempt, so a page still
     // showing the first slip can tell it no longer works.
     db.state.clockAhead = 80_000
+    // First it fails: the sign-in service refuses the change. The request had begun (the database has
+    // its attempt in hand), but the password did not change, so the class still names the starting
+    // attempt and the teacher's slip is still good.
+    db.state.failPasswordUpdate = true
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect((await newPassword(staff.token, made.user_id)).status).toBe(500)
+    quiet.mockRestore()
+    db.state.failPasswordUpdate = false
+    expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(made.password)
+    expect(await currentAttempt()).toBe(made.attempt)
+
+    db.state.clockAhead = 160_000
     const replaced = await (await newPassword(staff.token, made.user_id)).json()
     expect(replaced.attempt).toMatch(/^[0-9a-f-]{36}$/)
     expect(replaced.attempt).not.toBe(made.attempt)
     expect(await currentAttempt()).toBe(replaced.attempt)
+
+    // The pupil signs in and changes the password herself, in her profile. Nobody's slip is good now,
+    // and the class says so: it names no attempt for her.
+    await db.supabaseAdmin.auth.admin.updateUserById(made.user_id, { password: 'something-she-chose' })
+    expect(await currentAttempt()).toBeNull()
   })
 
   it('two requests for one pupil that cross: one account, and no password handed out that it does not have', async () => {

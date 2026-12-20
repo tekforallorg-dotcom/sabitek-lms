@@ -50,6 +50,7 @@ import {
   isUnsafeToLeave,
   leaveOut,
   retryResults,
+  sameNameLines,
   markSaved,
   reconcileSlips,
   replacePasswords,
@@ -422,9 +423,11 @@ describe('importing a class list', () => {
     const third = replacePasswords(key, COHORT, [pupil])
     const seventh = await nextCall(7)
     expect(attemptOf(seventh)).not.toBe(attemptOf(lostCall))
+    // (A refusal that does not say how long to wait, which the server never sends: it is simply a refusal.)
     seventh.respond(409, { error: 'A new password for this pupil was asked for a moment ago. Try again in 70 seconds.' })
     expect(await third).toEqual({ made: 0, failure: 'A new password for this pupil was asked for a moment ago. Try again in 70 seconds.' })
-    // Refused outright, so nothing changed: the slip is back, with the password that still works.
+    // Refused outright, so this request changed nothing: the slip is back. (Whether it is still good
+    // is for the class to say, the next time it is loaded.)
     expect(sessionOf(key).slips.map((slip) => slip.password).sort()).toEqual(['new-0', 'new-1'])
     expect(sessionOf(key).passwordUnknown).toEqual([])
     session = sessionOf(key)
@@ -814,20 +817,58 @@ describe('slips belong to the person who made them', () => {
     // The english slip no longer works: gone, and she is named. The slip made after the class was
     // asked for is newer than that class, and stays.
     expect(sessionOf(english).slips).toEqual([])
-    expect(sessionOf(english).replacedElsewhere).toEqual(['Pupil Number0'])
+    expect(sessionOf(english).replacedElsewhere).toEqual(['Pupil Number0 (pupil.number0@gss-wuse)'])
     expect(sessionOf(maths).slips.map((slip) => slip.password)).toEqual(['newest'])
     expect(sessionOf(maths).replacedElsewhere).toEqual([])
 
-    // The next load of the class knows the newest attempt: nothing changes. A class that does not
-    // list a pupil, or lists the same attempt, takes nothing away.
+    // The next load of the class knows the newest attempt: nothing changes.
     reconcileSlips(maths, slipsAsOf(), [{ user_id: 'id-Pupil-key-1', current_attempt: 'mine-2' }, { user_id: 'someone-else', current_attempt: 'x' }])
     expect(sessionOf(maths).slips.map((slip) => slip.password)).toEqual(['newest'])
-    // And one that names another attempt for her takes it away.
-    reconcileSlips(maths, slipsAsOf(), [{ user_id: 'id-Pupil-key-1', current_attempt: 'colleague-3' }])
+    // One that names NO attempt for her (she changed her password herself) takes the slip away.
+    reconcileSlips(maths, slipsAsOf(), [{ user_id: 'id-Pupil-key-1', current_attempt: null }])
     expect(sessionOf(maths).slips).toEqual([])
-    expect(sessionOf(maths).replacedElsewhere).toEqual(['Pupil Number1'])
+    expect(sessionOf(maths).replacedElsewhere).toEqual(['Pupil Number1 (pupil.number1@gss-wuse)'])
     forgetReplacedElsewhere(maths)
     expect(sessionOf(maths).replacedElsewhere).toEqual([])
+  })
+
+  it('a slip for a pupil who is no longer in this class cannot be checked here, and does not stay ready', async () => {
+    const person = someone()
+    const maths = sessionKey(person, 'cohort-maths')
+    const english = sessionKey(person, 'cohort-english')
+    const done = startImport(maths, 'cohort-maths', rows(2))
+    const first = await nextCall(1)
+    first.respond(201, { results: created(first).results.map((row, i) => ({ ...row, attempt: `start-${i}` })) })
+    await done
+    // The same person has a slip for another pupil in english.
+    const inEnglish = replacePasswords(english, 'cohort-english', [{ userId: 'pupil-e', name: 'Efe Okoro' }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'efe.okoro@gss-wuse', password: 'english-pw', attempt: 'english-1' })
+    await inEnglish
+
+    // The maths class is loaded. A colleague has taken the first pupil out of maths (after giving her
+    // another password); the class lists only the second.
+    reconcileSlips(maths, slipsAsOf(), [{ user_id: 'id-Pupil-key-1', current_attempt: 'start-1' }])
+    expect(sessionOf(maths).slips.map((slip) => slip.userId)).toEqual(['id-Pupil-key-1'])
+    expect(sessionOf(maths).leftClass).toEqual(['Pupil Number0 (pupil.number0@gss-wuse)'])
+    expect(sessionOf(maths).replacedElsewhere).toEqual([])
+    // The english slip is for a pupil the maths class says nothing about: it is not touched.
+    expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['english-pw'])
+    forgetReplacedElsewhere(maths)
+    expect(sessionOf(maths).leftClass).toEqual([])
+  })
+
+  it('the same-name question shows, for each name, the number the teacher is confirming against', () => {
+    expect(
+      sameNameLines([
+        { key: 'a', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', same_name_count: 1 },
+        { key: 'b', first_name: 'Chinedu', last_name: 'Okafor', status: 'already_in_class', same_name_count: 2 },
+        { key: 'c', first_name: 'Zainab', last_name: 'Musa', status: 'already_in_class', same_name_count: 0 },
+      ])
+    ).toEqual([
+      'Amina Bello: 1 pupil of this name is in the class already.',
+      'Chinedu Okafor: 2 pupils of this name are in the class already.',
+      'Zainab Musa: someone of this name is in the class with their own email address.',
+    ])
   })
 
   it('"another password was set a moment ago": the page waits its turn, says so, and then asks as a new attempt', async () => {

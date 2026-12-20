@@ -105,9 +105,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           sign_in_name: displaySignInName(member.email),
           status: member.status,
           joined_at: member.joined_at,
-          // Which attempt's password the account has now. A slip on the page is good only while
-          // it carries this. It is an id, not a secret: it gives no password without the server.
-          current_attempt: member.password_attempt,
+          // Which attempt's password the account is known to have. A slip on the page is good only
+          // while it carries this. It is an id, not a secret: it gives no password without the server.
+          current_attempt: member.current_attempt,
         }))
         .sort((a, b) => a.full_name.localeCompare(b.full_name)),
     })

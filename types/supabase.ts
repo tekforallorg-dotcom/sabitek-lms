@@ -618,6 +618,7 @@ export type Database = {
           name_key: string
           password_attempt: string | null
           password_attempt_at: string | null
+          password_confirmed: string | null
           user_id: string
         }
         Insert: {
@@ -629,6 +630,7 @@ export type Database = {
           name_key: string
           password_attempt?: string | null
           password_attempt_at?: string | null
+          password_confirmed?: string | null
           user_id: string
         }
         Update: {
@@ -640,6 +642,7 @@ export type Database = {
           name_key?: string
           password_attempt?: string | null
           password_attempt_at?: string | null
+          password_confirmed?: string | null
           user_id?: string
         }
         Relationships: [
@@ -5602,6 +5605,10 @@ export type Database = {
           quizzes_passed: number
           quizzes_total: number
         }[]
+      }
+      confirm_class_password_attempt: {
+        Args: { p_attempt: string; p_user_id: string }
+        Returns: boolean
       }
       enroll_class_account: {
         Args: {

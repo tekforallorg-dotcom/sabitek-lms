@@ -15,6 +15,7 @@ import {
   importList,
   leaveOut,
   retryResults,
+  sameNameLines,
   reconcileSlips,
   setAsideWaiting,
   dropSessions,
@@ -125,14 +126,23 @@ export default function ClassListPanel({
    * Load the class from the server, and check the slips on this page against it: a slip is good only
    * while the class says the pupil still has the password it came with. Returns whether it loaded.
    */
+  /** Requests for the class, counted: only the answer to the latest one may be shown. */
+  const requests = useRef(0)
   const loadClass = useCallback(
     async (stillWanted: () => boolean = () => true, forState?: string): Promise<boolean> => {
       // Slips that arrive after this moment may be newer than the class about to be asked for.
       const asOf = slipsAsOf()
+      const request = ++requests.current
       try {
         const res = await authFetch(`/api/cohorts/${cohortId}/class-list`)
         const json = await res.json().catch(() => null)
         if (!stillWanted()) return false
+        if (res.ok && request !== requests.current) {
+          // A later request for the class is out or has answered: this older class is not shown.
+          // It is still good for checking the slips that existed when it was asked for.
+          reconcileSlips(key, asOf, (json as ClassList).pupils)
+          return true
+        }
         if (!res.ok) {
           // The server says this person may not see this class list (any more): nothing made
           // here stays on their screen. Any other failure (the server or the connection had
@@ -260,7 +270,14 @@ export default function ClassListPanel({
   const [checking, setChecking] = useState(false)
   const checkSlipsFirst = async (): Promise<Session> => {
     setChecking(true)
-    const checked = await loadClass()
+    let checked = false
+    // If more slips arrive while the class is being fetched (an import still running), they were not
+    // part of that check: check again, a few times at most.
+    for (let round = 0; round < 3; round++) {
+      const before = slipsAsOf()
+      checked = await loadClass()
+      if (!checked || slipsAsOf() === before || sessionOf(key).slips.length === 0) break
+    }
     setChecking(false)
     if (!checked) toast.error('The slips could not be checked against the class just now. They are as they were when made.')
     // Let the page take off any slip the check found out of date before anything is printed.
@@ -512,7 +529,16 @@ export default function ClassListPanel({
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
             {skipped.length} {skipped.length === 1 ? 'name is' : 'names are'} already in this class, so no second account
-            was made: {skipped.map(nameOf).join(', ')}.
+            was made.
+          </p>
+          <ul className="space-y-1">
+            {sameNameLines(skipped).map((line, index) => (
+              <li key={`${index}-${line}`}>{line}</li>
+            ))}
+          </ul>
+          <p>
+            Saying they are different pupils is about the class as it is counted here. If someone adds another pupil of
+            the same name before yours is made, you will be asked again.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(skipped, true)}>
@@ -577,14 +603,26 @@ export default function ClassListPanel({
         </div>
       )}
 
+      {session.leftClass.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
+          <p>
+            {session.leftClass.length === 1 ? 'This pupil is' : 'These pupils are'} no longer in this class, so the slip
+            that was here cannot be checked and has been taken off: {session.leftClass.join(', ')}.
+          </p>
+          <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => forgetReplacedElsewhere(key)}>
+            OK
+          </Button>
+        </div>
+      )}
+
       {session.replacedElsewhere.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
-            {session.replacedElsewhere.length === 1 ? 'This pupil has' : 'These pupils have'} been given another
-            password since the slip on this page was made, so that slip no longer works and has been taken off:{' '}
-            {session.replacedElsewhere.join(', ')}. Whoever replaced it has the new one. If a slip for{' '}
+            {session.replacedElsewhere.length === 1 ? 'This pupil no longer has' : 'These pupils no longer have'} the
+            password on the slip that was here (someone gave them a new one, or they changed it themselves), so the slip
+            has been taken off: {session.replacedElsewhere.join(', ')}. If a slip for{' '}
             {session.replacedElsewhere.length === 1 ? 'them' : 'any of them'} was already printed or downloaded from
-            here, it does not work either.
+            here, it does not work either. A pupil who cannot sign in needs &quot;New password&quot; below.
           </p>
           <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => forgetReplacedElsewhere(key)}>
             OK

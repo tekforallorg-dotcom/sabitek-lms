@@ -14,6 +14,9 @@
 
 drop function if exists public.account_id_for_email(text);
 drop function if exists public.begin_class_password_attempt(uuid, uuid, integer);
+drop function if exists public.confirm_class_password_attempt(uuid, uuid);
+drop trigger if exists on_auth_user_class_password on auth.users;
+drop function if exists public.forget_class_password_on_change();
 drop function if exists public.remove_unenrolled_class_account(uuid);
 drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid);
 drop trigger if exists institution_members_no_class_accounts on public.institution_members;
@@ -31,14 +34,20 @@ begin
         import_key uuid not null,
         name_key text not null,
         created_by uuid,
-        created_at timestamptz not null
+        created_at timestamptz not null,
+        password_attempt uuid,
+        password_attempt_at timestamptz
       );
       alter table public.class_accounts_kept enable row level security;
       revoke all on table public.class_accounts_kept from anon, authenticated;
       grant select, insert, update, delete on table public.class_accounts_kept to service_role;
     end if;
-    insert into public.class_accounts_kept (user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at)
-    select user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at
+    -- Which password each account has is not kept: once the trigger that watches for changes is
+    -- gone, it can no longer be known. The attempt in hand is.
+    insert into public.class_accounts_kept (
+      user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at, password_attempt, password_attempt_at
+    )
+    select user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at, password_attempt, password_attempt_at
       from public.class_accounts
     on conflict (user_id) do nothing;
     drop table public.class_accounts;

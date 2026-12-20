@@ -129,8 +129,10 @@ export interface Session {
   rosterRevision: number
   /** A new password is waiting its turn: the server said another one for this pupil was set a moment ago. */
   passwordWait: { name: string; seconds: number } | null
-  /** Pupils whose slip was taken off the page because the class says they have since been given another password. */
+  /** Pupils whose slip was taken off the page because the class says the account no longer has that password. */
   replacedElsewhere: string[]
+  /** Pupils whose slip was taken off the page because they are no longer in this class, so it cannot be checked here. */
+  leftClass: string[]
 }
 
 export const EMPTY: Session = {
@@ -147,6 +149,7 @@ export const EMPTY: Session = {
   rosterRevision: 0,
   passwordWait: null,
   replacedElsewhere: [],
+  leftClass: [],
 }
 
 interface Live {
@@ -296,14 +299,22 @@ function withSlips(session: Session, made: Slip[]): Partial<Session> {
 export const slipsAsOf = (): number => revisions
 
 /**
- * The class as the server has it says which attempt's password each pupil has
- * now. A slip that carries another attempt no longer works (a colleague gave
- * the pupil a new password, or this person did from another page): it is taken
- * off the page, in every cohort this person has open, and the pupil is named
- * in `replacedElsewhere`.
+ * Check the slips against the class as the server has it. The class names, for
+ * each pupil, the attempt whose password the account is KNOWN to have (nothing,
+ * when it is not known: the pupil changed it, say). A slip is good only while
+ * it carries that attempt.
  *
- * `asOf` is `slipsAsOf()` taken BEFORE the class was asked for. A slip that
- * arrived after that may be newer than the class in hand, and is left alone.
+ *  - A slip that carries another attempt no longer works: it is taken off the
+ *    page, in every cohort this person has open, and the pupil is named in
+ *    `replacedElsewhere`.
+ *  - A slip in THIS cohort for a pupil the class does not list cannot be
+ *    checked here at all (the pupil was taken out of the class): it is taken
+ *    off too, and the pupil is named in `leftClass`. Slips in the person's
+ *    other cohorts are not touched for that: this class says nothing of them.
+ *
+ * `pupils` must be the whole class. `asOf` is `slipsAsOf()` taken BEFORE the
+ * class was asked for: a slip that arrived after that may be newer than the
+ * class in hand, and is left alone.
  */
 export function reconcileSlips(
   key: string,
@@ -311,36 +322,53 @@ export function reconcileSlips(
   pupils: Array<{ user_id: string; current_attempt?: string | null }>
 ): void {
   const current = new Map(pupils.map((pupil) => [pupil.user_id, pupil.current_attempt ?? null]))
-  const stale = (slip: Slip) =>
-    !!slip.userId &&
-    !!slip.attempt &&
-    current.has(slip.userId) &&
-    current.get(slip.userId) !== slip.attempt &&
-    (addedAt.get(slip) ?? 0) <= asOf
+  const judged = (slip: Slip) => !!slip.userId && (addedAt.get(slip) ?? 0) <= asOf
+  const stale = (slip: Slip) => judged(slip) && !!slip.attempt && current.has(slip.userId as string) && current.get(slip.userId as string) !== slip.attempt
   for (const [otherKey, other] of sessionsOfPerson(key)) {
-    const gone = other.session.slips.filter(stale)
-    const goneHeld = other.session.onHold.filter((held) => stale(held.slip))
+    const missing = (slip: Slip) => otherKey === key && judged(slip) && !current.has(slip.userId as string)
+    const gone = other.session.slips.filter((slip) => stale(slip) || missing(slip))
+    const goneHeld = other.session.onHold.filter((held) => stale(held.slip) || missing(held.slip))
     if (gone.length === 0 && goneHeld.length === 0) continue
     write(otherKey, other, (session) => {
       // If what was saved is all that is left, it stays saved; otherwise the set has changed.
       const stillSaved = slipsSaved(session)
       const revision = gone.length > 0 ? ++revisions : session.slipsRevision
-      const names = [...gone, ...goneHeld.map((held) => held.slip)].map((slip) => slip.name)
+      const all = [...gone, ...goneHeld.map((held) => held.slip)]
+      // Named with the sign-in name: two pupils of one name are not the same slip.
+      const called = (slip: Slip) => `${slip.name} (${slip.signInName})`
+      const replaced = all.filter((slip) => !missing(slip)).map(called)
+      const left = all.filter(missing).map(called)
       return {
         slips: session.slips.filter((slip) => !gone.includes(slip)),
         onHold: session.onHold.filter((held) => !goneHeld.includes(held)),
         slipsRevision: revision,
         savedRevision: stillSaved ? revision : session.savedRevision,
-        replacedElsewhere: [...session.replacedElsewhere.filter((name) => !names.includes(name)), ...names],
+        replacedElsewhere: [...session.replacedElsewhere.filter((name) => !replaced.includes(name)), ...replaced],
+        leftClass: [...session.leftClass.filter((name) => !left.includes(name)), ...left],
       }
     })
   }
 }
 
-/** The teacher has read the "given another password" notice. */
+/** The teacher has read the notices about slips taken off the page. */
 export function forgetReplacedElsewhere(key: string): void {
   const live = lives.get(key)
-  if (live) write(key, live, () => ({ replacedElsewhere: [] }))
+  if (live) write(key, live, () => ({ replacedElsewhere: [], leftClass: [] }))
+}
+
+/**
+ * What the teacher is told about pupils whose names are already in the class,
+ * one line each, with the number she is confirming against when she says "they
+ * are different pupils". That number is what is sent with the confirmation, so
+ * it must be on the screen.
+ */
+export function sameNameLines(rows: RowResult[]): string[] {
+  return rows.map((row) => {
+    const count = row.same_name_count ?? 0
+    const name = nameOf(row)
+    if (count === 0) return `${name}: someone of this name is in the class with their own email address.`
+    return `${name}: ${count} ${count === 1 ? 'pupil' : 'pupils'} of this name ${count === 1 ? 'is' : 'are'} in the class already.`
+  })
 }
 
 /**

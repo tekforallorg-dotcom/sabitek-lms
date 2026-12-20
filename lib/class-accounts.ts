@@ -449,8 +449,18 @@ export function fullName(row: ClassListRow): string {
 
 /** A name in the one form used to compare names: spaces tidied, lower-cased. Stored with each class account. */
 export function nameKey(name: string): string {
-  // The same letters written two ways (one "é", or "e" and an accent mark) are the same name.
-  return name.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
+  return (
+    name
+      // The same letters written two ways (one "é", or "e" and an accent mark) are the same name.
+      .normalize('NFC')
+      // So are the same name with a straight or a curly apostrophe, or one kind of hyphen or another:
+      // a spreadsheet writes O'Neil, a phone writes O’Neil.
+      .replace(/[’‘ʼ`´]/g, "'")
+      .replace(/[\u2010\u2011\u2012\u2013\u2014]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+  )
 }
 
 export function sameName(a: string, b: string): boolean {

@@ -220,6 +220,7 @@ create table public.class_accounts (
   created_at timestamptz not null default now(),
   password_attempt uuid,
   password_attempt_at timestamptz,
+  password_confirmed uuid,
   constraint class_accounts_import_key_unique unique (institution_id, import_key)
 );
 
@@ -230,7 +231,9 @@ comment on column public.class_accounts.import_key is
 comment on column public.class_accounts.name_key is
   'The pupil''s name as uploaded, lower-cased and tidied, used to spot the same pupil being added twice.';
 comment on column public.class_accounts.password_attempt is
-  'The attempt whose password this account has, or is being given. A slip is good only while it carries this attempt. See begin_class_password_attempt.';
+  'The attempt at a new password that is in hand for this pupil: it holds the pupil against other attempts while it may be running. It says nothing about which password the account has. See begin_class_password_attempt.';
+comment on column public.class_accounts.password_confirmed is
+  'The attempt whose password the account is KNOWN to have, or null when that is not known. Set when the server has made the account or changed its password; cleared whenever the password changes in any other way (the pupil changing it, for one). A slip is good only while it carries this attempt.';
 
 create index class_accounts_cohort_name_idx on public.class_accounts (cohort_id, name_key);
 create index class_accounts_created_by_idx on public.class_accounts (created_by);
@@ -245,14 +248,23 @@ grant select, insert, update, delete on table public.class_accounts to service_r
 do $restore$
 begin
   if to_regclass('public.class_accounts_kept') is not null then
-    insert into public.class_accounts (user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at)
+    -- While the migration was undone nothing watched for password changes, so which password each
+    -- account has now is not known: password_confirmed comes back null, and any slip still on a
+    -- page is treated as unverified. The attempt in hand comes back as it was.
+    insert into public.class_accounts (
+      user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at,
+      password_attempt, password_attempt_at, password_confirmed
+    )
     select k.user_id,
            k.institution_id,
            (select c.id from public.cohorts c where c.id = k.cohort_id),
            k.import_key,
            k.name_key,
            (select u.id from public.users u where u.id = k.created_by),
-           k.created_at
+           k.created_at,
+           k.password_attempt,
+           k.password_attempt_at,
+           null
       from public.class_accounts_kept k
      where exists (select 1 from public.users u where u.id = k.user_id)
        and exists (select 1 from public.institutions i where i.id = k.institution_id)
@@ -381,12 +393,15 @@ begin
   );
 
   insert into class_accounts (
-    user_id, institution_id, cohort_id, import_key, name_key, created_by, password_attempt, password_attempt_at
+    user_id, institution_id, cohort_id, import_key, name_key, created_by,
+    password_attempt, password_attempt_at, password_confirmed
   )
   values (
     p_user_id, p_institution_id, p_cohort_id, p_import_key, p_name_key, p_actor,
     p_password_attempt,
-    case when p_password_attempt is null then null else clock_timestamp() end
+    case when p_password_attempt is null then null else clock_timestamp() end,
+    -- The account was made with this attempt's password a moment ago, by the request enrolling it.
+    p_password_attempt
   );
 
   return 'enrolled';
@@ -497,6 +512,62 @@ $function$;
 
 revoke execute on function public.begin_class_password_attempt(uuid, uuid, integer) from public, anon, authenticated;
 grant execute on function public.begin_class_password_attempt(uuid, uuid, integer) to service_role;
+
+-- The password an account is KNOWN to have.
+--
+-- begin_class_password_attempt (above) only orders attempts: it records the
+-- attempt in hand BEFORE the sign-in service has been asked, so it cannot say
+-- which password the account has. That is password_confirmed, kept by these two:
+--
+--  * Whenever an account's password changes, by ANY route (the pupil changing
+--    it in their profile, the sign-in service's own recovery, the server), what
+--    was known is forgotten.
+--  * When the server has changed the password for an attempt, it says so, and
+--    that attempt becomes the known one, provided it is still the one in hand.
+--
+-- So: a replacement that fails leaves what was known untouched (a working slip
+-- stays good); a pupil who changes their own password makes every slip stale;
+-- and the server's own change is known again one statement later.
+create function public.forget_class_password_on_change()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+begin
+  update class_accounts
+     set password_confirmed = null
+   where user_id = new.id
+     and password_confirmed is not null;
+  return null;
+end;
+$function$;
+
+revoke execute on function public.forget_class_password_on_change() from public, anon, authenticated;
+
+create trigger on_auth_user_class_password
+  after update on auth.users
+  for each row
+  when (old.encrypted_password is distinct from new.encrypted_password)
+  execute function public.forget_class_password_on_change();
+
+create function public.confirm_class_password_attempt(p_user_id uuid, p_attempt uuid)
+ returns boolean
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+begin
+  update class_accounts
+     set password_confirmed = p_attempt
+   where user_id = p_user_id
+     and password_attempt = p_attempt;
+  return found;
+end;
+$function$;
+
+revoke execute on function public.confirm_class_password_attempt(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.confirm_class_password_attempt(uuid, uuid) to service_role;
 
 create function public.account_id_for_email(p_email text)
  returns uuid

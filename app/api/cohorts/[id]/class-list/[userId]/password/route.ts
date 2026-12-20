@@ -46,6 +46,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  *    gives one password. If the answer is lost, the page asks again under the
  *    same attempt, and the two requests set the same password, whichever lands
  *    last.
+ *  - Which password the account is KNOWN to have is recorded separately, after
+ *    the sign-in service has accepted it (confirm_class_password_attempt), and
+ *    is forgotten whenever the password changes by any other route. A request
+ *    that fails here leaves it untouched.
  *  - The database remembers the attempt in hand for each pupil
  *    (begin_class_password_attempt). A request under ANOTHER attempt is refused
  *    until the one in hand can no longer be running (`ATTEMPT_WINDOW_SECONDS`,
@@ -116,6 +120,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password })
     if (error) {
       console.error('Class account password reset failed:', error.message)
+      return ApiErrors.internal('Could not set a new password. Please try again.')
+    }
+
+    // The account has this attempt's password now: say so, so that slips carrying it are good and
+    // slips carrying another are not. (The database forgot what it knew the moment the password
+    // changed.) If this cannot be written, nothing is known, and the page will not show the slip
+    // as good: the teacher is told to ask once more, under the same attempt.
+    const { error: confirmError } = await supabaseAdmin.rpc('confirm_class_password_attempt', { p_user_id: userId, p_attempt: attempt })
+    if (confirmError) {
+      console.error('Class account password attempt not confirmed:', confirmError.message)
       return ApiErrors.internal('Could not set a new password. Please try again.')
     }
 
