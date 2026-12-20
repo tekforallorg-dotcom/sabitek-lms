@@ -3,6 +3,8 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { sendStreakReminderEmail, sendCohortReminderEmail, sendProgramCompletionEmail } from '@/lib/email'
 import { computeProgramCourseStates } from '@/lib/access/program-sequence'
 import { notify } from '@/lib/notifications'
+import { isClassEmail } from '@/lib/class-accounts'
+import { collectStreakRecipients } from '@/lib/nudge-recipients'
 
 // Streaks are tracked in Africa/Lagos time (WAT, UTC+1) so "today" and
 // "yesterday" must be derived in that zone, never from the server clock.
@@ -39,11 +41,26 @@ export async function GET(request: NextRequest) {
 
     // Genuinely-about-to-break streaks only: active (>= 3) and last studied
     // yesterday. Studied-today rows are already safe; older rows already broke.
-    const { data: streaks, error: streaksError } = await supabaseAdmin
-      .from('study_streaks')
-      .select('user_id, current_streak, last_study_date')
-      .gte('current_streak', 3)
-      .eq('last_study_date', yesterday)
+    // Read a page at a time, leaving out people with no mailbox before the run's
+    // allowance is counted (see lib/nudge-recipients.ts).
+    const {
+      recipients,
+      lookupFailures,
+      error: streaksError,
+    } = await collectStreakRecipients({
+      max: MAX_PER_RUN,
+      streakPage: (afterUserId, limit) => {
+        const page = supabaseAdmin
+          .from('study_streaks')
+          .select('user_id, current_streak')
+          .gte('current_streak', 3)
+          .eq('last_study_date', yesterday)
+          .order('user_id')
+          .limit(limit)
+        return afterUserId ? page.gt('user_id', afterUserId) : page
+      },
+      people: (ids) => supabaseAdmin.from('users').select('id, email, full_name').in('id', ids),
+    })
 
     if (streaksError) {
       console.error('nudges: failed to load streaks:', streaksError)
@@ -86,7 +103,7 @@ export async function GET(request: NextRequest) {
               .select('email, full_name')
               .eq('id', m.user_id)
               .single()
-            if (!u?.email) continue
+            if (!u?.email || isClassEmail(u.email)) continue
             const r = await sendCohortReminderEmail({
               to: u.email,
               firstName: (u.full_name || 'there').split(' ')[0],
@@ -182,7 +199,7 @@ export async function GET(request: NextRequest) {
             .select('email, full_name')
             .eq('id', c.user_id)
             .single()
-          if (u?.email) {
+          if (u?.email && !isClassEmail(u.email)) {
             sendProgramCompletionEmail({
               to: u.email,
               firstName: (u.full_name || 'there').split(' ')[0],
@@ -201,59 +218,32 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ checked: 0, sent: 0, failed: 0 , cohort_reminded: cohortReminded, program_completions: completions })
     }
 
-    const rows = streaks || []
-    if (rows.length > MAX_PER_RUN) {
-      console.log(
-        `nudges: ${rows.length} eligible streaks, capping at ${MAX_PER_RUN} this run`
-      )
-    }
-    const batch = rows.slice(0, MAX_PER_RUN)
-
     let sent = 0
-    let failed = 0
+    let failed = lookupFailures
 
     // Sequential so a single failure never aborts the batch.
-    for (const streak of batch) {
+    for (const recipient of recipients) {
       try {
-        const { data: user, error: userError } = await supabaseAdmin
-          .from('users')
-          .select('email, full_name')
-          .eq('id', streak.user_id)
-          .maybeSingle()
-
-        if (userError) {
-          console.error(`nudges: failed to load user ${streak.user_id}:`, userError)
-          failed++
-          continue
-        }
-
-        const email = user?.email?.trim()
-        if (!email) {
-          // No email on file, nothing to send. Not a failure.
-          continue
-        }
-
-        const firstName = (user?.full_name || '').trim().split(/\s+/)[0] || 'there'
-
+        const firstName = (recipient.fullName || '').trim().split(/\s+/)[0] || 'there'
         const result = await sendStreakReminderEmail({
-          to: email,
+          to: recipient.email,
           firstName,
-          streakDays: streak.current_streak ?? 0,
+          streakDays: recipient.streakDays,
         })
 
         if (result.success) {
           sent++
         } else {
-          console.error(`nudges: send failed for ${streak.user_id}:`, result.error)
+          console.error(`nudges: send failed for ${recipient.userId}:`, result.error)
           failed++
         }
       } catch (err) {
-        console.error(`nudges: unexpected error for ${streak.user_id}:`, err)
+        console.error(`nudges: unexpected error for ${recipient.userId}:`, err)
         failed++
       }
     }
 
-    return NextResponse.json({ checked: batch.length, sent, failed })
+    return NextResponse.json({ checked: recipients.length, sent, failed })
   } catch (error) {
     // Never surface a 500 for partial failures; report what we can.
     console.error('nudges: unexpected error:', error)
