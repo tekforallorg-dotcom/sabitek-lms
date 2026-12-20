@@ -4,20 +4,47 @@
 -- sign in), but the app code that lists them and replaces their passwords
 -- needs "class_accounts", so roll the code back first.
 --
--- THIS DROPS "class_accounts": the record of which accounts are class
--- accounts, for which school, and their keys. Once pupils have been created,
--- copy that table somewhere first (it cannot be rebuilt from anything else),
--- or their passwords can no longer be replaced by their teachers. Accounts made by the
--- server (team-invite registration, organisation approval) go back to being
--- refused by the gate while public sign-up is off, as they were before.
+-- "class_accounts" is the record of which accounts are class accounts, for
+-- which school, and their keys. It cannot be rebuilt from anything else, so it
+-- is NOT thrown away: its rows are kept in "class_accounts_kept" (readable by
+-- the server only), and applying the migration again puts them back. Without
+-- them a pupil's working account would look like one nobody owns. Accounts made
+-- by the server (team-invite registration, organisation approval) go back to
+-- being refused by the gate while public sign-up is off, as they were before.
 
 drop function if exists public.account_id_for_email(text);
 drop function if exists public.begin_class_password_attempt(uuid, uuid, integer);
 drop function if exists public.remove_unenrolled_class_account(uuid);
-drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text);
+drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid);
 drop trigger if exists institution_members_no_class_accounts on public.institution_members;
 drop function if exists public.refuse_class_account_as_staff();
-drop table if exists public.class_accounts;
+
+-- Keep the records (see above), then drop the table.
+do $keep$
+begin
+  if to_regclass('public.class_accounts') is not null then
+    if to_regclass('public.class_accounts_kept') is null then
+      create table public.class_accounts_kept (
+        user_id uuid primary key,
+        institution_id uuid not null,
+        cohort_id uuid,
+        import_key uuid not null,
+        name_key text not null,
+        created_by uuid,
+        created_at timestamptz not null
+      );
+      alter table public.class_accounts_kept enable row level security;
+      revoke all on table public.class_accounts_kept from anon, authenticated;
+      grant select, insert, update, delete on table public.class_accounts_kept to service_role;
+    end if;
+    insert into public.class_accounts_kept (user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at)
+    select user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at
+      from public.class_accounts
+    on conflict (user_id) do nothing;
+    drop table public.class_accounts;
+  end if;
+end;
+$keep$;
 
 drop trigger if exists on_auth_user_class_email on auth.users;
 drop function if exists public.protect_class_account_email();

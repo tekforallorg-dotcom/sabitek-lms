@@ -29,6 +29,7 @@
  */
 import { authFetch, wasNotSent } from '@/lib/auth-fetch'
 import { nameKey } from '@/lib/class-accounts'
+import { unguessableUuid } from '@/lib/unguessable-uuid'
 
 /** Pupils per request. Must not be more than the route accepts. */
 export const BATCH = 10
@@ -49,8 +50,16 @@ export type RowResult = {
    * sent once in a request the server refused whole.
    */
   status: 'created' | 'already_created' | 'already_in_class' | 'class_full' | 'failed' | 'unanswered'
-  /** Set here only, on a pupil set aside when an import was stopped: the teacher had said same names are different pupils. */
+  /** Set here only, on a pupil who may be sent again: the teacher had said same names are different pupils. */
   allowSameName?: boolean
+  /**
+   * How many pupils of this name the class has. From the server with "already
+   * in class": it is what the teacher is shown, and what is sent back with
+   * "they are different pupils". Kept on a pupil who may be sent again.
+   */
+  same_name_count?: number
+  /** With `created`: the attempt the starting password counts as. Moved to the slip. */
+  attempt?: string | null
   user_id?: string
   sign_in_name?: string | null
   /** Only in the server's answer. It is moved to a slip and never kept on a result row. */
@@ -63,6 +72,8 @@ export interface PendingRow {
   firstName: string
   lastName: string
   allowSameName: boolean
+  /** With `allowSameName`: how many pupils of this name the teacher was shown when saying so. */
+  sameNameSeen?: number
 }
 
 /** A sign-in slip: what a pupil needs to get in. Shown once, then printed or downloaded. */
@@ -72,6 +83,12 @@ export interface Slip {
   password: string
   /** The pupil's account. A newer password for the same account replaces this slip wherever it is. */
   userId?: string
+  /**
+   * The attempt this password came from. The database records, for each pupil,
+   * the attempt whose password the account has now; a slip is good only while
+   * that is this one (see `reconcileSlips`).
+   */
+  attempt?: string
 }
 
 export interface Session {
@@ -103,6 +120,17 @@ export interface Session {
    * with whether each had been printed or downloaded. See `holdSlips`.
    */
   onHold: Array<{ slip: Slip; saved: boolean }>
+  /**
+   * Goes up whenever the class on the server may have changed through this
+   * person's work here (accounts made or found, a password replaced). Every
+   * panel showing this cohort loads the class again when it does, whichever
+   * panel started the work.
+   */
+  rosterRevision: number
+  /** A new password is waiting its turn: the server said another one for this pupil was set a moment ago. */
+  passwordWait: { name: string; seconds: number } | null
+  /** Pupils whose slip was taken off the page because the class says they have since been given another password. */
+  replacedElsewhere: string[]
 }
 
 export const EMPTY: Session = {
@@ -116,6 +144,9 @@ export const EMPTY: Session = {
   replacingFor: [],
   passwordUnknown: [],
   onHold: [],
+  rosterRevision: 0,
+  passwordWait: null,
+  replacedElsewhere: [],
 }
 
 interface Live {
@@ -248,12 +279,68 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const sameAccount = (slip: Slip, other: Slip) =>
   slip.signInName === other.signInName || (!!slip.userId && slip.userId === other.userId)
 
+/** When each slip was put on the page, as a value of `revisions`. */
+const addedAt = new WeakMap<Slip, number>()
+
 function withSlips(session: Session, made: Slip[]): Partial<Session> {
   if (made.length === 0) return {}
+  const revision = ++revisions
+  for (const slip of made) addedAt.set(slip, revision)
   return {
     slips: [...session.slips.filter((slip) => !made.some((one) => sameAccount(slip, one))), ...made],
-    slipsRevision: ++revisions,
+    slipsRevision: revision,
   }
+}
+
+/** A mark of "now" among slips: pass it to `reconcileSlips` with a class that was asked for after this. */
+export const slipsAsOf = (): number => revisions
+
+/**
+ * The class as the server has it says which attempt's password each pupil has
+ * now. A slip that carries another attempt no longer works (a colleague gave
+ * the pupil a new password, or this person did from another page): it is taken
+ * off the page, in every cohort this person has open, and the pupil is named
+ * in `replacedElsewhere`.
+ *
+ * `asOf` is `slipsAsOf()` taken BEFORE the class was asked for. A slip that
+ * arrived after that may be newer than the class in hand, and is left alone.
+ */
+export function reconcileSlips(
+  key: string,
+  asOf: number,
+  pupils: Array<{ user_id: string; current_attempt?: string | null }>
+): void {
+  const current = new Map(pupils.map((pupil) => [pupil.user_id, pupil.current_attempt ?? null]))
+  const stale = (slip: Slip) =>
+    !!slip.userId &&
+    !!slip.attempt &&
+    current.has(slip.userId) &&
+    current.get(slip.userId) !== slip.attempt &&
+    (addedAt.get(slip) ?? 0) <= asOf
+  for (const [otherKey, other] of sessionsOfPerson(key)) {
+    const gone = other.session.slips.filter(stale)
+    const goneHeld = other.session.onHold.filter((held) => stale(held.slip))
+    if (gone.length === 0 && goneHeld.length === 0) continue
+    write(otherKey, other, (session) => {
+      // If what was saved is all that is left, it stays saved; otherwise the set has changed.
+      const stillSaved = slipsSaved(session)
+      const revision = gone.length > 0 ? ++revisions : session.slipsRevision
+      const names = [...gone, ...goneHeld.map((held) => held.slip)].map((slip) => slip.name)
+      return {
+        slips: session.slips.filter((slip) => !gone.includes(slip)),
+        onHold: session.onHold.filter((held) => !goneHeld.includes(held)),
+        slipsRevision: revision,
+        savedRevision: stillSaved ? revision : session.savedRevision,
+        replacedElsewhere: [...session.replacedElsewhere.filter((name) => !names.includes(name)), ...names],
+      }
+    })
+  }
+}
+
+/** The teacher has read the "given another password" notice. */
+export function forgetReplacedElsewhere(key: string): void {
+  const live = lives.get(key)
+  if (live) write(key, live, () => ({ replacedElsewhere: [] }))
 }
 
 /**
@@ -314,7 +401,13 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pupils: batch.map((row) => ({ first_name: row.firstName, last_name: row.lastName, key: row.key })),
+          pupils: batch.map((row) => ({
+            first_name: row.firstName,
+            last_name: row.lastName,
+            key: row.key,
+            // "They are different pupils" covers the class as the teacher was shown it.
+            ...(allowSameName ? { same_name_seen: row.sameNameSeen ?? 0 } : {}),
+          })),
           allow_same_name: allowSameName,
         }),
         signal: live.controller.signal,
@@ -362,6 +455,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
         signInName: row.sign_in_name as string,
         password: row.password as string,
         userId: row.user_id,
+        ...(row.attempt ? { attempt: row.attempt } : {}),
       }))
     created += fresh.length
     done += answered.size
@@ -369,10 +463,16 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
     const kept = answers.map((row) => {
       const copy = { ...row }
       delete copy.password
+      delete copy.attempt
       // The server's "failed" does not say whether an account was left behind.
       if (!SETTLED.has(copy.status)) copy.status = 'unanswered'
-      // A pupil who may be sent again keeps "these are different pupils".
-      if (allowSameName && copy.status !== 'created') copy.allowSameName = true
+      // A pupil who may be sent again as she was keeps "these are different pupils", with the number
+      // the teacher was shown. One the server says is in a class that has changed does not: the
+      // teacher is shown the class as it is now (`same_name_count` from the server) and asked again.
+      if (allowSameName && (copy.status === 'unanswered' || copy.status === 'class_full')) {
+        copy.allowSameName = true
+        copy.same_name_count = batch.find((sent) => sent.key === row.key)?.sameNameSeen ?? 0
+      }
       return copy
     })
 
@@ -381,11 +481,13 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
       results: [...session.results.filter((row) => !answered.has(row.key)), ...kept],
       pending: session.pending.filter((row) => !answered.has(row.key)),
       progress: { done, total },
+      // The class on the server has these pupils now: every panel on this cohort loads it again.
+      rosterRevision: session.rosterRevision + 1,
     }))
     if (!written) return { created }
   }
 
-  write(key, live, () => ({ progress: null }))
+  write(key, live, (session) => ({ progress: null, rosterRevision: session.rosterRevision + 1 }))
   return { created }
 }
 
@@ -426,7 +528,7 @@ export function setAsideWaiting(key: string): number {
           first_name: row.firstName,
           last_name: row.lastName,
           status: live.sent.has(row.key) ? 'unanswered' : 'failed',
-          ...(row.allowSameName ? { allowSameName: true } : {}),
+          ...(row.allowSameName ? { allowSameName: true, same_name_count: row.sameNameSeen ?? 0 } : {}),
         })
       ),
     ],
@@ -477,7 +579,13 @@ export function importList(
     // Known to have an account: not sent again, and their notice stays.
     if (same.status === 'already_created') continue
     resent.add(same.key)
-    rows.push({ key: same.key, firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: !!same.allowSameName })
+    rows.push({
+      key: same.key,
+      firstName: pupil.firstName,
+      lastName: pupil.lastName,
+      allowSameName: !!same.allowSameName,
+      ...(same.allowSameName ? { sameNameSeen: same.same_name_count ?? 0 } : {}),
+    })
   }
   write(key, live, (session) => ({ results: session.results.filter((row) => unsettled(row) && !resent.has(row.key)) }))
   return startImport(key, cohortId, rows)
@@ -509,6 +617,8 @@ export function retryResults(
       firstName: row.first_name,
       lastName: row.last_name,
       allowSameName: allowSameName || !!row.allowSameName,
+      // The number the teacher was shown: from the server's "already in class", or kept from before.
+      ...(allowSameName || row.allowSameName ? { sameNameSeen: row.same_name_count ?? 0 } : {}),
     }))
   )
 }
@@ -649,7 +759,7 @@ function passwordKnown(key: string, userId: string): void {
  * (the server makes it wait if the old one could still be running).
  */
 const unsureAttempts = new Map<string, string>()
-const attemptFor = (person: string, userId: string) => unsureAttempts.get(`${person}:${userId}`) ?? globalThis.crypto.randomUUID()
+const attemptFor = (person: string, userId: string) => unsureAttempts.get(`${person}:${userId}`) ?? unguessableUuid()
 
 /**
  * Give pupils a new password, one after another, through the checked password
@@ -712,7 +822,7 @@ export async function replacePasswords(
     for (const pupil of mine) {
       if (!isLive(key, live)) break
       let waits = 0
-      const attempt = attemptFor(person, pupil.userId)
+      let attempt = attemptFor(person, pupil.userId)
       /** No clear answer: the password may have changed, now or when the request finishes on the server. */
       const unsure = () => {
         changed.add(pupil.userId)
@@ -746,11 +856,32 @@ export async function replacePasswords(
           if (!isLive(key, live)) break
           continue
         }
+        if (res.status === 409 && typeof json?.wait_seconds === 'number' && waits < MAX_WAITS) {
+          // Another attempt for this pupil is in hand on the server (a colleague's, this person's
+          // from another page, or the one just answered). This request changed nothing. Whatever
+          // attempt it went out under is finished with: the next goes out as a new one, when the
+          // server says the other can no longer be running. The page says it is waiting.
+          waits++
+          unsureAttempts.delete(`${person}:${pupil.userId}`)
+          attempt = unguessableUuid()
+          for (let left = Math.min(90, Math.max(1, Math.ceil(json.wait_seconds))); left > 0; left--) {
+            if (!write(key, live, () => ({ passwordWait: { name: pupil.name, seconds: left } }))) break
+            await sleep(1000)
+          }
+          if (!write(key, live, () => ({ passwordWait: null }))) break
+          continue
+        }
         if (!res.ok || !json?.password) {
           failure = json?.error || 'Could not set a new password'
           break
         }
-        const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password, userId: pupil.userId }
+        const slip: Slip = {
+          name: pupil.name,
+          signInName: json.sign_in_name,
+          password: json.password,
+          userId: pupil.userId,
+          ...(typeof json.attempt === 'string' ? { attempt: json.attempt } : {}),
+        }
         changed.add(pupil.userId)
         unsureAttempts.delete(`${person}:${pupil.userId}`)
         write(key, live, (session) => ({
@@ -768,6 +899,9 @@ export async function replacePasswords(
   } finally {
     // Whatever this run still holds (it stopped early, or was dropped) is given back. Never more.
     for (const id of [...held]) release(id)
+    // Passwords may have changed on the server: every panel on this cohort loads the class again,
+    // and a slip that came back is checked against it.
+    write(key, live, (session) => ({ passwordWait: null, rosterRevision: session.rosterRevision + 1 }))
   }
   return { made, failure }
 }

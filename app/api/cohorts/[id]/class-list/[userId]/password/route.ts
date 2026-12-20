@@ -130,7 +130,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if (logError) console.error('Class list password entry not written:', logError.message, auth.user.id, userId)
 
     return NextResponse.json(
-      { user_id: userId, sign_in_name: displaySignInName(account.email), password },
+      { user_id: userId, sign_in_name: displaySignInName(account.email), password, attempt },
       { headers: { 'Cache-Control': 'no-store' } }
     )
   } catch (error) {

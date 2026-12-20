@@ -230,7 +230,7 @@ comment on column public.class_accounts.import_key is
 comment on column public.class_accounts.name_key is
   'The pupil''s name as uploaded, lower-cased and tidied, used to spot the same pupil being added twice.';
 comment on column public.class_accounts.password_attempt is
-  'The attempt at a new password that is in hand for this pupil. See begin_class_password_attempt.';
+  'The attempt whose password this account has, or is being given. A slip is good only while it carries this attempt. See begin_class_password_attempt.';
 
 create index class_accounts_cohort_name_idx on public.class_accounts (cohort_id, name_key);
 create index class_accounts_created_by_idx on public.class_accounts (created_by);
@@ -238,6 +238,29 @@ create index class_accounts_created_by_idx on public.class_accounts (created_by)
 alter table public.class_accounts enable row level security;
 revoke all on table public.class_accounts from anon, authenticated;
 grant select, insert, update, delete on table public.class_accounts to service_role;
+
+-- If this migration was applied before and then undone, the undo kept the
+-- records (it cannot drop them: nothing else says which account is which
+-- pupil's). Put back every record whose account and school still exist.
+do $restore$
+begin
+  if to_regclass('public.class_accounts_kept') is not null then
+    insert into public.class_accounts (user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at)
+    select k.user_id,
+           k.institution_id,
+           (select c.id from public.cohorts c where c.id = k.cohort_id),
+           k.import_key,
+           k.name_key,
+           (select u.id from public.users u where u.id = k.created_by),
+           k.created_at
+      from public.class_accounts_kept k
+     where exists (select 1 from public.users u where u.id = k.user_id)
+       and exists (select 1 from public.institutions i where i.id = k.institution_id)
+    on conflict do nothing;
+    drop table public.class_accounts_kept;
+  end if;
+end;
+$restore$;
 
 -- A class account never holds a staff role, however the membership row is written
 -- (a server route, or the data API under the members rules).
@@ -267,15 +290,27 @@ create trigger institution_members_no_class_accounts
 
 -- ── 4. Putting a class account in its cohort ──
 
+-- p_same_name_seen: null when the teacher has not said "these are different
+--   pupils". Otherwise the number of pupils of this name in the class that the
+--   teacher was shown when saying so. If the class has a different number now
+--   (someone added one in between), the answer is 'same_name' again and the
+--   teacher is asked afresh: a confirmation covers the class as it was shown,
+--   not whatever it has become.
+-- p_password_attempt: the attempt the account's starting password counts as
+--   (see begin_class_password_attempt). Recording it here, in the same step as
+--   the enrolment, keeps anyone from replacing the password before the request
+--   that made the account has handed it to the teacher. Null for an account an
+--   earlier attempt made: nobody holds its password.
 create function public.enroll_class_account(
   p_user_id uuid,
   p_cohort_id uuid,
   p_institution_id uuid,
   p_import_key uuid,
   p_name_key text,
-  p_allow_same_name boolean,
+  p_same_name_seen integer,
   p_actor uuid,
-  p_sponsorship text
+  p_sponsorship text,
+  p_password_attempt uuid
 )
  returns text
  language plpgsql
@@ -285,6 +320,7 @@ as $function$
 declare
   v_limit integer;
   v_used integer;
+  v_same integer;
   v_constraint text;
 begin
   -- Hold the cohort's row: one pupil at a time is added to a class.
@@ -308,15 +344,18 @@ begin
   end if;
 
   -- An account belongs to one pupil. One that already has a class record was
-  -- enrolled by another request, under that request's key.
-  if exists (select 1 from class_accounts ca where ca.user_id = p_user_id) then
+  -- enrolled by another request, under that request's key. One that holds a
+  -- seat anywhere is in use, whatever its records say.
+  if exists (select 1 from class_accounts ca where ca.user_id = p_user_id)
+     or exists (select 1 from cohort_members cm where cm.user_id = p_user_id) then
     return 'taken';
   end if;
 
-  if not coalesce(p_allow_same_name, false) and exists (
-    select 1 from class_accounts ca
-     where ca.cohort_id = p_cohort_id and ca.name_key = p_name_key
-  ) then
+  select count(*)
+    into v_same
+    from class_accounts ca
+   where ca.cohort_id = p_cohort_id and ca.name_key = p_name_key;
+  if v_same > 0 and (p_same_name_seen is null or p_same_name_seen <> v_same) then
     return 'same_name';
   end if;
 
@@ -341,8 +380,14 @@ begin
     now()
   );
 
-  insert into class_accounts (user_id, institution_id, cohort_id, import_key, name_key, created_by)
-  values (p_user_id, p_institution_id, p_cohort_id, p_import_key, p_name_key, p_actor);
+  insert into class_accounts (
+    user_id, institution_id, cohort_id, import_key, name_key, created_by, password_attempt, password_attempt_at
+  )
+  values (
+    p_user_id, p_institution_id, p_cohort_id, p_import_key, p_name_key, p_actor,
+    p_password_attempt,
+    case when p_password_attempt is null then null else clock_timestamp() end
+  );
 
   return 'enrolled';
 exception
@@ -361,9 +406,9 @@ exception
 end;
 $function$;
 
-revoke execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text)
+revoke execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid)
   from public, anon, authenticated;
-grant execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, boolean, uuid, text)
+grant execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid)
   to service_role;
 
 -- ── 5. Helpers for the server ──

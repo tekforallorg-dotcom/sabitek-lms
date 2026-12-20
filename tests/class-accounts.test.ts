@@ -307,6 +307,10 @@ describe('reading a class list', () => {
       'Christian Junior',
       'Amina Bello',
     ])
+    // Initials in the first cell and a surname that can also be a heading word: two pupils, not a table.
+    expect(names('Ada,Obi\nS.N.,House\nJames,Green\nS.N.,Parent')).toEqual(['Ada Obi', 'S.N. House', 'James Green', 'S.N. Parent'])
+    // Beside a cell that is unmistakably a heading, "S.N." is still the serial-number heading.
+    expect(parseClassList('S.N.,Full Name\nAda,Obi').looksLikeRegister).toBe(true)
     // A full name may be made of nothing but words that can also be headings.
     expect(names('Ada Obi\nChristian Parent\nJames Green\nChristian House\nJunior Level')).toEqual([
       'Ada Obi',
@@ -638,11 +642,12 @@ const db = vi.hoisted(() => {
     if (!cohort || !program || program.institution_id !== args.p_institution_id) return 'no_cohort'
     const records = (tables.class_accounts ||= [])
     if (records.some((r) => r.institution_id === args.p_institution_id && r.import_key === args.p_import_key)) return 'same_key'
-    // An account belongs to one pupil.
-    if (records.some((r) => r.user_id === args.p_user_id)) return 'taken'
-    if (!args.p_allow_same_name && records.some((r) => r.cohort_id === args.p_cohort_id && r.name_key === args.p_name_key)) {
-      return 'same_name'
-    }
+    // An account belongs to one pupil; one that holds a seat anywhere is in use.
+    if (records.some((r) => r.user_id === args.p_user_id) || tables.cohort_members.some((m) => m.user_id === args.p_user_id)) return 'taken'
+    // "They are different pupils" covers the class as the teacher was shown it.
+    const same = records.filter((r) => r.cohort_id === args.p_cohort_id && r.name_key === args.p_name_key).length
+    if (same > 0 && (args.p_same_name_seen === null || args.p_same_name_seen === undefined || args.p_same_name_seen !== same)) return 'same_name'
+
     if (cohort.seat_limit !== null && cohort.seat_limit !== undefined) {
       const used = tables.cohort_members.filter((m) => m.cohort_id === args.p_cohort_id && SEATS.includes(m.status as string)).length
       if (used >= (cohort.seat_limit as number)) return 'class_full'
@@ -663,6 +668,9 @@ const db = vi.hoisted(() => {
       import_key: args.p_import_key,
       name_key: args.p_name_key,
       created_by: args.p_actor,
+      // The starting password counts as an attempt from the moment of enrolment.
+      password_attempt: args.p_password_attempt ?? null,
+      password_attempt_at: args.p_password_attempt ? Date.now() + state.clockAhead : null,
     })
     return 'enrolled'
   }
@@ -952,6 +960,9 @@ describe('creating a class list', () => {
       import_key: sent[0].key,
       name_key: 'amina bello',
       created_by: boss.id,
+      // The starting password counts as an attempt, recorded with the enrolment and named on the slip.
+      password_attempt: results[0].attempt,
+      password_attempt_at: expect.any(Number),
     })
     // Each pass was used up.
     expect(db.state.tables.signup_passes).toEqual([])
@@ -1188,9 +1199,24 @@ describe('creating a class list', () => {
       ['created', 'fatima.yusuf@gss-wuse'],
     ])
     // The teacher says they are different pupils. Same key as before: it never made an account.
-    const forced = await createList(boss.token, { pupils: [second[0]], allow_same_name: true })
+    expect(results[0].same_name_count).toBe(1)
+    // "They are different pupils" must say how many of that name the teacher was shown.
+    expect((await createList(boss.token, { pupils: [second[0]], allow_same_name: true })).status).toBe(400)
+    const forced = await createList(boss.token, { pupils: [{ ...second[0], same_name_seen: results[0].same_name_count }], allow_same_name: true })
     const made = (await forced.json()).results[0]
     expect(made).toMatchObject({ status: 'created', sign_in_name: 'amina.bello2@gss-wuse' })
+
+    // A confirmation covers the class as it was shown. The teacher reloads, sees ONE Amina still (the
+    // page is behind), sends a third key and confirms against one. The class has two: nothing is made,
+    // and the teacher is shown the class as it is now.
+    const [stale] = pupils('Amina Bello')
+    const again = (await (await createList(boss.token, { pupils: [{ ...stale, same_name_seen: 1 }], allow_same_name: true })).json()).results[0]
+    expect(again).toMatchObject({ status: 'already_in_class', same_name_count: 2 })
+    expect(classAccounts().filter((a) => a.email.startsWith('amina.bello'))).toHaveLength(2)
+    expect(db.state.tables.users.filter((u) => String(u.email).startsWith('amina.bello'))).toHaveLength(2)
+    // Shown two, and confirmed: a third Amina, on purpose.
+    const third = (await (await createList(boss.token, { pupils: [{ ...stale, same_name_seen: 2 }], allow_same_name: true })).json()).results[0]
+    expect(third).toMatchObject({ status: 'created', sign_in_name: 'amina.bello3@gss-wuse' })
     // A member who joined with their own email and has the same name is noticed too.
     const emailMember = person('Zainab Musa')
     db.state.tables.users.find((u) => u.id === emailMember.id)!.full_name = 'Zainab Musa'
@@ -1390,9 +1416,45 @@ describe('creating a class list', () => {
       expect(db.state.tables.class_accounts.some((r) => r.user_id === id)).toBe(false)
     }
     // An account that IS enrolled (another pupil of the same name) is never picked up either.
-    const twin = (await (await createList(boss.token, { pupils: pupils('Amina Bello'), allow_same_name: true })).json()).results[0]
+    const [another] = pupils('Amina Bello')
+    const twin = (await (await createList(boss.token, { pupils: [{ ...another, same_name_seen: 1 }], allow_same_name: true })).json()).results[0]
     expect(twin).toMatchObject({ status: 'created', sign_in_name: 'amina.bello5@gss-wuse' })
     expect(twin.user_id).not.toBe(row.user_id)
+
+    // An unfinished-looking account that holds a seat somewhere is in use: it is not picked up.
+    const seated = seed('chinedu.okafor@gss-wuse.class.sabitek.app', 'Chinedu Okafor', here)
+    db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: SECOND_COHORT, user_id: seated, status: 'active' })
+    const chinedu = (await (await createList(boss.token, { pupils: pupils('Chinedu Okafor') })).json()).results[0]
+    expect(chinedu).toMatchObject({ status: 'created', sign_in_name: 'chinedu.okafor2@gss-wuse' })
+    expect(chinedu.user_id).not.toBe(seated)
+    expect(db.state.authUsers.find((u) => u.id === seated)!.password).toBe('theirs')
+    expect(db.state.tables.cohort_members.filter((m) => m.user_id === seated)).toHaveLength(1)
+  })
+
+  it('a starting password is safe until it is handed over, and the class says which password each pupil has now', async () => {
+    const boss = admin()
+    const staff = teacher()
+    const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
+    expect(made.attempt).toMatch(/^[0-9a-f-]{36}$/)
+    const currentAttempt = async () => (await (await readList(staff.token)).json()).pupils[0].current_attempt
+    // The class names the attempt the pupil's password came from: the one on the slip just made.
+    expect(await currentAttempt()).toBe(made.attempt)
+
+    // A colleague asks for a new password while the import that made the account may still be running
+    // (the slip has not reached the teacher yet). Refused, with how long to wait; nothing is changed.
+    const early = await newPassword(staff.token, made.user_id)
+    expect(early.status).toBe(409)
+    expect((await early.json()).wait_seconds).toBeGreaterThan(60)
+    expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(made.password)
+    expect(await currentAttempt()).toBe(made.attempt)
+
+    // Later the colleague does replace it. The class then names the new attempt, so a page still
+    // showing the first slip can tell it no longer works.
+    db.state.clockAhead = 80_000
+    const replaced = await (await newPassword(staff.token, made.user_id)).json()
+    expect(replaced.attempt).toMatch(/^[0-9a-f-]{36}$/)
+    expect(replaced.attempt).not.toBe(made.attempt)
+    expect(await currentAttempt()).toBe(replaced.attempt)
   })
 
   it('two requests for one pupil that cross: one account, and no password handed out that it does not have', async () => {
@@ -1548,7 +1610,9 @@ describe('giving a pupil a new password', () => {
   async function onePupil() {
     const boss = admin()
     const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
-    return { boss, pupil: made as { user_id: string; password: string; sign_in_name: string } }
+    // Made a while ago: the import that made the account has handed its slip over long since.
+    db.state.clockAhead += 80_000
+    return { boss, pupil: made as { user_id: string; password: string; sign_in_name: string; attempt: string } }
   }
 
   it('one attempt gives one password, so a request that lands late sets the same one as its retry', async () => {
@@ -1584,10 +1648,10 @@ describe('giving a pupil a new password', () => {
     expect(accountOf('amina.bello@gss-wuse.class.sabitek.app')!.password).toBe(first.password)
 
     // Still refused just inside the time a request may run, plus a margin.
-    db.state.clockAhead = 70_000
+    db.state.clockAhead += 70_000
     expect((await newPassword(boss.token, pupil.user_id)).status).toBe(409)
     // After it, a new attempt goes through and gives a password of its own.
-    db.state.clockAhead = 76_000
+    db.state.clockAhead += 6_000
     const later = await (await newPassword(teacher.token, pupil.user_id)).json()
     expect(later.password).toMatch(/^[a-z]+-[a-z]+-[a-z]+-\d{3}$/)
     expect(later.password).not.toBe(first.password)
@@ -1676,7 +1740,8 @@ describe('giving a pupil a new password', () => {
     ]
     for (const [what, promote] of cases) {
       const made = (await (await createList(admin().token, { pupils: pupils(`Pupil ${what.length}${Math.random().toString(36).slice(2, 6)}`) })).json()).results[0]
-      // An ordinary pupil: fine.
+      // An ordinary pupil, made a while ago: fine.
+      db.state.clockAhead += 80_000
       expect((await newPassword(staff.token, made.user_id)).status, what).toBe(200)
       const before = db.state.authUsers.find((u) => u.id === made.user_id)!.password
       promote(made.user_id)

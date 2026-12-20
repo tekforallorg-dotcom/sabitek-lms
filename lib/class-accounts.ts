@@ -195,6 +195,10 @@ const isHeadingCell = (cell: string) => {
   return words.every((word) => HEADING_WORDS.has(word))
 }
 
+const isUnmistakableHeadingCell = (cell: string) => {
+  const words = headingWords(cell)
+  return words.length > 0 && words.every((word) => UNMISTAKABLE_HEADING_WORDS.has(word))
+}
 const DOTTED_SERIAL = /^s\s*\.\s*no?\.?$/i
 
 /**
@@ -208,8 +212,10 @@ function isHeadingRow(all: string[]): boolean {
   if (cells.length === 0) return false
   if (cells.every(isHeadingCell)) return true
   // "S.N" with a full stop is a serial-number heading only in front of other headings ("S.N, Boys,
-  // Girls"). Anywhere else it is a pupil's initials: "Okafor, S.N.".
-  if (cells.length > 1 && DOTTED_SERIAL.test(cells[0]) && cells.slice(1).every(isHeadingCell)) return true
+  // Girls"). Anywhere else it is a pupil's initials: "Okafor, S.N.". Beside ONE other cell it could
+  // be a pupil's initials and surname ("S.N., House"), so that cell must be unmistakably a heading.
+  if (cells.length > 2 && DOTTED_SERIAL.test(cells[0]) && cells.slice(1).every(isHeadingCell)) return true
+  if (cells.length === 2 && DOTTED_SERIAL.test(cells[0]) && isUnmistakableHeadingCell(cells[1])) return true
   return cells.some((cell) => isHeadingCell(cell) && headingWords(cell).some((word) => NAME_HEADING_WORDS.has(word)))
 }
 

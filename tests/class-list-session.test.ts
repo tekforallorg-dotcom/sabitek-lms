@@ -45,15 +45,18 @@ import {
   setAsideWaiting,
   dropSessions,
   forgetResults,
+  forgetReplacedElsewhere,
   importList,
   isUnsafeToLeave,
   leaveOut,
   retryResults,
   markSaved,
+  reconcileSlips,
   replacePasswords,
   sessionKey,
   sessionOf,
   signedInPersonChanged,
+  slipsAsOf,
   slipsSaved,
   startImport,
   type PendingRow,
@@ -255,12 +258,14 @@ describe('importing a class list', () => {
 
   it('the server\'s "failed" for a pupil is not a clear answer: she may have an account, and keeps "different pupils"', async () => {
     const key = sessionKey(someone(), COHORT)
-    const done = startImport(key, COHORT, [{ key: 'amina-2', firstName: 'Amina', lastName: 'Bello', allowSameName: true }])
+    const done = startImport(key, COHORT, [{ key: 'amina-2', firstName: 'Amina', lastName: 'Bello', allowSameName: true, sameNameSeen: 1 }])
     const first = await nextCall(1)
-    first.respond(200, { results: [{ ...first.body!.pupils[0], status: 'failed' }] })
+    // "They are different pupils" goes out with how many of that name the teacher was shown.
+    expect(first.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2', same_name_seen: 1 }], allow_same_name: true })
+    first.respond(200, { results: [{ key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'failed' }] })
     await done
     expect(sessionOf(key).results).toEqual([
-      { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true },
+      { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true, same_name_count: 1 },
     ])
     expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
     leaveOut(key, () => true)
@@ -268,10 +273,38 @@ describe('importing a class list', () => {
 
     const again = retryResults(key, COHORT, () => true)
     const second = await nextCall(2)
-    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2' }], allow_same_name: true })
-    second.respond(200, { results: [{ ...second.body!.pupils[0], status: 'already_created', user_id: 'id-amina-2', sign_in_name: 'amina.bello2@gss-wuse' }] })
+    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2', same_name_seen: 1 }], allow_same_name: true })
+    second.respond(200, { results: [{ key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'already_created', user_id: 'id-amina-2', sign_in_name: 'amina.bello2@gss-wuse' }] })
     await again
     expect(sessionOf(key).results.map((row) => row.status)).toEqual(['already_created'])
+  })
+
+  it('"they are different pupils" is sent with the number the teacher was shown, and is asked again if the class has changed', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, [{ key: 'amina-2', firstName: 'Amina', lastName: 'Bello', allowSameName: false }])
+    const first = await nextCall(1)
+    expect(first.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2' }], allow_same_name: false })
+    // The class has one Amina Bello.
+    first.respond(200, { results: [{ key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse', same_name_count: 1 }] })
+    await done
+
+    // The teacher says they are different pupils: sent back with the one she was shown.
+    const confirmed = retryResults(key, COHORT, (row) => row.status === 'already_in_class', true)
+    const second = await nextCall(2)
+    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2', same_name_seen: 1 }], allow_same_name: true })
+    // Meanwhile another request added a second Amina. The server does not stretch the confirmation.
+    second.respond(200, { results: [{ key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: null, same_name_count: 2 }] })
+    await confirmed
+    // She is shown the class as it is now, and has NOT kept her confirmation.
+    expect(sessionOf(key).results).toEqual([
+      { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: null, same_name_count: 2 },
+    ])
+    // Confirming again is a decision about two.
+    const again = retryResults(key, COHORT, (row) => row.status === 'already_in_class', true)
+    const third = await nextCall(3)
+    expect(third.body!.pupils).toEqual([{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2', same_name_seen: 2 }])
+    third.respond(201, created(third))
+    expect(await again).toEqual({ created: 1 })
   })
 
   it('a new list never resends a pupil known to have an account, and her notice outlives a stop', async () => {
@@ -405,8 +438,8 @@ describe('importing a class list', () => {
     const key = sessionKey(someone(), COHORT)
     // Two different pupils called Amina Bello (the teacher had said so), and Ada Obi behind them.
     const done = startImport(key, COHORT, [
-      { key: 'amina-1', firstName: 'Amina', lastName: 'Bello', allowSameName: true },
-      { key: 'amina-2', firstName: 'Amina', lastName: 'Bello', allowSameName: true },
+      { key: 'amina-1', firstName: 'Amina', lastName: 'Bello', allowSameName: true, sameNameSeen: 1 },
+      { key: 'amina-2', firstName: 'Amina', lastName: 'Bello', allowSameName: true, sameNameSeen: 1 },
       { key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false },
     ])
     const lost = await nextCall(1)
@@ -415,8 +448,8 @@ describe('importing a class list', () => {
     await done
     setAsideWaiting(key)
     expect(sessionOf(key).results).toEqual([
-      { key: 'amina-1', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true },
-      { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true },
+      { key: 'amina-1', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true, same_name_count: 1 },
+      { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'unanswered', allowSameName: true, same_name_count: 1 },
       { key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'failed' },
     ])
 
@@ -425,9 +458,9 @@ describe('importing a class list', () => {
     let made = 0
     const next = importList(key, COHORT, [{ firstName: 'AMINA', lastName: 'bello' }, { firstName: 'Tobi', lastName: 'Alade' }], () => `new-${++made}`)
     const amina = await nextCall(2)
-    expect(amina.body).toEqual({ pupils: [{ first_name: 'AMINA', last_name: 'bello', key: 'amina-1' }], allow_same_name: true })
+    expect(amina.body).toEqual({ pupils: [{ first_name: 'AMINA', last_name: 'bello', key: 'amina-1', same_name_seen: 1 }], allow_same_name: true })
     // Her account had been made by the request whose answer was lost.
-    amina.respond(200, { results: [{ ...amina.body!.pupils[0], status: 'already_created', user_id: 'id-amina-1', sign_in_name: 'amina.bello@gss-wuse' }] })
+    amina.respond(200, { results: [{ key: 'amina-1', first_name: 'AMINA', last_name: 'bello', status: 'already_created', user_id: 'id-amina-1', sign_in_name: 'amina.bello@gss-wuse' }] })
     const tobi = await nextCall(3)
     expect(tobi.body).toEqual({ pupils: [{ first_name: 'Tobi', last_name: 'Alade', key: 'new-1' }], allow_same_name: false })
     tobi.respond(201, created(tobi))
@@ -446,7 +479,7 @@ describe('importing a class list', () => {
     // Sending the other Amina again keeps "they are different pupils", though the page asks with false.
     const fourth = retryResults(key, COHORT, (row) => row.key === 'amina-2', false)
     const second = await nextCall(5)
-    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2' }], allow_same_name: true })
+    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2', same_name_seen: 1 }], allow_same_name: true })
     second.respond(201, created(second))
     expect(await fourth).toEqual({ created: 1 })
     expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-new-1', 'id-ada-1', 'id-amina-2'])
@@ -746,6 +779,99 @@ describe('slips belong to the person who made them', () => {
     await more
     setAsideWaiting(key)
     expect(sessionOf(key).results.find((row) => row.key === 'Later-key-0')!.status).toBe('failed')
+  })
+
+  it('a slip is good only while the class says the pupil still has the password it came with', async () => {
+    const person = someone()
+    const maths = sessionKey(person, 'cohort-maths')
+    const english = sessionKey(person, 'cohort-english')
+    // Two pupils made in maths; the server names the attempt each starting password counts as.
+    const done = startImport(maths, 'cohort-maths', rows(2))
+    const first = await nextCall(1)
+    first.respond(201, { results: created(first).results.map((row, i) => ({ ...row, attempt: `start-${i}` })) })
+    await done
+    expect(sessionOf(maths).slips.map((slip) => slip.attempt)).toEqual(['start-0', 'start-1'])
+    // And a slip for the first pupil in english too, from a replacement there.
+    const inEnglish = replacePasswords(english, 'cohort-english', [{ userId: 'id-Pupil-key-0', name: 'Pupil Number0' }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'pupil.number0@gss-wuse', password: 'from-english', attempt: 'english-1' })
+    await inEnglish
+    // (That replacement retired the maths slip for her: it carried the older password.)
+    expect(sessionOf(maths).slips.map((slip) => slip.attempt)).toEqual(['start-1'])
+    markSaved(maths, sessionOf(maths).slipsRevision)
+
+    // The class is loaded. A colleague has since given both pupils another password.
+    const asOf = slipsAsOf()
+    const theClass = [
+      { user_id: 'id-Pupil-key-0', current_attempt: 'colleague-0' },
+      { user_id: 'id-Pupil-key-1', current_attempt: 'colleague-1' },
+    ]
+    // While that class was on its way back, this page made a NEW password for the second pupil.
+    const newer = replacePasswords(maths, 'cohort-maths', [{ userId: 'id-Pupil-key-1', name: 'Pupil Number1' }])
+    ;(await nextCall(3)).respond(200, { sign_in_name: 'pupil.number1@gss-wuse', password: 'newest', attempt: 'mine-2' })
+    await newer
+
+    reconcileSlips(maths, asOf, theClass)
+    // The english slip no longer works: gone, and she is named. The slip made after the class was
+    // asked for is newer than that class, and stays.
+    expect(sessionOf(english).slips).toEqual([])
+    expect(sessionOf(english).replacedElsewhere).toEqual(['Pupil Number0'])
+    expect(sessionOf(maths).slips.map((slip) => slip.password)).toEqual(['newest'])
+    expect(sessionOf(maths).replacedElsewhere).toEqual([])
+
+    // The next load of the class knows the newest attempt: nothing changes. A class that does not
+    // list a pupil, or lists the same attempt, takes nothing away.
+    reconcileSlips(maths, slipsAsOf(), [{ user_id: 'id-Pupil-key-1', current_attempt: 'mine-2' }, { user_id: 'someone-else', current_attempt: 'x' }])
+    expect(sessionOf(maths).slips.map((slip) => slip.password)).toEqual(['newest'])
+    // And one that names another attempt for her takes it away.
+    reconcileSlips(maths, slipsAsOf(), [{ user_id: 'id-Pupil-key-1', current_attempt: 'colleague-3' }])
+    expect(sessionOf(maths).slips).toEqual([])
+    expect(sessionOf(maths).replacedElsewhere).toEqual(['Pupil Number1'])
+    forgetReplacedElsewhere(maths)
+    expect(sessionOf(maths).replacedElsewhere).toEqual([])
+  })
+
+  it('"another password was set a moment ago": the page waits its turn, says so, and then asks as a new attempt', async () => {
+    vi.useFakeTimers()
+    const key = sessionKey(someone(), COHORT)
+    const amina = { userId: 'pupil-a', name: 'Amina Bello' }
+    const done = replacePasswords(key, COHORT, [amina])
+    const first = await nextCall(1)
+    first.respond(409, { error: 'A new password for this pupil was asked for a moment ago. Try again in 3 seconds.', wait_seconds: 3 })
+    await vi.waitFor(() => expect(sessionOf(key).passwordWait).toEqual({ name: 'Amina Bello', seconds: 3 }))
+    expect(isUnsafeToLeave(sessionOf(key))).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sessionOf(key).passwordWait).toEqual({ name: 'Amina Bello', seconds: 2 })
+    await vi.advanceTimersByTimeAsync(2000)
+    const second = await nextCall(2)
+    // The attempt that was refused is finished with: this is a new one.
+    expect(attemptOf(second)).not.toBe(attemptOf(first))
+    expect(sessionOf(key).passwordWait).toBeNull()
+    second.respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'after-waiting', attempt: attemptOf(second) })
+    expect(await done).toEqual({ made: 1, failure: null })
+    expect(sessionOf(key).slips).toEqual([
+      { name: 'Amina Bello', signInName: 'amina.bello@gss-wuse', password: 'after-waiting', userId: 'pupil-a', attempt: attemptOf(second) },
+    ])
+  })
+
+  it('every panel on the cohort is told when the class on the server has changed', async () => {
+    const key = sessionKey(someone(), COHORT)
+    expect(sessionOf(key).rosterRevision).toBe(0)
+    const done = startImport(key, COHORT, rows(12))
+    const first = await nextCall(1)
+    first.respond(201, created(first))
+    const second = await nextCall(2)
+    // After the first batch, before the import has finished: the class already has ten pupils.
+    const afterFirst = sessionOf(key).rosterRevision
+    expect(afterFirst).toBeGreaterThan(0)
+    second.respond(201, created(second))
+    await done
+    const afterImport = sessionOf(key).rosterRevision
+    expect(afterImport).toBeGreaterThan(afterFirst)
+    // A replacement, whatever its outcome, also means the class should be looked at again.
+    const replace = replacePasswords(key, COHORT, [{ userId: 'id-Pupil-key-0', name: 'Pupil Number0' }])
+    ;(await nextCall(3)).respond(403, { error: 'No' })
+    await replace
+    expect(sessionOf(key).rosterRevision).toBeGreaterThan(afterImport)
   })
 
   it('a session dropped while a new password is on its way does not leave an old slip to come back elsewhere', async () => {

@@ -11,9 +11,11 @@ import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase,
 import {
   EMPTY,
   clearSlips,
+  forgetReplacedElsewhere,
   importList,
   leaveOut,
   retryResults,
+  reconcileSlips,
   setAsideWaiting,
   dropSessions,
   forgetResults,
@@ -22,12 +24,14 @@ import {
   sessionKey,
   sessionOf,
   signedInPersonChanged,
+  slipsAsOf,
   slipsSaved,
   startImport,
   subscribe,
   type RowResult,
+  type Session,
 } from '@/lib/class-list-session'
-import { unguessableName } from '@/lib/upload-name'
+import { unguessableUuid } from '@/lib/unguessable-uuid'
 
 interface Pupil {
   user_id: string
@@ -35,6 +39,8 @@ interface Pupil {
   sign_in_name: string
   status: string
   joined_at: string | null
+  /** The attempt whose password the account has now. A slip on this page is good only while it carries this. */
+  current_attempt?: string | null
 }
 
 interface ClassList {
@@ -102,40 +108,62 @@ export default function ClassListPanel({
   const [version, setVersion] = useState(0)
   const reload = useCallback(() => setVersion((current) => current + 1), [])
   /**
-   * The `version` the class on screen was loaded for. While it is behind (a load is on its way, or
-   * the last one failed), the class shown is from before the latest import: it must not be given a
+   * Which state of the class is wanted: this panel's own reloads, and the shared count that goes up
+   * whenever this person's work on this cohort changed the class (from this panel or another one
+   * that has since been taken off the screen).
+   */
+  const wanted = `${version}:${session.rosterRevision}`
+  /**
+   * The state the class on screen was loaded for. While it is behind (a load is on its way, or the
+   * last one failed), the class shown is from before the latest change: it must not be given a
    * count, or be called empty.
    */
-  const [loadedVersion, setLoadedVersion] = useState(-1)
-  const upToDate = loadedVersion === version
+  const [loadedFor, setLoadedFor] = useState('')
+  const upToDate = loadedFor === wanted
 
-  useEffect(() => {
-    let cancelled = false
-    const run = async () => {
+  /**
+   * Load the class from the server, and check the slips on this page against it: a slip is good only
+   * while the class says the pupil still has the password it came with. Returns whether it loaded.
+   */
+  const loadClass = useCallback(
+    async (stillWanted: () => boolean = () => true, forState?: string): Promise<boolean> => {
+      // Slips that arrive after this moment may be newer than the class about to be asked for.
+      const asOf = slipsAsOf()
       try {
         const res = await authFetch(`/api/cohorts/${cohortId}/class-list`)
         const json = await res.json().catch(() => null)
-        if (cancelled) return
+        if (!stillWanted()) return false
         if (!res.ok) {
           // The server says this person may not see this class list (any more): nothing made
           // here stays on their screen. Any other failure (the server or the connection had
           // a problem) says nothing about access, and their slips stay.
           if (res.status === 401 || res.status === 403) dropSessions((existing) => existing === key)
           setLoadError(json?.error || 'Could not load the class list')
-          return
+          return false
         }
         setLoadError(null)
         setList(json as ClassList)
-        setLoadedVersion(version)
+        if (forState !== undefined) setLoadedFor(forState)
+        reconcileSlips(key, asOf, (json as ClassList).pupils)
+        return true
       } catch {
-        if (!cancelled) setLoadError('Could not load the class list')
+        if (stillWanted()) setLoadError('Could not load the class list')
+        return false
       }
+    },
+    [cohortId, key]
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    const run = async () => {
+      await loadClass(() => !cancelled, wanted)
     }
     run()
     return () => {
       cancelled = true
     }
-  }, [cohortId, key, version])
+  }, [loadClass, wanted])
 
   /** The list is written surname first ("Bello Amina"). */
   const [lastNameFirst, setLastNameFirst] = useState(false)
@@ -224,10 +252,28 @@ export default function ClassListPanel({
     else if (made > 0) toast.success(`New password ready for ${pupil.full_name}`)
   }
 
-  const downloadSlips = () => {
+  /**
+   * Before slips leave the page (printed or downloaded) they are checked against the class once more.
+   * If the class cannot be loaded just now, the slips go out as they are, and the teacher is told
+   * they could not be checked.
+   */
+  const [checking, setChecking] = useState(false)
+  const checkSlipsFirst = async (): Promise<Session> => {
+    setChecking(true)
+    const checked = await loadClass()
+    setChecking(false)
+    if (!checked) toast.error('The slips could not be checked against the class just now. They are as they were when made.')
+    // Let the page take off any slip the check found out of date before anything is printed.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return sessionOf(key)
+  }
+
+  const downloadSlips = async () => {
+    const current = await checkSlipsFirst()
+    if (current.slips.length === 0) return
     const lines = [
       ['Name', 'Sign-in name', 'Password', 'Where'].map(csvCell).join(','),
-      ...slips.map((slip) => [slip.name, slip.signInName, slip.password, `${site}/auth/login`].map(csvCell).join(',')),
+      ...current.slips.map((slip) => [slip.name, slip.signInName, slip.password, `${site}/auth/login`].map(csvCell).join(',')),
     ]
     const url = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a')
@@ -235,13 +281,15 @@ export default function ClassListPanel({
     link.download = `class-list-${cohortName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`
     link.click()
     URL.revokeObjectURL(url)
-    markSaved(key, session.slipsRevision)
+    markSaved(key, current.slipsRevision)
   }
 
-  const printSlips = () => {
+  const printSlips = async () => {
+    const current = await checkSlipsFirst()
+    if (current.slips.length === 0) return
     // The slips as they stand now are what goes to the printer. The dialog can be cancelled, and more
     // slips can arrive while it is open, so only these count as saved, and only when the teacher says so.
-    const printing = session.slipsRevision
+    const printing = current.slipsRevision
     window.print()
     setAskPrinted(printing)
   }
@@ -518,6 +566,32 @@ export default function ClassListPanel({
         </div>
       )}
 
+      {session.passwordWait && (
+        <div className="flex items-center gap-4">
+          <SabiLoader size="sm" />
+          <span className="text-sm text-gray-700">
+            A password for {session.passwordWait.name} was set a moment ago, so the new one waits its turn:{' '}
+            {session.passwordWait.seconds} {session.passwordWait.seconds === 1 ? 'second' : 'seconds'}. Keep this page
+            open.
+          </span>
+        </div>
+      )}
+
+      {session.replacedElsewhere.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
+          <p>
+            {session.replacedElsewhere.length === 1 ? 'This pupil has' : 'These pupils have'} been given another
+            password since the slip on this page was made, so that slip no longer works and has been taken off:{' '}
+            {session.replacedElsewhere.join(', ')}. Whoever replaced it has the new one. If a slip for{' '}
+            {session.replacedElsewhere.length === 1 ? 'them' : 'any of them'} was already printed or downloaded from
+            here, it does not work either.
+          </p>
+          <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => forgetReplacedElsewhere(key)}>
+            OK
+          </Button>
+        </div>
+      )}
+
       {passwordUnknown.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
@@ -545,14 +619,14 @@ export default function ClassListPanel({
       {madeEarlier.length > 0 && !busy && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
-            {madeEarlier.length} {madeEarlier.length === 1 ? 'pupil was' : 'pupils were'} already created by an earlier
-            attempt, so no second account was made: {madeEarlier.map(nameOf).join(', ')}.
+            {madeEarlier.length} {madeEarlier.length === 1 ? 'pupil already has' : 'pupils already have'} an account
+            from an earlier attempt, so no second one was made: {madeEarlier.map(nameOf).join(', ')}.
           </p>
           <p>
-            Their passwords were shown to that attempt and cannot be shown again. If you do not have{' '}
-            {madeEarlier.length === 1 ? 'a slip for this pupil' : 'slips for these pupils'}, give{' '}
-            {madeEarlier.length === 1 ? 'them' : 'each'} a new password now. A password they already use would stop
-            working.
+            This page has no password for {madeEarlier.length === 1 ? 'them' : 'them'}, and a password is never shown
+            twice. If you do not have {madeEarlier.length === 1 ? 'a slip for this pupil' : 'slips for these pupils'},
+            give {madeEarlier.length === 1 ? 'them' : 'each'} a new password now. A password they already use would
+            stop working.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -590,11 +664,11 @@ export default function ClassListPanel({
               </span>
             </span>
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" size="sm" onClick={printSlips} className={`${primaryBtn} px-4`}>
+              <Button type="button" size="sm" disabled={checking} onClick={() => void printSlips()} className={`${primaryBtn} px-4`}>
                 <Printer className="w-4 h-4 mr-2" />
                 Print slips
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={downloadSlips} className={secondaryBtn}>
+              <Button type="button" variant="outline" size="sm" disabled={checking} onClick={() => void downloadSlips()} className={secondaryBtn}>
                 <Download className="w-4 h-4 mr-2" />
                 Download
               </Button>
@@ -733,13 +807,4 @@ export default function ClassListPanel({
       )}
     </div>
   )
-}
-
-/** A key for one pupil in one upload, in the form the server expects (a UUID), from the browser's own generator. */
-function unguessableUuid(): string {
-  const id = unguessableName()
-  if (id.includes('-')) return id
-  // Older phones give 32 hex characters: lay them out as a version-4 UUID.
-  const hex = `${id.slice(0, 12)}4${id.slice(13, 16)}8${id.slice(17)}`
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }

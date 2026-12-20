@@ -165,19 +165,29 @@ async function classAccount(email: string, name = 'Amina Bello'): Promise<string
 
 const enroll = async (
   userId: string,
-  options: { cohort?: string; institution?: string; key?: string; name?: string; allowSameName?: boolean } = {}
+  options: {
+    cohort?: string
+    institution?: string
+    key?: string
+    name?: string
+    /** "They are different pupils", and how many of that name the teacher was shown. */
+    sameNameSeen?: number | null
+    /** The attempt the starting password counts as. */
+    attempt?: string | null
+  } = {}
 ) =>
   (
     await one<{ result: string }>(
-      `select public.enroll_class_account($1, $2, $3, $4, $5, $6, $7, null) as result`,
+      `select public.enroll_class_account($1, $2, $3, $4, $5, $6::integer, $7, null, $8::uuid) as result`,
       [
         userId,
         options.cohort ?? school.cohort,
         options.institution ?? school.institution,
         options.key ?? crypto.randomUUID(),
         options.name ?? `name-${userId}`,
-        options.allowSameName ?? false,
+        options.sameNameSeen ?? null,
         staff,
+        options.attempt ?? null,
       ]
     )
   ).result
@@ -471,10 +481,51 @@ describe('after the migration', () => {
       const second = await classAccount(fresh('chidi'))
       expect(await enroll(first, { name: 'chidi okafor' })).toBe('enrolled')
       expect(await enroll(second, { name: 'chidi okafor' })).toBe('same_name')
-      expect(await enroll(second, { name: 'chidi okafor', allowSameName: true })).toBe('enrolled')
+      // The teacher was shown one pupil of that name and said this is another.
+      expect(await enroll(second, { name: 'chidi okafor', sameNameSeen: 1 })).toBe('enrolled')
       // The same name in another class is a different pupil.
       const third = await classAccount(fresh('chidi'))
       expect(await enroll(third, { name: 'chidi okafor', cohort: school.small })).toBe('enrolled')
+    })
+
+    it('"they are different pupils" covers the class as it was shown: if another was added since, the teacher is asked again', async () => {
+      const first = await classAccount(fresh('amara'))
+      const second = await classAccount(fresh('amara'))
+      const third = await classAccount(fresh('amara'))
+      expect(await enroll(first, { name: 'amara eze' })).toBe('enrolled')
+      // Two requests, both confirmed against a class with ONE Amara (the page was reloaded in between).
+      expect(await enroll(second, { name: 'amara eze', sameNameSeen: 1 })).toBe('enrolled')
+      // The class has two now. The second confirmation does not stretch to a third.
+      expect(await enroll(third, { name: 'amara eze', sameNameSeen: 1 })).toBe('same_name')
+      expect((await db.query(`select 1 from public.cohort_members where user_id = $1`, [third])).rows).toHaveLength(0)
+      // Shown two, and confirmed again: that is a decision about this class.
+      expect(await enroll(third, { name: 'amara eze', sameNameSeen: 2 })).toBe('enrolled')
+      // A number for a name nobody in the class has is no obstacle.
+      const other = await classAccount(fresh('solo'))
+      expect(await enroll(other, { name: 'solo pupil', sameNameSeen: 3 })).toBe('enrolled')
+    })
+
+    it('the starting password is recorded as an attempt with the enrolment, so nobody can replace it before it is handed over', async () => {
+      const pupil = await classAccount(fresh('starting'))
+      const starting = crypto.randomUUID()
+      expect(await enroll(pupil, { attempt: starting })).toBe('enrolled')
+      const record = await one<{ password_attempt: string; recent: boolean }>(
+        `select password_attempt, password_attempt_at > now() - interval '5 seconds' as recent from public.class_accounts where user_id = $1`,
+        [pupil]
+      )
+      expect(record).toEqual({ password_attempt: starting, recent: true })
+      const begin = async (attempt: string) =>
+        (await one<{ result: number }>(`select public.begin_class_password_attempt($1, $2, 75) as result`, [pupil, attempt])).result
+      // A colleague asks for a new password while the import that made the account is still running.
+      expect(await begin(crypto.randomUUID())).toBeGreaterThan(70)
+      // An account picked up from an earlier attempt has no attempt: nobody holds its password, nothing to wait for.
+      const adopted = await classAccount(fresh('adopted'))
+      expect(await enroll(adopted)).toBe('enrolled')
+      const none = await one<{ password_attempt: string | null; password_attempt_at: string | null }>(
+        `select password_attempt, password_attempt_at from public.class_accounts where user_id = $1`,
+        [adopted]
+      )
+      expect(none).toEqual({ password_attempt: null, password_attempt_at: null })
     })
 
     it('never goes past the seat limit', async () => {
@@ -545,11 +596,16 @@ describe('after the migration', () => {
       expect(record.name_key).toBe(`name-${pupil}`)
     })
 
-    it('a clash that is not a repeated key or account is passed on as a fault, not reported as an answer', async () => {
-      const pupil = await classAccount(fresh('clash'))
-      // It holds a seat in this cohort already, with no class record (not something the server does).
-      await db.query(`insert into public.cohort_members (cohort_id, user_id, status) values ($1, $2, 'active')`, [school.cohort, pupil])
-      await expect(enroll(pupil)).rejects.toThrow(/duplicate key|unique/)
+    it('an account that holds a seat anywhere is in use, whatever its records say: it is never enrolled as if it were new', async () => {
+      const pupil = await classAccount(fresh('seated'))
+      // It holds a seat in another cohort already, with no class record (another route put it there).
+      await db.query(`insert into public.cohort_members (cohort_id, user_id, status) values ($1, $2, 'active')`, [school.small, pupil])
+      expect(await enroll(pupil)).toBe('taken')
+      expect(await enroll(pupil, { cohort: school.small })).toBe('taken')
+      // Also when that seat has been given up: the account has been someone's.
+      await db.query(`update public.cohort_members set status = 'removed' where user_id = $1`, [pupil])
+      expect(await enroll(pupil)).toBe('taken')
+      expect((await db.query(`select 1 from public.class_accounts where user_id = $1`, [pupil])).rows).toHaveLength(0)
     })
 
     it('one attempt at a new password is in hand for a pupil at a time', async () => {
@@ -656,7 +712,7 @@ describe('after the migration', () => {
       const id = await classAccount(fresh('private'))
       for (const role of ['anon', 'authenticated']) {
         for (const sql of [
-          `select public.enroll_class_account('${id}', '${school.cohort}', '${school.institution}', gen_random_uuid(), 'x', false, '${staff}', null)`,
+          `select public.enroll_class_account('${id}', '${school.cohort}', '${school.institution}', gen_random_uuid(), 'x', null, '${staff}', null, null)`,
           `select * from public.class_accounts`,
           `select public.is_class_email('a@b.class.sabitek.app')`,
         ]) {
@@ -672,8 +728,18 @@ describe('after the migration', () => {
   })
 
   describe('undoing it', () => {
-    it('the rollback file puts the gate back as it was and removes everything this added', async () => {
+    it('the rollback file puts the gate back as it was and removes everything this added, but keeps the records', async () => {
+      const before = (await one<{ n: number }>(`select count(*)::int as n from public.class_accounts`)).n
+      expect(before).toBeGreaterThan(5)
       await db.exec(read('supabase/migrations/20261219_class_accounts_rollback.sql'))
+      // Which account is which pupil's cannot be rebuilt from anything else: the records are kept.
+      const kept = (await one<{ n: number }>(`select count(*)::int as n from public.class_accounts_kept`)).n
+      expect(kept).toBe(before)
+      for (const role of ['anon', 'authenticated']) {
+        await db.exec(`begin; set local role ${role};`)
+        await expect(db.query(`select * from public.class_accounts_kept`)).rejects.toThrow(/permission denied/)
+        await db.exec('rollback;')
+      }
       const gate = await one<{ body: string }>(
         `select prosrc as body from pg_proc where proname = 'enforce_signup_gate'`
       )
@@ -689,6 +755,20 @@ describe('after the migration', () => {
       await publicSignup(true)
       await adminCreate('after-rollback@example.org')
       await publicSignup(false)
+    })
+
+    it('applying the migration again puts the records back, so a pupil\'s account is never taken for one nobody owns', async () => {
+      const kept = await db.query<{ user_id: string; import_key: string }>(`select user_id, import_key from public.class_accounts_kept order by user_id`)
+      // One of the accounts has since been deleted altogether: its record has nothing to go back to.
+      const gone = kept.rows[0].user_id
+      await db.query(`delete from public.cohort_members where user_id = $1`, [gone])
+      await db.query(`delete from public.users where id = $1`, [gone])
+      await db.exec(read('supabase/migrations/20261219_class_accounts.sql'))
+      const back = await db.query<{ user_id: string; import_key: string }>(`select user_id, import_key from public.class_accounts order by user_id`)
+      expect(back.rows).toEqual(kept.rows.slice(1))
+      expect((await db.query(`select 1 from pg_class where relname = 'class_accounts_kept' and relnamespace = 'public'::regnamespace`)).rows).toHaveLength(0)
+      // A restored pupil is still a pupil: their account cannot be enrolled again as someone else.
+      expect(await enroll(back.rows[0].user_id, { name: 'someone else' })).toBe('taken')
     })
   })
 })

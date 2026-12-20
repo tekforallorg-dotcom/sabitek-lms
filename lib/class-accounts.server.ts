@@ -1,4 +1,4 @@
-import { createHmac, randomInt } from 'node:crypto'
+import { createHmac, randomInt, randomUUID } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { CLASS_EMAIL_DOMAIN, classEmail, isClassEmail, nameKey, signInNameBase, startingPassword } from '@/lib/class-accounts'
 import { issueSignupPass, withdrawSignupPass } from '@/lib/signup-pass.server'
@@ -249,8 +249,14 @@ async function unfinishedAccounts(
 }
 
 export type CreatedClassAccount =
-  /** `password` is null when the account was made by an earlier attempt: nobody holds its password, and none is set here. */
-  | { ok: true; userId: string; email: string; password: string | null }
+  /**
+   * `password` and `attempt` are null when the account was made by an earlier
+   * attempt: nobody holds its password, and none is set here. Otherwise
+   * `attempt` is the attempt the starting password counts as: the database
+   * recorded it with the enrolment, and a slip is good while the account still
+   * carries it.
+   */
+  | { ok: true; userId: string; email: string; password: string | null; attempt: string | null }
   | { ok: false; reason: 'class_full' | 'same_name' | 'same_key' | 'no_free_name' | 'failed'; leftBehind?: string }
 
 /**
@@ -285,7 +291,12 @@ export async function createClassAccount(input: {
   displayName: string
   nameKey: string
   importKey: string
-  allowSameName: boolean
+  /**
+   * Null unless the teacher has said this pupil and the pupils of the same name
+   * already in the class are different people; then, how many of them the
+   * teacher was shown. The database refuses if the class has another number now.
+   */
+  sameNameSeen: number | null
   school: string
   institutionId: string
   cohortId: string
@@ -296,17 +307,21 @@ export async function createClassAccount(input: {
   const names = await namesTaken(base, input.school)
   if (!names) return { ok: false, reason: 'failed' }
 
-  /** Ask the database to put this account in the cohort, under this pupil's key. */
-  const enrol = (userId: string) =>
+  /**
+   * Ask the database to put this account in the cohort, under this pupil's key. `attempt` is the
+   * attempt its starting password counts as, or null for an account whose password nobody holds.
+   */
+  const enrol = (userId: string, attempt: string | null) =>
     supabaseAdmin.rpc('enroll_class_account', {
       p_user_id: userId,
       p_cohort_id: input.cohortId,
       p_institution_id: input.institutionId,
       p_import_key: input.importKey,
       p_name_key: input.nameKey,
-      p_allow_same_name: input.allowSameName,
+      p_same_name_seen: input.sameNameSeen,
       p_actor: input.actorId,
       p_sponsorship: input.sponsorship,
+      p_password_attempt: attempt,
     })
   /**
    * The enrolment gave no answer. Was this account enrolled under THIS pupil's key all the same?
@@ -322,14 +337,14 @@ export async function createClassAccount(input: {
   const unfinished = await unfinishedAccounts(names.rows, input)
   if (!unfinished) return { ok: false, reason: 'failed' }
   for (const account of unfinished) {
-    const { data: outcome, error } = await enrol(account.userId)
+    const { data: outcome, error } = await enrol(account.userId, null)
     if (error) {
       console.error('Unfinished class account could not join the cohort:', error.message)
-      if (await enrolledUnderThisKey(account.userId)) return { ok: true, ...account, password: null }
+      if (await enrolledUnderThisKey(account.userId)) return { ok: true, ...account, password: null, attempt: null }
       // Not known to be enrolled. It is left as it is, for the next attempt.
       return { ok: false, reason: 'failed' }
     }
-    if (outcome === 'enrolled') return { ok: true, ...account, password: null }
+    if (outcome === 'enrolled') return { ok: true, ...account, password: null, attempt: null }
     // Another request enrolled this account for its own pupil in the same moment: look further.
     if (outcome === 'taken') continue
     // The class is full, the name is already in it, or the key has an account: nothing is made,
@@ -339,6 +354,8 @@ export async function createClassAccount(input: {
 
   // ── A new account ──
   const password = newStartingPassword()
+  // What its starting password counts as, among attempts at this pupil's password.
+  const attempt = randomUUID()
   for (const number of names.free) {
     const email = classEmail(base, number, input.school)
     const userId = await issueSignupPass(email, 'class_account')
@@ -376,14 +393,14 @@ export async function createClassAccount(input: {
       }
     }
 
-    const { data: outcome, error: enrollError } = await enrol(userId)
-    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password }
+    const { data: outcome, error: enrollError } = await enrol(userId, attempt)
+    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password, attempt }
 
     if (enrollError) {
       console.error('Class account could not join the cohort:', enrollError.message)
       // The pupil may have been enrolled all the same, if only the answer was lost.
       const mine = await enrolledUnderThisKey(userId)
-      if (mine) return { ok: true, userId, email, password }
+      if (mine) return { ok: true, userId, email, password, attempt }
       // No record yet, or it could not be read. The enrolment may still be finishing, so an
       // empty answer now proves nothing: the account is NOT removed. It is left alone and
       // written down. Sending the pupil again finds it, enrolled or unfinished.
@@ -404,6 +421,18 @@ export async function createClassAccount(input: {
   }
 
   return { ok: false, reason: 'no_free_name' }
+}
+
+/**
+ * How many pupils of this name the class has, counted the way the database
+ * counts them when it enrols one (class records of this cohort with this name
+ * key). This is the number shown to the teacher, and sent back with "they are
+ * different pupils". Null when it could not be read.
+ */
+export async function sameNameCount(cohortId: string, key: string): Promise<number | null> {
+  const { data, error } = await supabaseAdmin.from('class_accounts').select('user_id').eq('cohort_id', cohortId).eq('name_key', key).limit(1000)
+  if (error || !data) return null
+  return data.length
 }
 
 export interface ClassAccountRecord {
@@ -491,6 +520,8 @@ export interface RosterMember {
   joined_at: string | null
   /** Made from a class list of this institution. */
   class_account: boolean
+  /** For a class account: the attempt whose password it has now, or is being given. Null when nobody holds its password. */
+  password_attempt: string | null
 }
 
 const PAGE = 1000
@@ -521,10 +552,10 @@ export async function loadRoster(cohortId: string, institutionId: string): Promi
     const ids = members.slice(i, i + CHUNK).map((member) => member.user_id)
     const [usersRes, classRes] = await Promise.all([
       supabaseAdmin.from('users').select('id, full_name, email').in('id', ids),
-      supabaseAdmin.from('class_accounts').select('user_id').eq('institution_id', institutionId).in('user_id', ids),
+      supabaseAdmin.from('class_accounts').select('user_id, password_attempt').eq('institution_id', institutionId).in('user_id', ids),
     ])
     if (usersRes.error || !usersRes.data || classRes.error || !classRes.data) return null
-    const classIds = new Set(classRes.data.map((row) => row.user_id))
+    const classIds = new Map(classRes.data.map((row) => [row.user_id, row.password_attempt]))
     const byId = new Map(usersRes.data.map((user) => [user.id, user]))
     for (const member of members.slice(i, i + CHUNK)) {
       const user = byId.get(member.user_id)
@@ -536,6 +567,7 @@ export async function loadRoster(cohortId: string, institutionId: string): Promi
         status: member.status,
         joined_at: member.joined_at,
         class_account: classIds.has(member.user_id),
+        password_attempt: classIds.get(member.user_id) ?? null,
       })
     }
   }

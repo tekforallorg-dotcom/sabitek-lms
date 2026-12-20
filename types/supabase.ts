@@ -5606,11 +5606,12 @@ export type Database = {
       enroll_class_account: {
         Args: {
           p_actor: string
-          p_allow_same_name: boolean
           p_cohort_id: string
           p_import_key: string
           p_institution_id: string
           p_name_key: string
+          p_password_attempt: string | null
+          p_same_name_seen: number | null
           p_sponsorship: string | null
           p_user_id: string
         }

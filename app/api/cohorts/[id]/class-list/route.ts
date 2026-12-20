@@ -11,6 +11,7 @@ import {
   findClassAccountByKey,
   loadClassListContext,
   loadRoster,
+  sameNameCount,
   type ClassAccountRecord,
   type ClassListAccess,
 } from '@/lib/class-accounts.server'
@@ -34,14 +35,26 @@ const createSchema = z.object({
          * makes a second account.
          */
         key: z.string().uuid('Each pupil needs a key'),
+        /**
+         * With `allow_same_name`: how many pupils of this name the teacher was
+         * shown in the class when saying "they are different pupils".
+         */
+        same_name_seen: z.number().int().min(0).max(1000).optional(),
       })
     )
     .min(1, 'Add at least one pupil')
     .max(BATCH, `Send at most ${BATCH} pupils at a time`)
     .refine((pupils) => new Set(pupils.map((pupil) => pupil.key)).size === pupils.length, 'Each pupil needs their own key'),
-  /** Create the account even when a pupil with the same name is already in the class. */
+  /**
+   * Create the account even when a pupil with the same name is already in the
+   * class. Each pupil then says how many of that name the teacher was shown
+   * (`same_name_seen`): the confirmation covers the class as it was shown.
+   */
   allow_same_name: z.boolean().optional(),
-})
+}).refine(
+  (body) => !body.allow_same_name || body.pupils.every((pupil) => typeof pupil.same_name_seen === 'number'),
+  'Say how many pupils of the same name were shown'
+)
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -92,6 +105,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           sign_in_name: displaySignInName(member.email),
           status: member.status,
           joined_at: member.joined_at,
+          // Which attempt's password the account has now. A slip on the page is good only while
+          // it carries this. It is an id, not a secret: it gives no password without the server.
+          current_attempt: member.password_attempt,
         }))
         .sort((a, b) => a.full_name.localeCompare(b.full_name)),
     })
@@ -103,14 +119,15 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
 type Row = { key: string; first_name: string; last_name: string }
 type RowResult =
-  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string })
+  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string; attempt: string | null })
   /**
    * This key already made this pupil, in this cohort, for this person. No
    * password is shown or changed: it was shown once, to the request that made
    * the account. If that answer never arrived, the page offers "New password".
    */
   | (Row & { status: 'already_created'; user_id: string; sign_in_name: string })
-  | (Row & { status: 'already_in_class'; sign_in_name: string | null })
+  /** `same_name_count`: how many pupils of this name the class has; sent back with "they are different pupils". */
+  | (Row & { status: 'already_in_class'; sign_in_name: string | null; same_name_count: number })
   | (Row & { status: 'class_full' | 'failed' })
 
 /**
@@ -209,7 +226,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
       const sameName = namesInClass.find((entry) => entry.key === key)
       if (sameName && !allowSameName) {
-        results.push({ ...row, status: 'already_in_class', sign_in_name: sameName.signInName })
+        const count = await sameNameCount(cohortId, key)
+        if (count === null) {
+          results.push({ ...row, status: 'failed' })
+          continue
+        }
+        results.push({ ...row, status: 'already_in_class', sign_in_name: sameName.signInName, same_name_count: count })
         continue
       }
       if (cohort.seat_limit !== null && seatsUsed >= cohort.seat_limit) {
@@ -223,7 +245,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         displayName: name,
         nameKey: key,
         importKey: pupil.key,
-        allowSameName,
+        sameNameSeen: allowSameName ? (pupil.same_name_seen ?? 0) : null,
         school,
         institutionId: institution.id,
         cohortId,
@@ -249,6 +271,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           user_id: created.userId,
           sign_in_name: signInName,
           password: created.password,
+          attempt: created.attempt,
         })
         continue
       }
@@ -261,7 +284,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         const winner = await findClassAccountByKey(institution.id, pupil.key)
         results.push(winner ? await answerForExisting(row, winner, expected) : { ...row, status: 'failed' })
       } else if (created.reason === 'same_name') {
-        results.push({ ...row, status: 'already_in_class', sign_in_name: null })
+        // The database's word: the class has pupils of this name, and not the number the teacher
+        // confirmed (or none was confirmed). The teacher is shown the class as it is now.
+        const count = await sameNameCount(cohortId, key)
+        results.push(count === null ? { ...row, status: 'failed' } : { ...row, status: 'already_in_class', sign_in_name: null, same_name_count: count })
       } else if (created.reason === 'class_full') {
         results.push({ ...row, status: 'class_full' })
       } else {
