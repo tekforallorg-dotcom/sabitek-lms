@@ -250,13 +250,13 @@ async function unfinishedAccounts(
 
 export type CreatedClassAccount =
   /**
-   * `password` and `attempt` are null when the account was made by an earlier
+   * `password` and `revision` are null when the account was made by an earlier
    * attempt: nobody holds its password, and none is set here. Otherwise
-   * `attempt` is the attempt the starting password counts as: the database
-   * recorded it with the enrolment, and a slip is good while the account still
-   * carries it.
+   * `revision` is the revision of the starting password (0: the password has
+   * not changed since the account was enrolled). A slip is good while the
+   * class still names that revision for the pupil.
    */
-  | { ok: true; userId: string; email: string; password: string | null; attempt: string | null }
+  | { ok: true; userId: string; email: string; password: string | null; revision: number | null }
   | { ok: false; reason: 'class_full' | 'same_name' | 'same_key' | 'no_free_name' | 'failed'; leftBehind?: string }
 
 /**
@@ -340,11 +340,11 @@ export async function createClassAccount(input: {
     const { data: outcome, error } = await enrol(account.userId, null)
     if (error) {
       console.error('Unfinished class account could not join the cohort:', error.message)
-      if (await enrolledUnderThisKey(account.userId)) return { ok: true, ...account, password: null, attempt: null }
+      if (await enrolledUnderThisKey(account.userId)) return { ok: true, ...account, password: null, revision: null }
       // Not known to be enrolled. It is left as it is, for the next attempt.
       return { ok: false, reason: 'failed' }
     }
-    if (outcome === 'enrolled') return { ok: true, ...account, password: null, attempt: null }
+    if (outcome === 'enrolled') return { ok: true, ...account, password: null, revision: null }
     // Another request enrolled this account for its own pupil in the same moment: look further.
     if (outcome === 'taken') continue
     // The class is full, the name is already in it, or the key has an account: nothing is made,
@@ -354,8 +354,11 @@ export async function createClassAccount(input: {
 
   // ── A new account ──
   const password = newStartingPassword()
-  // What its starting password counts as, among attempts at this pupil's password.
+  // What its starting password counts as, among attempts at this pupil's password: recorded with
+  // the enrolment, it holds the pupil against a replacement until this request has handed the
+  // password over. The password's revision is 0.
   const attempt = randomUUID()
+  const revision = 0
   for (const number of names.free) {
     const email = classEmail(base, number, input.school)
     const userId = await issueSignupPass(email, 'class_account')
@@ -394,13 +397,13 @@ export async function createClassAccount(input: {
     }
 
     const { data: outcome, error: enrollError } = await enrol(userId, attempt)
-    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password, attempt }
+    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password, revision }
 
     if (enrollError) {
       console.error('Class account could not join the cohort:', enrollError.message)
       // The pupil may have been enrolled all the same, if only the answer was lost.
       const mine = await enrolledUnderThisKey(userId)
-      if (mine) return { ok: true, userId, email, password, attempt }
+      if (mine) return { ok: true, userId, email, password, revision }
       // No record yet, or it could not be read. The enrolment may still be finishing, so an
       // empty answer now proves nothing: the account is NOT removed. It is left alone and
       // written down. Sending the pupil again finds it, enrolled or unfinished.
@@ -423,16 +426,106 @@ export async function createClassAccount(input: {
   return { ok: false, reason: 'no_free_name' }
 }
 
+/** A pupil of the school who has a class account under the name being added. */
+export interface SameNamePupil {
+  user_id: string
+  sign_in_name: string
+  /** Holds a seat in the class the name is being added to. */
+  in_this_class: boolean
+}
+
 /**
- * How many pupils of this name the class has, counted the way the database
- * counts them when it enrols one (class records of this cohort with this name
- * key). This is the number shown to the teacher, and sent back with "they are
- * different pupils". Null when it could not be read.
+ * The people a teacher adding this name to this class has to think about.
+ *
+ * `count` is the database's own count (class_same_name_count): every class
+ * account of the school with the name, whichever class it was made in, and
+ * everyone who holds a seat in this class under the name, whatever kind of
+ * account they have. It is the number shown to the teacher, sent back with
+ * "this is a different pupil", and checked again by the database when the
+ * pupil is enrolled.
+ *
+ * `pupils` are the class accounts among them, so the teacher can say "this is
+ * the same pupil" and put that account in this class instead of making another.
+ *
+ * Null when it could not be read.
  */
-export async function sameNameCount(cohortId: string, key: string): Promise<number | null> {
-  const { data, error } = await supabaseAdmin.from('class_accounts').select('user_id').eq('cohort_id', cohortId).eq('name_key', key).limit(1000)
-  if (error || !data) return null
-  return data.length
+export async function sameNamePeople(
+  institutionId: string,
+  cohortId: string,
+  key: string
+): Promise<{ count: number; pupils: SameNamePupil[] } | null> {
+  const { data: count, error } = await supabaseAdmin.rpc('class_same_name_count', {
+    p_institution_id: institutionId,
+    p_cohort_id: cohortId,
+    p_name_key: key,
+  })
+  if (error || typeof count !== 'number') return null
+  if (count === 0) return { count: 0, pupils: [] }
+
+  const records = await supabaseAdmin.from('class_accounts').select('user_id').eq('institution_id', institutionId).eq('name_key', key).limit(20)
+  if (records.error || !records.data) return null
+  const ids = records.data.map((record) => record.user_id)
+  if (ids.length === 0) return { count, pupils: [] }
+  const [profiles, seats] = await Promise.all([
+    supabaseAdmin.from('users').select('id, email').in('id', ids),
+    supabaseAdmin
+      .from('cohort_members')
+      .select('user_id')
+      .eq('cohort_id', cohortId)
+      .in('status', [...SEAT_HOLDING_STATUSES])
+      .in('user_id', ids),
+  ])
+  if (profiles.error || !profiles.data || seats.error || !seats.data) return null
+  const here = new Set(seats.data.map((seat) => seat.user_id))
+  return {
+    count,
+    pupils: profiles.data
+      .filter((profile) => isClassEmail(profile.email))
+      .map((profile) => ({ user_id: profile.id, sign_in_name: profile.email ?? '', in_this_class: here.has(profile.id) }))
+      .sort((one, other) => one.sign_in_name.localeCompare(other.sign_in_name)),
+  }
+}
+
+/**
+ * Put a pupil who already has a class account of this school into this class,
+ * with that account: the teacher said "this is the same pupil". The account
+ * must be a class account of this school under the SAME name, so this cannot
+ * be used to put some other pupil in under a name of the caller's choosing.
+ * Nothing is made and no password is touched.
+ */
+export async function addExistingClassAccount(input: {
+  userId: string
+  nameKey: string
+  institutionId: string
+  cohortId: string
+  actorId: string
+  sponsorship: string | null
+}): Promise<{ ok: true; email: string } | { ok: false; reason: 'class_full' | 'failed' }> {
+  const [record, profile] = await Promise.all([
+    supabaseAdmin
+      .from('class_accounts')
+      .select('user_id, name_key')
+      .eq('user_id', input.userId)
+      .eq('institution_id', input.institutionId)
+      .maybeSingle(),
+    supabaseAdmin.from('users').select('email').eq('id', input.userId).maybeSingle(),
+  ])
+  if (record.error || !record.data || record.data.name_key !== input.nameKey) return { ok: false, reason: 'failed' }
+  if (profile.error || !profile.data?.email || !isClassEmail(profile.data.email)) return { ok: false, reason: 'failed' }
+
+  const { data: outcome, error } = await supabaseAdmin.rpc('add_class_account_to_cohort', {
+    p_user_id: input.userId,
+    p_cohort_id: input.cohortId,
+    p_institution_id: input.institutionId,
+    p_actor: input.actorId,
+    p_sponsorship: input.sponsorship,
+  })
+  if (error) {
+    console.error('Existing class account could not be added to the cohort:', error.message)
+    return { ok: false, reason: 'failed' }
+  }
+  if (outcome === 'added' || outcome === 'already_member') return { ok: true, email: profile.data.email }
+  return { ok: false, reason: outcome === 'class_full' ? 'class_full' : 'failed' }
 }
 
 export interface ClassAccountRecord {
@@ -521,11 +614,11 @@ export interface RosterMember {
   /** Made from a class list of this institution. */
   class_account: boolean
   /**
-   * For a class account: the attempt whose password the account is KNOWN to
+   * For a class account: the revision of the password the account is KNOWN to
    * have. Null when that is not known (nobody holds its password, or it was
    * changed some other way, by the pupil for one).
    */
-  current_attempt: string | null
+  current_revision: number | null
 }
 
 const PAGE = 1000
@@ -556,10 +649,17 @@ export async function loadRoster(cohortId: string, institutionId: string): Promi
     const ids = members.slice(i, i + CHUNK).map((member) => member.user_id)
     const [usersRes, classRes] = await Promise.all([
       supabaseAdmin.from('users').select('id, full_name, email').in('id', ids),
-      supabaseAdmin.from('class_accounts').select('user_id, password_confirmed').eq('institution_id', institutionId).in('user_id', ids),
+      supabaseAdmin
+        .from('class_accounts')
+        .select('user_id, password_changes, password_known_change')
+        .eq('institution_id', institutionId)
+        .in('user_id', ids),
     ])
     if (usersRes.error || !usersRes.data || classRes.error || !classRes.data) return null
-    const classIds = new Map(classRes.data.map((row) => [row.user_id, row.password_confirmed]))
+    // The password is known only while the count of changes is the one it was known at.
+    const classIds = new Map(
+      classRes.data.map((row) => [row.user_id, row.password_known_change === row.password_changes ? row.password_changes : null])
+    )
     const byId = new Map(usersRes.data.map((user) => [user.id, user]))
     for (const member of members.slice(i, i + CHUNK)) {
       const user = byId.get(member.user_id)
@@ -571,7 +671,7 @@ export async function loadRoster(cohortId: string, institutionId: string): Promi
         status: member.status,
         joined_at: member.joined_at,
         class_account: classIds.has(member.user_id),
-        current_attempt: classIds.get(member.user_id) ?? null,
+        current_revision: classIds.get(member.user_id) ?? null,
       })
     }
   }

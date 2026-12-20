@@ -11,7 +11,9 @@ import {
   findClassAccountByKey,
   loadClassListContext,
   loadRoster,
-  sameNameCount,
+  addExistingClassAccount,
+  sameNamePeople,
+  type SameNamePupil,
   type ClassAccountRecord,
   type ClassListAccess,
 } from '@/lib/class-accounts.server'
@@ -40,6 +42,11 @@ const createSchema = z.object({
          * shown in the class when saying "they are different pupils".
          */
         same_name_seen: z.number().int().min(0).max(1000).optional(),
+        /**
+         * "This is the same pupil": the class account, of this school and under
+         * this name, to put in this class instead of making another.
+         */
+        existing_user_id: z.string().uuid().optional(),
       })
     )
     .min(1, 'Add at least one pupil')
@@ -105,9 +112,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           sign_in_name: displaySignInName(member.email),
           status: member.status,
           joined_at: member.joined_at,
-          // Which attempt's password the account is known to have. A slip on the page is good only
-          // while it carries this. It is an id, not a secret: it gives no password without the server.
-          current_attempt: member.current_attempt,
+          // The revision of the password the account is known to have. A slip on the page is good
+          // only while it carries this.
+          current_revision: member.current_revision,
         }))
         .sort((a, b) => a.full_name.localeCompare(b.full_name)),
     })
@@ -118,16 +125,24 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 }
 
 type Row = { key: string; first_name: string; last_name: string }
+type SameNamePupilAnswer = { user_id: string; sign_in_name: string; in_this_class: boolean }
 type RowResult =
-  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string; attempt: string | null })
+  | (Row & { status: 'created'; user_id: string; sign_in_name: string; password: string; revision: number | null })
+  /** The pupil already had a class account of this school, and the teacher said it is the same pupil: it is in this class now. */
+  | (Row & { status: 'added_existing'; user_id: string; sign_in_name: string })
   /**
    * This key already made this pupil, in this cohort, for this person. No
    * password is shown or changed: it was shown once, to the request that made
    * the account. If that answer never arrived, the page offers "New password".
    */
   | (Row & { status: 'already_created'; user_id: string; sign_in_name: string })
-  /** `same_name_count`: how many pupils of this name the class has; sent back with "they are different pupils". */
-  | (Row & { status: 'already_in_class'; sign_in_name: string | null; same_name_count: number })
+  /**
+   * Someone of this name is in the class, or has a class account elsewhere in
+   * the school. `same_name_count` is how many (sent back with "this is a
+   * different pupil"); `matches` are the class accounts among them, each of
+   * which the teacher can instead say is the same pupil.
+   */
+  | (Row & { status: 'already_in_class'; sign_in_name: string | null; same_name_count: number; matches: SameNamePupilAnswer[] })
   | (Row & { status: 'class_full' | 'failed' })
 
 /**
@@ -196,6 +211,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const createdIds: string[] = []
     /** Accounts an earlier attempt made and this request enrolled. */
     const finishedIds: string[] = []
+    /** Accounts pupils already had, put in this class because the teacher said they are the same pupils. */
+    const addedIds: string[] = []
 
     /**
      * An account that exists but is not known to be enrolled, or could not be removed. Written
@@ -224,14 +241,42 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         continue
       }
 
-      const sameName = namesInClass.find((entry) => entry.key === key)
-      if (sameName && !allowSameName) {
-        const count = await sameNameCount(cohortId, key)
-        if (count === null) {
-          results.push({ ...row, status: 'failed' })
-          continue
+      // "This is the same pupil": the account they already have goes into this class. Nothing is made.
+      if (pupil.existing_user_id) {
+        const added = await addExistingClassAccount({
+          userId: pupil.existing_user_id,
+          nameKey: key,
+          institutionId: institution.id,
+          cohortId,
+          actorId: auth.user.id,
+          sponsorship: cohort.default_sponsorship,
+        })
+        if (added.ok) {
+          seatsUsed++
+          addedIds.push(pupil.existing_user_id)
+          results.push({ ...row, status: 'added_existing', user_id: pupil.existing_user_id, sign_in_name: displaySignInName(added.email) })
+        } else {
+          results.push({ ...row, status: added.reason === 'class_full' ? 'class_full' : 'failed' })
         }
-        results.push({ ...row, status: 'already_in_class', sign_in_name: sameName.signInName, same_name_count: count })
+        continue
+      }
+
+      // Someone of this name in the class already, or with a class account elsewhere in the school?
+      // Then nothing is made until the teacher has said which it is: the same pupil, or another.
+      const sameName = await sameNamePeople(institution.id, cohortId, key)
+      if (!sameName) {
+        results.push({ ...row, status: 'failed' })
+        continue
+      }
+      const asAnswer = (people: { count: number; pupils: SameNamePupil[] }): RowResult => ({
+        ...row,
+        status: 'already_in_class',
+        sign_in_name: people.pupils[0] ? displaySignInName(people.pupils[0].sign_in_name) : null,
+        same_name_count: people.count,
+        matches: people.pupils.map((match) => ({ ...match, sign_in_name: displaySignInName(match.sign_in_name) })),
+      })
+      if (sameName.count > 0 && !(allowSameName && pupil.same_name_seen === sameName.count)) {
+        results.push(asAnswer(sameName))
         continue
       }
       if (cohort.seat_limit !== null && seatsUsed >= cohort.seat_limit) {
@@ -271,7 +316,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           user_id: created.userId,
           sign_in_name: signInName,
           password: created.password,
-          attempt: created.attempt,
+          revision: created.revision,
         })
         continue
       }
@@ -284,10 +329,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         const winner = await findClassAccountByKey(institution.id, pupil.key)
         results.push(winner ? await answerForExisting(row, winner, expected) : { ...row, status: 'failed' })
       } else if (created.reason === 'same_name') {
-        // The database's word: the class has pupils of this name, and not the number the teacher
-        // confirmed (or none was confirmed). The teacher is shown the class as it is now.
-        const count = await sameNameCount(cohortId, key)
-        results.push(count === null ? { ...row, status: 'failed' } : { ...row, status: 'already_in_class', sign_in_name: null, same_name_count: count })
+        // The database's word: there are people of this name, and not the number the teacher
+        // confirmed (or none was confirmed). The teacher is shown them as they are now.
+        const now = await sameNamePeople(institution.id, cohortId, key)
+        results.push(now ? asAnswer(now) : { ...row, status: 'failed' })
       } else if (created.reason === 'class_full') {
         results.push({ ...row, status: 'class_full' })
       } else {
@@ -320,6 +365,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           institution_id: institution.id,
           count: finishedIds.length,
           user_ids: finishedIds,
+        },
+      })
+    }
+    if (addedIds.length > 0) {
+      entries.push({
+        actor_user_id: auth.user.id,
+        action: 'class_list.existing_added',
+        entity_type: 'cohort',
+        entity_id: cohortId,
+        after: {
+          institution_id: institution.id,
+          count: addedIds.length,
+          user_ids: addedIds,
         },
       })
     }

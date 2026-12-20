@@ -98,7 +98,7 @@ const TRIGGERS = `
 `
 
 let db: PGlite
-let school: { institution: string; cohort: string; small: string; other: string; otherCohort: string }
+let school: { institution: string; cohort: string; small: string; small2: string; other: string; otherCohort: string }
 let staff: string
 
 const one = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) =>
@@ -193,6 +193,8 @@ const enroll = async (
   ).result
 
 const ROUND_TRIP_ATTEMPT = '22222222-2222-4222-8222-222222222222'
+/** When that attempt began, as the database had it BEFORE the migration was undone. */
+let roundTripBegan = ''
 let counter = 0
 const fresh = (name = 'pupil') => `${name}${++counter}@gss-wuse.class.sabitek.app`
 
@@ -243,7 +245,9 @@ describe('after the migration', () => {
     const otherCohort = await one<{ id: string }>(`insert into public.cohorts (program_id) values ($1) returning id`, [
       otherProgram.id,
     ])
-    school = { institution: institution.id, cohort: cohort.id, small: small.id, other: other.id, otherCohort: otherCohort.id }
+    // A third class of the school, with room.
+    const small2 = await one<{ id: string }>(`insert into public.cohorts (program_id) values ($1) returning id`, [program.id])
+    school = { institution: institution.id, cohort: cohort.id, small: small.id, small2: small2.id, other: other.id, otherCohort: otherCohort.id }
 
     const headId = await pass('head@gss-wuse.example', 'institution_application')
     staff = await adminCreate('head@gss-wuse.example', { provisioned_by: 'server' }, { full_name: 'Head Teacher' }, headId)
@@ -484,9 +488,104 @@ describe('after the migration', () => {
       expect(await enroll(second, { name: 'chidi okafor' })).toBe('same_name')
       // The teacher was shown one pupil of that name and said this is another.
       expect(await enroll(second, { name: 'chidi okafor', sameNameSeen: 1 })).toBe('enrolled')
-      // The same name in another class is a different pupil.
+      // The same name in ANOTHER class of the school is asked about too: it may be the same pupil,
+      // who should keep one account. The teacher is shown both, and says this is a third pupil.
       const third = await classAccount(fresh('chidi'))
-      expect(await enroll(third, { name: 'chidi okafor', cohort: school.small })).toBe('enrolled')
+      expect(await enroll(third, { name: 'chidi okafor', cohort: school.small })).toBe('same_name')
+      expect(await enroll(third, { name: 'chidi okafor', cohort: school.small, sameNameSeen: 1 })).toBe('same_name')
+      expect(await enroll(third, { name: 'chidi okafor', cohort: school.small, sameNameSeen: 2 })).toBe('enrolled')
+    })
+
+    it('the people of a name are counted the same way for the question and for the check: school accounts, and members of this class', async () => {
+      const count = async (name: string, cohort = school.cohort, institution = school.institution) =>
+        (await one<{ n: number }>(`select public.class_same_name_count($1, $2, $3) as n`, [institution, cohort, name])).n
+      expect(await count('zara musa')).toBe(0)
+      const zara = await classAccount(fresh('zara'), 'Zara Musa')
+      expect(await enroll(zara, { name: 'zara musa', cohort: school.small2 })).toBe('enrolled')
+      // A class account made in another class of the school counts here: she may be the same pupil.
+      expect(await count('zara musa')).toBe(1)
+      expect(await count('zara musa', school.small2)).toBe(1)
+      // Another school's pupils are another matter.
+      expect(await count('zara musa', school.otherCohort, school.other)).toBe(0)
+      // Someone in this class under the name with an ordinary account counts too, written how they like.
+      await publicSignup(true)
+      const member = await adminCreate('zara.own@example.org', {}, { full_name: '  ZARA   Musa ' })
+      await publicSignup(false)
+      await db.query(`insert into public.cohort_members (cohort_id, user_id, status) values ($1, $2, 'active')`, [school.cohort, member])
+      expect(await count('zara musa')).toBe(2)
+      // Not in a class they do not belong to, and not once they have left this one.
+      expect(await count('zara musa', school.small2)).toBe(1)
+      await db.query(`update public.cohort_members set status = 'removed' where user_id = $1`, [member])
+      expect(await count('zara musa')).toBe(1)
+      // A pupil who is in two classes with one account is one person.
+      await db.query(`insert into public.cohort_members (cohort_id, user_id, status) values ($1, $2, 'active')`, [school.cohort, zara])
+      expect(await count('zara musa')).toBe(1)
+    })
+
+    it('the database compares names the way the app does', async () => {
+      const { nameKey } = await import('@/lib/class-accounts')
+      for (const name of [
+        'Amina Bello',
+        '  amina   BELLO ',
+        'Jose\u0301 Silva',
+        'Jos\u00e9 Silva',
+        'Mary O\u2019Neil',
+        "Mary O'Neil",
+        'Mary\u2011Jane Obi',
+        'Mary-Jane Obi',
+        '\u00c5ge Holm',
+        'No\u00e9',
+        '\u1ecc l\u00e1 Ad\u00e9b\u00e1y\u00f2',
+      ]) {
+        const inDatabase = (await one<{ k: string }>(`select public.class_name_key($1) as k`, [name])).k
+        expect(inDatabase, name).toBe(nameKey(name))
+      }
+    })
+
+    it('"this is the same pupil": the account they have goes into another class of the school, and nothing else changes', async () => {
+      const add = async (user: string, cohort: string, institution = school.institution) =>
+        (await one<{ result: string }>(`select public.add_class_account_to_cohort($1, $2, $3, $4, null) as result`, [user, cohort, institution, staff])).result
+      const pupil = await classAccount(fresh('twoclasses'), 'Two Classes')
+      expect(await enroll(pupil, { name: 'two classes', attempt: crypto.randomUUID() })).toBe('enrolled')
+      const before = await one(`select password_attempt, password_changes, password_known_change from public.class_accounts where user_id = $1`, [pupil])
+
+      expect(await add(pupil, school.small2)).toBe('added')
+      const seats = await db.query<{ cohort_id: string; status: string; invited_by: string }>(
+        `select cohort_id, status::text, invited_by from public.cohort_members where user_id = $1 order by cohort_id`,
+        [pupil]
+      )
+      expect(seats.rows.map((row) => row.cohort_id).sort()).toEqual([school.cohort, school.small2].sort())
+      expect(seats.rows.every((row) => row.status === 'active')).toBe(true)
+      // Still one class record, untouched: the same account, the same password.
+      expect(await one(`select password_attempt, password_changes, password_known_change from public.class_accounts where user_id = $1`, [pupil])).toEqual(before)
+      // Again: already there. After leaving: the same seat comes back.
+      expect(await add(pupil, school.small2)).toBe('already_member')
+      await db.query(`update public.cohort_members set status = 'removed' where user_id = $1 and cohort_id = $2`, [pupil, school.small2])
+      expect(await add(pupil, school.small2)).toBe('added')
+      expect((await db.query(`select 1 from public.cohort_members where user_id = $1 and cohort_id = $2`, [pupil, school.small2])).rows).toHaveLength(1)
+
+      // Never past the seat limit, never into another school's class, never someone who is not a class pupil of this school.
+      const full = (
+        await one<{ id: string }>(
+          `insert into public.cohorts (program_id, seat_limit) select program_id, 1 from public.cohorts where id = $1 returning id`,
+          [school.cohort]
+        )
+      ).id
+      expect(await enroll(await classAccount(fresh('sitter')), { cohort: full })).toBe('enrolled')
+      expect(await add(pupil, full)).toBe('class_full')
+      expect(await add(pupil, school.otherCohort)).toBe('no_cohort')
+      expect(await add(pupil, school.otherCohort, school.other)).toBe('not_class_account')
+      expect(await add(staff, school.small2)).toBe('not_class_account')
+      for (const role of ['anon', 'authenticated']) {
+        for (const sql of [
+          `select public.add_class_account_to_cohort('${pupil}', '${school.small2}', '${school.institution}', '${staff}', null)`,
+          `select public.class_same_name_count('${school.institution}', '${school.cohort}', 'x')`,
+        ]) {
+          await db.exec(`begin; set local role ${role};`)
+          await expect(db.query(sql)).rejects.toThrow(/permission denied/)
+          await db.exec('rollback;')
+        }
+      }
     })
 
     it('"they are different pupils" covers the class as it was shown: if another was added since, the teacher is asked again', async () => {
@@ -510,12 +609,12 @@ describe('after the migration', () => {
       const pupil = await classAccount(fresh('starting'))
       const starting = crypto.randomUUID()
       expect(await enroll(pupil, { attempt: starting })).toBe('enrolled')
-      const record = await one<{ password_attempt: string; password_confirmed: string; recent: boolean }>(
-        `select password_attempt, password_confirmed, password_attempt_at > now() - interval '5 seconds' as recent from public.class_accounts where user_id = $1`,
+      const record = await one<{ password_attempt: string; password_changes: number; password_known_change: number; recent: boolean }>(
+        `select password_attempt, password_changes, password_known_change, password_attempt_at > now() - interval '5 seconds' as recent from public.class_accounts where user_id = $1`,
         [pupil]
       )
-      // In hand, and known: the account was made with this password a moment ago.
-      expect(record).toEqual({ password_attempt: starting, password_confirmed: starting, recent: true })
+      // In hand, and known at revision 0: the account was made with this password a moment ago.
+      expect(record).toEqual({ password_attempt: starting, password_changes: 0, password_known_change: 0, recent: true })
       const begin = async (attempt: string) =>
         (await one<{ result: number }>(`select public.begin_class_password_attempt($1, $2, 75) as result`, [pupil, attempt])).result
       // A colleague asks for a new password while the import that made the account is still running.
@@ -523,64 +622,119 @@ describe('after the migration', () => {
       // An account picked up from an earlier attempt has no attempt: nobody holds its password, nothing to wait for.
       const adopted = await classAccount(fresh('adopted'))
       expect(await enroll(adopted)).toBe('enrolled')
-      const none = await one<{ password_attempt: string | null; password_attempt_at: string | null; password_confirmed: string | null }>(
-        `select password_attempt, password_attempt_at, password_confirmed from public.class_accounts where user_id = $1`,
+      const none = await one<{ password_attempt: string | null; password_attempt_at: string | null; password_known_change: number | null }>(
+        `select password_attempt, password_attempt_at, password_known_change from public.class_accounts where user_id = $1`,
         [adopted]
       )
-      expect(none).toEqual({ password_attempt: null, password_attempt_at: null, password_confirmed: null })
+      expect(none).toEqual({ password_attempt: null, password_attempt_at: null, password_known_change: null })
     })
 
-    it('which password an account is KNOWN to have: set by the server, forgotten when the password changes any other way', async () => {
+    it('which password an account is KNOWN to have: a revision the server hands out, lost on any other change', async () => {
       const pupil = await classAccount(fresh('known'))
-      const starting = crypto.randomUUID()
-      expect(await enroll(pupil, { attempt: starting })).toBe('enrolled')
-      const known = async () =>
-        (await one<{ password_confirmed: string | null }>(`select password_confirmed from public.class_accounts where user_id = $1`, [pupil])).password_confirmed
+      expect(await enroll(pupil, { attempt: crypto.randomUUID() })).toBe('enrolled')
+      /** The revision the class would name for the pupil: the count of changes, while the password is known at it. */
+      const revision = async () =>
+        (
+          await one<{ r: number | null }>(
+            `select case when password_known_change = password_changes then password_changes end as r from public.class_accounts where user_id = $1`,
+            [pupil]
+          )
+        ).r
       const asAuth = async (sql: string) => {
         await db.exec('begin; set local role supabase_auth_admin;')
         await db.query(sql, [pupil])
         await db.exec('commit;')
       }
+      const changePassword = (hash: string) => asAuth(`update auth.users set encrypted_password = '${hash}' where id = $1`)
+      const later = () => db.query(`update public.class_accounts set password_attempt_at = now() - interval '80 seconds' where user_id = $1`, [pupil])
       const begin = async (attempt: string) =>
         (await one<{ result: number }>(`select public.begin_class_password_attempt($1, $2, 75) as result`, [pupil, attempt])).result
       const confirm = async (attempt: string) =>
-        (await one<{ result: boolean }>(`select public.confirm_class_password_attempt($1, $2) as result`, [pupil, attempt])).result
-      expect(await known()).toBe(starting)
+        (await one<{ result: number | null }>(`select public.confirm_class_password_attempt($1, $2) as result`, [pupil, attempt])).result
+      expect(await revision()).toBe(0)
 
-      // The sign-in service writes the row without changing the password (a sign-in): nothing is forgotten.
+      // The sign-in service writes the row without changing the password (a sign-in): nothing changes.
       await asAuth(`update auth.users set last_sign_in_at = now(), encrypted_password = encrypted_password where id = $1`)
-      expect(await known()).toBe(starting)
+      expect(await revision()).toBe(0)
 
       // A replacement begins, and the sign-in service refuses it: the attempt in hand has changed, but
-      // what is known has not. The teacher's slip with the starting password is still good.
-      await db.query(`update public.class_accounts set password_attempt_at = now() - interval '80 seconds' where user_id = $1`, [pupil])
+      // the password has not. The teacher's slip with the starting password is still good.
+      await later()
       const failed = crypto.randomUUID()
       expect(await begin(failed)).toBe(0)
-      expect(await known()).toBe(starting)
+      expect(await revision()).toBe(0)
+      // An attempt whose password was never set cannot claim anything.
+      expect(await confirm(failed)).toBeNull()
+      expect(await revision()).toBe(0)
 
-      // A replacement that goes through: the password changes (what was known is forgotten at that
-      // moment), and then the server says which attempt it was.
-      await db.query(`update public.class_accounts set password_attempt_at = now() - interval '80 seconds' where user_id = $1`, [pupil])
+      // A replacement that goes through: the password changes (it is unknown from that moment), and
+      // then the server says so and is given the new revision.
+      await later()
       const replaced = crypto.randomUUID()
       expect(await begin(replaced)).toBe(0)
-      await asAuth(`update auth.users set encrypted_password = 'hash-of-replacement' where id = $1`)
-      expect(await known()).toBeNull()
-      expect(await confirm(replaced)).toBe(true)
-      expect(await known()).toBe(replaced)
-      // An attempt that is not the one in hand cannot claim the account.
-      expect(await confirm(failed)).toBe(false)
-      expect(await known()).toBe(replaced)
+      await changePassword('hash-of-replacement')
+      expect(await revision()).toBeNull()
+      expect(await confirm(replaced)).toBe(1)
+      expect(await revision()).toBe(1)
+      // An attempt that is not the one in hand cannot claim the account; nor can the same one twice
+      // change what is known.
+      expect(await confirm(failed)).toBeNull()
+      expect(await revision()).toBe(1)
 
       // The pupil changes their own password from their profile: no slip is good any more.
-      await asAuth(`update auth.users set encrypted_password = 'hash-the-pupil-chose' where id = $1`)
-      expect(await known()).toBeNull()
+      await changePassword('hash-the-pupil-chose')
+      expect(await revision()).toBeNull()
 
-      // Only the server may say an attempt went through.
+      // THE PUPIL CHANGES THEIR PASSWORD IN THE SAME MOMENT AS A TEACHER'S REPLACEMENT. The sign-in
+      // service takes the teacher's change, then the pupil's, and only then does the server ask to
+      // confirm. Two changes since the attempt began, not one: nothing is confirmed, however often
+      // the class is loaded afterwards.
+      await later()
+      const crossed = crypto.randomUUID()
+      expect(await begin(crossed)).toBe(0)
+      await changePassword('hash-of-the-teachers-replacement')
+      await changePassword('hash-the-pupil-chose-at-that-moment')
+      expect(await confirm(crossed)).toBeNull()
+      expect(await revision()).toBeNull()
+      // The other order (the pupil's change first, then the teacher's) is two changes as well.
+      await later()
+      const crossedAgain = crypto.randomUUID()
+      expect(await begin(crossedAgain)).toBe(0)
+      await changePassword('hash-the-pupil-chose-first')
+      await changePassword('hash-of-the-teachers-replacement-after')
+      expect(await confirm(crossedAgain)).toBeNull()
+      expect(await revision()).toBeNull()
+
+      // A lost answer, asked again under the same attempt while the first request is still running:
+      // whichever order they land in, a confirmation is only ever given for exactly one change since
+      // the attempt was last begun, and the page ends with a revision the account really has.
+      await later()
+      const same = crypto.randomUUID()
+      expect(await begin(same)).toBe(0) // first request begins
+      await changePassword('hash-of-same-attempt') // first request's change
+      expect(await begin(same)).toBe(0) // the retry begins (the same attempt may ask again)
+      expect(await confirm(same)).toBeNull() // first request: not one change since the attempt was last begun
+      await changePassword('hash-of-same-attempt-again') // the retry sets the same password
+      const settled = await confirm(same) // the retry: exactly one change since it began
+      expect(settled).toBe((await one<{ n: number }>(`select password_changes as n from public.class_accounts where user_id = $1`, [pupil])).n)
+      expect(await revision()).toBe(settled)
+
+      // Only the server may say an attempt went through, and it can.
       for (const role of ['anon', 'authenticated']) {
         await db.exec(`begin; set local role ${role};`)
         await expect(db.query(`select public.confirm_class_password_attempt('${pupil}', gen_random_uuid())`)).rejects.toThrow(/permission denied/)
         await db.exec('rollback;')
       }
+      await later()
+      const asServer = crypto.randomUUID()
+      await db.exec('begin; set local role service_role;')
+      expect(await begin(asServer)).toBe(0)
+      await db.exec('commit;')
+      await changePassword('hash-set-by-the-server')
+      await db.exec('begin; set local role service_role;')
+      expect(await confirm(asServer)).toBe(Number(settled) + 1)
+      await db.exec('commit;')
+
       // Someone who is not a class pupil changing their password touches nothing and is not held up.
       await db.exec('begin; set local role supabase_auth_admin;')
       await db.query(`update auth.users set encrypted_password = 'staff-hash' where id = $1`, [staff])
@@ -588,18 +742,24 @@ describe('after the migration', () => {
     })
 
     it('never goes past the seat limit', async () => {
-      // One seat of two was taken in the test above.
+      // A class of its own with two seats, so this does not lean on what other tests left behind.
+      const two = (
+        await one<{ id: string }>(
+          `insert into public.cohorts (program_id, seat_limit) select program_id, 2 from public.cohorts where id = $1 returning id`,
+          [school.cohort]
+        )
+      ).id
+      const first = await classAccount(fresh('seat'))
       const second = await classAccount(fresh('seat'))
       const third = await classAccount(fresh('seat'))
-      expect(await enroll(second, { cohort: school.small })).toBe('enrolled')
-      expect(await enroll(third, { cohort: school.small })).toBe('class_full')
-      const seats = await one<{ n: number }>(`select count(*)::int as n from public.cohort_members where cohort_id = $1`, [
-        school.small,
-      ])
+      expect(await enroll(first, { cohort: two })).toBe('enrolled')
+      expect(await enroll(second, { cohort: two })).toBe('enrolled')
+      expect(await enroll(third, { cohort: two })).toBe('class_full')
+      const seats = await one<{ n: number }>(`select count(*)::int as n from public.cohort_members where cohort_id = $1`, [two])
       expect(seats.n).toBe(2)
       // A pupil who has left frees the seat.
       await db.query(`update public.cohort_members set status = 'removed' where user_id = $1`, [second])
-      expect(await enroll(third, { cohort: school.small })).toBe('enrolled')
+      expect(await enroll(third, { cohort: two })).toBe('enrolled')
     })
 
     it('refuses a cohort that is not this institution\'s', async () => {
@@ -791,6 +951,9 @@ describe('after the migration', () => {
       // A pupil with a starting password that is in hand and known, to follow through the round trip.
       const followed = await classAccount(fresh('roundtrip'))
       expect(await enroll(followed, { attempt: ROUND_TRIP_ATTEMPT })).toBe('enrolled')
+      await db.query(`update public.class_accounts set password_changes = 3, password_known_change = 3 where user_id = $1`, [followed])
+      roundTripBegan = (await one<{ at: string }>(`select password_attempt_at::text as at from public.class_accounts where user_id = $1`, [followed])).at
+      expect(roundTripBegan).toMatch(/^20\d\d-/)
       const before = (await one<{ n: number }>(`select count(*)::int as n from public.class_accounts`)).n
       expect(before).toBeGreaterThan(5)
       await db.exec(read('supabase/migrations/20261219_class_accounts_rollback.sql'))
@@ -809,7 +972,7 @@ describe('after the migration', () => {
       expect(gate.body).toContain(`new.raw_app_meta_data->>'provisioned_by' = 'server'`)
       const left = await db.query(
         `select 1 from pg_class where relname in ('signup_passes', 'class_accounts') and relnamespace = 'public'::regnamespace
-         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff', 'remove_unenrolled_class_account', 'account_id_for_email', 'begin_class_password_attempt', 'confirm_class_password_attempt', 'forget_class_password_on_change')
+         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff', 'remove_unenrolled_class_account', 'account_id_for_email', 'begin_class_password_attempt', 'confirm_class_password_attempt', 'count_class_password_change', 'add_class_account_to_cohort', 'class_same_name_count', 'class_name_key')
          union all select 1 from pg_trigger where tgname in ('on_auth_user_class_email', 'on_auth_user_class_password', 'institution_members_no_class_accounts')`
       )
       expect(left.rows).toHaveLength(0)
@@ -836,8 +999,15 @@ describe('after the migration', () => {
       expect(back.rows).toEqual(kept.rows.filter((row) => row.user_id !== gone))
       // Which password each account has was not watched while the migration was undone, so it is not
       // claimed to be known: a slip still on a page is unverified, never called good on a guess.
-      const known = await db.query(`select 1 from public.class_accounts where password_confirmed is not null`)
+      const known = await db.query(`select 1 from public.class_accounts where password_known_change is not null`)
       expect(known.rows).toHaveLength(0)
+      // The pupil followed through: the attempt in hand and the moment it began are what they were
+      // before the undo, and the count of changes has moved on, so no slip made before can match.
+      const followed = await one<{ at: string; password_changes: number }>(
+        `select password_attempt_at::text as at, password_changes from public.class_accounts where password_attempt = $1`,
+        [ROUND_TRIP_ATTEMPT]
+      )
+      expect(followed).toEqual({ at: roundTripBegan, password_changes: 4 })
       expect((await db.query(`select 1 from pg_class where relname = 'class_accounts_kept' and relnamespace = 'public'::regnamespace`)).rows).toHaveLength(0)
       // A restored pupil is still a pupil: their account cannot be enrolled again as someone else.
       expect(await enroll(back.rows[0].user_id, { name: 'someone else' })).toBe('taken')

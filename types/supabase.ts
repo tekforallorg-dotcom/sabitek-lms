@@ -618,7 +618,9 @@ export type Database = {
           name_key: string
           password_attempt: string | null
           password_attempt_at: string | null
-          password_confirmed: string | null
+          password_attempt_changes: number
+          password_changes: number
+          password_known_change: number | null
           user_id: string
         }
         Insert: {
@@ -630,7 +632,9 @@ export type Database = {
           name_key: string
           password_attempt?: string | null
           password_attempt_at?: string | null
-          password_confirmed?: string | null
+          password_attempt_changes?: number
+          password_changes?: number
+          password_known_change?: number | null
           user_id: string
         }
         Update: {
@@ -642,7 +646,9 @@ export type Database = {
           name_key?: string
           password_attempt?: string | null
           password_attempt_at?: string | null
-          password_confirmed?: string | null
+          password_attempt_changes?: number
+          password_changes?: number
+          password_known_change?: number | null
           user_id?: string
         }
         Relationships: [
@@ -5606,9 +5612,24 @@ export type Database = {
           quizzes_total: number
         }[]
       }
+      add_class_account_to_cohort: {
+        Args: {
+          p_actor: string
+          p_cohort_id: string
+          p_institution_id: string
+          p_sponsorship: string | null
+          p_user_id: string
+        }
+        Returns: string
+      }
+      class_name_key: { Args: { p_name: string }; Returns: string }
+      class_same_name_count: {
+        Args: { p_cohort_id: string; p_institution_id: string; p_name_key: string }
+        Returns: number
+      }
       confirm_class_password_attempt: {
         Args: { p_attempt: string; p_user_id: string }
-        Returns: boolean
+        Returns: number | null
       }
       enroll_class_account: {
         Args: {

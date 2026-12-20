@@ -10,6 +10,7 @@ import { supabase } from '@/lib/supabase'
 import { MAX_CLASS_LIST_ROWS, csvCell, fullName, parseClassList, signInNameBase, type UnreadReason } from '@/lib/class-accounts'
 import {
   EMPTY,
+  addExisting,
   clearSlips,
   forgetReplacedElsewhere,
   importList,
@@ -40,8 +41,8 @@ interface Pupil {
   sign_in_name: string
   status: string
   joined_at: string | null
-  /** The attempt whose password the account has now. A slip on this page is good only while it carries this. */
-  current_attempt?: string | null
+  /** The revision of the password the account is known to have. A slip on this page is good only while it carries this. */
+  current_revision?: number | null
 }
 
 interface ClassList {
@@ -528,24 +529,49 @@ export default function ClassListPanel({
       {skipped.length > 0 && !settling && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
-            {skipped.length} {skipped.length === 1 ? 'name is' : 'names are'} already in this class, so no second account
-            was made.
+            {skipped.length} {skipped.length === 1 ? 'name already belongs' : 'names already belong'} to someone in this
+            class or at this school, so no account was made for {skipped.length === 1 ? 'it' : 'them'} yet.
           </p>
-          <ul className="space-y-1">
-            {sameNameLines(skipped).map((line, index) => (
-              <li key={`${index}-${line}`}>{line}</li>
+          <ul className="space-y-3">
+            {skipped.map((row, index) => (
+              <li key={row.key}>
+                <span>{sameNameLines([row])[0]}</span>
+                {(row.matches ?? []).length > 0 && (
+                  <ul className="mt-1 space-y-1">
+                    {(row.matches ?? []).map((match) => (
+                      <li key={`${index}-${match.user_id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-mono text-xs text-amber-900 break-all">{match.sign_in_name}</span>
+                        {match.in_this_class ? (
+                          <span className="text-xs">in this class</span>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className={secondaryBtn}
+                            onClick={() => void report(addExisting(key, cohortId, row.key, match.user_id))}
+                          >
+                            The same pupil: add them to this class
+                          </Button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
             ))}
           </ul>
           <p>
-            Saying they are different pupils is about the class as it is counted here. If someone adds another pupil of
-            the same name before yours is made, you will be asked again.
+            A pupil keeps one account for the whole school: if this is someone who already has one, add them to this
+            class with it. Saying they are different pupils makes a new account, and is about the people counted here:
+            if another of the same name is added before yours is made, you will be asked again.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(skipped, true)}>
               They are different pupils: create them too
             </Button>
             <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveThemOut(skipped)}>
-              They are the same pupils
+              Leave them out
             </Button>
           </div>
         </div>

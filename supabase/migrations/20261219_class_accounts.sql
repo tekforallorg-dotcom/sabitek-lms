@@ -220,7 +220,9 @@ create table public.class_accounts (
   created_at timestamptz not null default now(),
   password_attempt uuid,
   password_attempt_at timestamptz,
-  password_confirmed uuid,
+  password_attempt_changes integer not null default 0,
+  password_changes integer not null default 0,
+  password_known_change integer,
   constraint class_accounts_import_key_unique unique (institution_id, import_key)
 );
 
@@ -232,10 +234,13 @@ comment on column public.class_accounts.name_key is
   'The pupil''s name as uploaded, lower-cased and tidied, used to spot the same pupil being added twice.';
 comment on column public.class_accounts.password_attempt is
   'The attempt at a new password that is in hand for this pupil: it holds the pupil against other attempts while it may be running. It says nothing about which password the account has. See begin_class_password_attempt.';
-comment on column public.class_accounts.password_confirmed is
-  'The attempt whose password the account is KNOWN to have, or null when that is not known. Set when the server has made the account or changed its password; cleared whenever the password changes in any other way (the pupil changing it, for one). A slip is good only while it carries this attempt.';
+comment on column public.class_accounts.password_changes is
+  'How many times this account''s password has changed since it was enrolled, by any route. Kept by a trigger on the sign-in table.';
+comment on column public.class_accounts.password_known_change is
+  'The value of password_changes for which the server knows the password (it made the account, or changed the password and said so). The password is known only while the two are equal; that value is the password''s revision, and a slip is good only while it carries it.';
 
 create index class_accounts_cohort_name_idx on public.class_accounts (cohort_id, name_key);
+create index class_accounts_institution_name_idx on public.class_accounts (institution_id, name_key);
 create index class_accounts_created_by_idx on public.class_accounts (created_by);
 
 alter table public.class_accounts enable row level security;
@@ -249,11 +254,12 @@ do $restore$
 begin
   if to_regclass('public.class_accounts_kept') is not null then
     -- While the migration was undone nothing watched for password changes, so which password each
-    -- account has now is not known: password_confirmed comes back null, and any slip still on a
-    -- page is treated as unverified. The attempt in hand comes back as it was.
+    -- account has now is not known: password_known_change comes back null, the count of changes
+    -- comes back one higher than it was (no slip made before can match it), and any slip still on
+    -- a page is treated as unverified. The attempt in hand comes back as it was.
     insert into public.class_accounts (
       user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at,
-      password_attempt, password_attempt_at, password_confirmed
+      password_attempt, password_attempt_at, password_changes, password_attempt_changes, password_known_change
     )
     select k.user_id,
            k.institution_id,
@@ -264,6 +270,8 @@ begin
            k.created_at,
            k.password_attempt,
            k.password_attempt_at,
+           k.password_changes + 1,
+           k.password_changes + 1,
            null
       from public.class_accounts_kept k
      where exists (select 1 from public.users u where u.id = k.user_id)
@@ -302,12 +310,13 @@ create trigger institution_members_no_class_accounts
 
 -- ── 4. Putting a class account in its cohort ──
 
--- p_same_name_seen: null when the teacher has not said "these are different
---   pupils". Otherwise the number of pupils of this name in the class that the
---   teacher was shown when saying so. If the class has a different number now
---   (someone added one in between), the answer is 'same_name' again and the
---   teacher is asked afresh: a confirmation covers the class as it was shown,
---   not whatever it has become.
+-- p_same_name_seen: null when the teacher has not said "this is a different
+--   pupil". Otherwise the number of people of this name the teacher was shown
+--   when saying so (class_same_name_count: every class account of the school
+--   with the name, and everyone holding a seat in this class under it). If the
+--   number is different now (someone added one in between, in this class or
+--   another), the answer is 'same_name' again and the teacher is asked afresh:
+--   a confirmation covers what was shown, not whatever it has become.
 -- p_password_attempt: the attempt the account's starting password counts as
 --   (see begin_class_password_attempt). Recording it here, in the same step as
 --   the enrolment, keeps anyone from replacing the password before the request
@@ -335,6 +344,11 @@ declare
   v_same integer;
   v_constraint text;
 begin
+  -- Hold the school's row: one pupil at a time is given an account in a school, so that two
+  -- classes adding the same new pupil in the same moment cannot both make one. ("No key
+  -- update": it holds nobody up who merely refers to the school.)
+  perform 1 from institutions i where i.id = p_institution_id for no key update;
+
   -- Hold the cohort's row: one pupil at a time is added to a class.
   select c.seat_limit
     into v_limit
@@ -363,10 +377,7 @@ begin
     return 'taken';
   end if;
 
-  select count(*)
-    into v_same
-    from class_accounts ca
-   where ca.cohort_id = p_cohort_id and ca.name_key = p_name_key;
+  v_same := class_same_name_count(p_institution_id, p_cohort_id, p_name_key);
   if v_same > 0 and (p_same_name_seen is null or p_same_name_seen <> v_same) then
     return 'same_name';
   end if;
@@ -394,14 +405,15 @@ begin
 
   insert into class_accounts (
     user_id, institution_id, cohort_id, import_key, name_key, created_by,
-    password_attempt, password_attempt_at, password_confirmed
+    password_attempt, password_attempt_at, password_known_change
   )
   values (
     p_user_id, p_institution_id, p_cohort_id, p_import_key, p_name_key, p_actor,
     p_password_attempt,
     case when p_password_attempt is null then null else clock_timestamp() end,
-    -- The account was made with this attempt's password a moment ago, by the request enrolling it.
-    p_password_attempt
+    -- The account was made with its starting password a moment ago, by the request enrolling
+    -- it: known, at revision 0. For an account an earlier attempt made, nothing is known.
+    case when p_password_attempt is null then null else 0 end
   );
 
   return 'enrolled';
@@ -504,7 +516,9 @@ begin
 
   update class_accounts
      set password_attempt = p_attempt,
-         password_attempt_at = clock_timestamp()
+         password_attempt_at = clock_timestamp(),
+         -- How many times the password had changed when this attempt (or this asking of it) began.
+         password_attempt_changes = password_changes
    where user_id = p_user_id;
   return 0;
 end;
@@ -517,18 +531,25 @@ grant execute on function public.begin_class_password_attempt(uuid, uuid, intege
 --
 -- begin_class_password_attempt (above) only orders attempts: it records the
 -- attempt in hand BEFORE the sign-in service has been asked, so it cannot say
--- which password the account has. That is password_confirmed, kept by these two:
+-- which password the account has. That is kept by a count of password changes:
 --
---  * Whenever an account's password changes, by ANY route (the pupil changing
---    it in their profile, the sign-in service's own recovery, the server), what
---    was known is forgotten.
---  * When the server has changed the password for an attempt, it says so, and
---    that attempt becomes the known one, provided it is still the one in hand.
+--  * password_changes goes up by one EVERY time the account's password changes,
+--    by any route (the pupil changing it in their profile, the sign-in
+--    service's own recovery, the server). A trigger on the sign-in table does it.
+--  * password_known_change is the value of that count for which the server
+--    knows the password: it made the account (0), or it changed the password
+--    for an attempt and says so here. The password is known only while the two
+--    are equal. Any later change makes them differ, with nothing to clear.
+--  * An attempt remembers the count when it began (password_attempt_changes).
+--    It may claim the password only if EXACTLY ONE change has happened since
+--    and it is still the attempt in hand. If the pupil changed their password
+--    in the same moment, that is two changes, and nothing is claimed.
 --
--- So: a replacement that fails leaves what was known untouched (a working slip
--- stays good); a pupil who changes their own password makes every slip stale;
--- and the server's own change is known again one statement later.
-create function public.forget_class_password_on_change()
+-- The count at which a password is known is its REVISION: the server hands it
+-- out with the password, the class names the current one for each pupil, and a
+-- slip is good only while it carries it. A revision is the server's, not the
+-- page's: an attempt id sent by a page cannot stand for two passwords.
+create function public.count_class_password_change()
  returns trigger
  language plpgsql
  security definer
@@ -536,38 +557,180 @@ create function public.forget_class_password_on_change()
 as $function$
 begin
   update class_accounts
-     set password_confirmed = null
-   where user_id = new.id
-     and password_confirmed is not null;
+     set password_changes = password_changes + 1
+   where user_id = new.id;
   return null;
 end;
 $function$;
 
-revoke execute on function public.forget_class_password_on_change() from public, anon, authenticated;
+revoke execute on function public.count_class_password_change() from public, anon, authenticated;
 
 create trigger on_auth_user_class_password
   after update on auth.users
   for each row
   when (old.encrypted_password is distinct from new.encrypted_password)
-  execute function public.forget_class_password_on_change();
+  execute function public.count_class_password_change();
 
+-- Returns the revision the password now has, or null when this attempt cannot
+-- claim it (it is no longer the one in hand, or the password changed more or
+-- less than once since it began).
 create function public.confirm_class_password_attempt(p_user_id uuid, p_attempt uuid)
- returns boolean
+ returns integer
  language plpgsql
  security definer
  set search_path to 'public'
 as $function$
+declare
+  v_revision integer;
 begin
   update class_accounts
-     set password_confirmed = p_attempt
+     set password_known_change = password_changes
    where user_id = p_user_id
-     and password_attempt = p_attempt;
-  return found;
+     and password_attempt = p_attempt
+     and password_changes = password_attempt_changes + 1
+  returning password_changes into v_revision;
+  return v_revision;
 end;
 $function$;
 
 revoke execute on function public.confirm_class_password_attempt(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.confirm_class_password_attempt(uuid, uuid) to service_role;
+
+-- ── 6. One pupil, one account, across the school ──
+
+-- A name as names are compared: the same rule as nameKey in lib/class-accounts.ts
+-- (one way of writing each letter, apostrophe and hyphen; single spaces; lower case).
+create function public.class_name_key(p_name text)
+ returns text
+ language sql
+ immutable
+ set search_path to ''
+as $function$
+  select lower(btrim(regexp_replace(
+    translate(
+      normalize(coalesce(p_name, ''), NFC),
+      U&'\2019\2018\02BC\0060\00B4\2010\2011\2012\2013\2014',
+      '''''''''''-----'
+    ),
+    '\s+', ' ', 'g'
+  )));
+$function$;
+
+revoke execute on function public.class_name_key(text) from public, anon, authenticated;
+grant execute on function public.class_name_key(text) to service_role;
+
+-- How many people of this name a teacher adding a pupil to this class has to
+-- think about: every class account of the school with the name (the same pupil
+-- may already have an account from another class), and everyone who holds a
+-- seat in this class under the name, whatever kind of account they have. This
+-- is the number shown to the teacher and checked again when the pupil is enrolled.
+create function public.class_same_name_count(p_institution_id uuid, p_cohort_id uuid, p_name_key text)
+ returns integer
+ language sql
+ stable
+ security definer
+ set search_path to 'public'
+as $function$
+  select count(*)::integer
+    from (
+      select ca.user_id
+        from class_accounts ca
+       where ca.institution_id = p_institution_id and ca.name_key = p_name_key
+      union
+      select cm.user_id
+        from cohort_members cm
+        join users u on u.id = cm.user_id
+       where cm.cohort_id = p_cohort_id
+         and cm.status in ('active', 'pending_approval', 'invited')
+         and class_name_key(u.full_name) = p_name_key
+    ) people;
+$function$;
+
+revoke execute on function public.class_same_name_count(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.class_same_name_count(uuid, uuid, text) to service_role;
+
+-- Put a pupil who ALREADY has a class account of this school into another of
+-- its classes, with that account: the teacher said "this is the same pupil".
+-- No account is made and no password is touched.
+create function public.add_class_account_to_cohort(
+  p_user_id uuid,
+  p_cohort_id uuid,
+  p_institution_id uuid,
+  p_actor uuid,
+  p_sponsorship text
+)
+ returns text
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_limit integer;
+  v_used integer;
+  v_status text;
+begin
+  -- The same order of locks as enroll_class_account: the school, then the class.
+  perform 1 from institutions i where i.id = p_institution_id for no key update;
+
+  select c.seat_limit
+    into v_limit
+    from cohorts c
+    join programs p on p.id = c.program_id
+   where c.id = p_cohort_id
+     and p.institution_id = p_institution_id
+     for update of c;
+  if not found then
+    return 'no_cohort';
+  end if;
+
+  if not exists (
+    select 1 from class_accounts ca where ca.user_id = p_user_id and ca.institution_id = p_institution_id
+  ) then
+    return 'not_class_account';
+  end if;
+
+  select cm.status::text
+    into v_status
+    from cohort_members cm
+   where cm.cohort_id = p_cohort_id and cm.user_id = p_user_id
+     for update;
+  if found and v_status in ('active', 'pending_approval', 'invited') then
+    return 'already_member';
+  end if;
+
+  if v_limit is not null then
+    select count(*)
+      into v_used
+      from cohort_members cm
+     where cm.cohort_id = p_cohort_id
+       and cm.status in ('active', 'pending_approval', 'invited');
+    if v_used >= v_limit then
+      return 'class_full';
+    end if;
+  end if;
+
+  if v_status is not null then
+    -- They were in this class before and left: the same row comes back.
+    update cohort_members
+       set status = 'active', joined_at = now(), invited_by = p_actor
+     where cohort_id = p_cohort_id and user_id = p_user_id;
+  else
+    insert into cohort_members (cohort_id, user_id, status, sponsorship, invited_by, joined_at)
+    values (
+      p_cohort_id,
+      p_user_id,
+      'active',
+      coalesce(p_sponsorship, 'institution_sponsored')::sponsorship_type,
+      p_actor,
+      now()
+    );
+  end if;
+  return 'added';
+end;
+$function$;
+
+revoke execute on function public.add_class_account_to_cohort(uuid, uuid, uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.add_class_account_to_cohort(uuid, uuid, uuid, uuid, text) to service_role;
 
 create function public.account_id_for_email(p_email text)
  returns uuid

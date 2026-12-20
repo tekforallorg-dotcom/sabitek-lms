@@ -49,7 +49,7 @@ export type RowResult = {
    * nobody twice. `failed` on this page therefore means only: never sent, or
    * sent once in a request the server refused whole.
    */
-  status: 'created' | 'already_created' | 'already_in_class' | 'class_full' | 'failed' | 'unanswered'
+  status: 'created' | 'added_existing' | 'already_created' | 'already_in_class' | 'class_full' | 'failed' | 'unanswered'
   /** Set here only, on a pupil who may be sent again: the teacher had said same names are different pupils. */
   allowSameName?: boolean
   /**
@@ -58,8 +58,13 @@ export type RowResult = {
    * "they are different pupils". Kept on a pupil who may be sent again.
    */
   same_name_count?: number
-  /** With `created`: the attempt the starting password counts as. Moved to the slip. */
-  attempt?: string | null
+  /** With `created`: the revision of the starting password. Moved to the slip. */
+  revision?: number | null
+  /**
+   * With "already in class": the pupils of this name who have a class account
+   * of the school, each of which the teacher can say is the same pupil.
+   */
+  matches?: Array<{ user_id: string; sign_in_name: string; in_this_class: boolean }>
   user_id?: string
   sign_in_name?: string | null
   /** Only in the server's answer. It is moved to a slip and never kept on a result row. */
@@ -74,6 +79,8 @@ export interface PendingRow {
   allowSameName: boolean
   /** With `allowSameName`: how many pupils of this name the teacher was shown when saying so. */
   sameNameSeen?: number
+  /** "This is the same pupil": the account they already have, to be put in this class instead of making another. */
+  existingUserId?: string
 }
 
 /** A sign-in slip: what a pupil needs to get in. Shown once, then printed or downloaded. */
@@ -84,11 +91,12 @@ export interface Slip {
   /** The pupil's account. A newer password for the same account replaces this slip wherever it is. */
   userId?: string
   /**
-   * The attempt this password came from. The database records, for each pupil,
-   * the attempt whose password the account has now; a slip is good only while
-   * that is this one (see `reconcileSlips`).
+   * The revision of this password: the server's count of the account's
+   * password changes at which this is the password. The class names, for each
+   * pupil, the revision the account is known to have now; a slip is good only
+   * while that is this one (see `reconcileSlips`).
    */
-  attempt?: string
+  revision?: number
 }
 
 export interface Session {
@@ -119,7 +127,17 @@ export interface Session {
    * Slips taken off the page while their pupil's new password is on its way,
    * with whether each had been printed or downloaded. See `holdSlips`.
    */
-  onHold: Array<{ slip: Slip; saved: boolean }>
+  onHold: Array<{
+    slip: Slip
+    saved: boolean
+    /**
+     * The replacement this slip was set aside for got no clear answer. The slip
+     * stays aside until the class has been loaded: if the class still names the
+     * slip's revision, the password never changed and the slip comes back;
+     * otherwise it is thrown away.
+     */
+    unsure?: boolean
+  }>
   /**
    * Goes up whenever the class on the server may have changed through this
    * person's work here (accounts made or found, a password replaced). Every
@@ -300,11 +318,11 @@ export const slipsAsOf = (): number => revisions
 
 /**
  * Check the slips against the class as the server has it. The class names, for
- * each pupil, the attempt whose password the account is KNOWN to have (nothing,
- * when it is not known: the pupil changed it, say). A slip is good only while
- * it carries that attempt.
+ * each pupil, the revision of the password the account is KNOWN to have
+ * (nothing, when it is not known: the pupil changed it, say). A slip is good
+ * only while it carries that revision.
  *
- *  - A slip that carries another attempt no longer works: it is taken off the
+ *  - A slip that carries another revision no longer works: it is taken off the
  *    page, in every cohort this person has open, and the pupil is named in
  *    `replacedElsewhere`.
  *  - A slip in THIS cohort for a pupil the class does not list cannot be
@@ -319,28 +337,46 @@ export const slipsAsOf = (): number => revisions
 export function reconcileSlips(
   key: string,
   asOf: number,
-  pupils: Array<{ user_id: string; current_attempt?: string | null }>
+  pupils: Array<{ user_id: string; current_revision?: number | null }>
 ): void {
-  const current = new Map(pupils.map((pupil) => [pupil.user_id, pupil.current_attempt ?? null]))
+  const current = new Map(pupils.map((pupil) => [pupil.user_id, pupil.current_revision ?? null]))
   const judged = (slip: Slip) => !!slip.userId && (addedAt.get(slip) ?? 0) <= asOf
-  const stale = (slip: Slip) => judged(slip) && !!slip.attempt && current.has(slip.userId as string) && current.get(slip.userId as string) !== slip.attempt
+  const stale = (slip: Slip) =>
+    judged(slip) && slip.revision !== undefined && current.has(slip.userId as string) && current.get(slip.userId as string) !== slip.revision
   for (const [otherKey, other] of sessionsOfPerson(key)) {
     const missing = (slip: Slip) => otherKey === key && judged(slip) && !current.has(slip.userId as string)
     const gone = other.session.slips.filter((slip) => stale(slip) || missing(slip))
     const goneHeld = other.session.onHold.filter((held) => stale(held.slip) || missing(held.slip))
-    if (gone.length === 0 && goneHeld.length === 0) continue
+    // A slip set aside for a replacement that got no clear answer: the class still names its
+    // revision, so that replacement never changed the password. The slip is good, and comes back.
+    const back = other.session.onHold.filter(
+      (held) =>
+        held.unsure &&
+        !goneHeld.includes(held) &&
+        judged(held.slip) &&
+        held.slip.revision !== undefined &&
+        current.get(held.slip.userId as string) === held.slip.revision
+    )
+    if (back.length > 0) {
+      const settled = new Set(back.map((held) => held.slip.userId))
+      for (const [anyKey, any] of sessionsOfPerson(key)) {
+        if (!any.session.passwordUnknown.some((one) => settled.has(one.userId))) continue
+        write(anyKey, any, (session) => ({ passwordUnknown: session.passwordUnknown.filter((one) => !settled.has(one.userId)) }))
+      }
+    }
+    if (gone.length === 0 && goneHeld.length === 0 && back.length === 0) continue
     write(otherKey, other, (session) => {
       // If what was saved is all that is left, it stays saved; otherwise the set has changed.
-      const stillSaved = slipsSaved(session)
-      const revision = gone.length > 0 ? ++revisions : session.slipsRevision
+      const stillSaved = slipsSaved(session) && back.every((held) => held.saved)
+      const revision = gone.length > 0 || back.length > 0 ? ++revisions : session.slipsRevision
       const all = [...gone, ...goneHeld.map((held) => held.slip)]
       // Named with the sign-in name: two pupils of one name are not the same slip.
       const called = (slip: Slip) => `${slip.name} (${slip.signInName})`
       const replaced = all.filter((slip) => !missing(slip)).map(called)
       const left = all.filter(missing).map(called)
       return {
-        slips: session.slips.filter((slip) => !gone.includes(slip)),
-        onHold: session.onHold.filter((held) => !goneHeld.includes(held)),
+        slips: [...session.slips.filter((slip) => !gone.includes(slip)), ...back.map((held) => held.slip)],
+        onHold: session.onHold.filter((held) => !goneHeld.includes(held) && !back.includes(held)),
         slipsRevision: revision,
         savedRevision: stillSaved ? revision : session.savedRevision,
         replacedElsewhere: [...session.replacedElsewhere.filter((name) => !replaced.includes(name)), ...replaced],
@@ -366,9 +402,31 @@ export function sameNameLines(rows: RowResult[]): string[] {
   return rows.map((row) => {
     const count = row.same_name_count ?? 0
     const name = nameOf(row)
-    if (count === 0) return `${name}: someone of this name is in the class with their own email address.`
-    return `${name}: ${count} ${count === 1 ? 'pupil' : 'pupils'} of this name ${count === 1 ? 'is' : 'are'} in the class already.`
+    const here = (row.matches ?? []).filter((match) => match.in_this_class).length
+    const elsewhere = (row.matches ?? []).filter((match) => !match.in_this_class).length
+    const where =
+      elsewhere === 0
+        ? 'in this class'
+        : here === 0
+          ? 'with a school account from another class'
+          : 'in this class or with a school account from another class'
+    return `${name}: ${count} ${count === 1 ? 'person' : 'people'} of this name already ${where}.`
   })
+}
+
+/**
+ * "This is the same pupil": put the account the pupil already has into this
+ * class, instead of making another. Sent under the pupil's own key.
+ */
+export function addExisting(key: string, cohortId: string, rowKey: string, userId: string): Promise<{ created: number }> {
+  const live = lives.get(key)
+  if (!live || live.session.progress || live.session.pending.length > 0) return Promise.resolve({ created: 0 })
+  const row = live.session.results.find((one) => one.key === rowKey && one.status === 'already_in_class')
+  if (!row || !(row.matches ?? []).some((match) => match.user_id === userId && !match.in_this_class)) return Promise.resolve({ created: 0 })
+  write(key, live, (session) => ({ results: session.results.filter((one) => one.key !== rowKey) }))
+  return startImport(key, cohortId, [
+    { key: row.key, firstName: row.first_name, lastName: row.last_name, allowSameName: false, existingUserId: userId },
+  ])
 }
 
 /**
@@ -398,7 +456,7 @@ function retireSlipsElsewhere(key: string, made: Slip[]): void {
  * waiting with their keys, and sending them again cannot make a pupil twice.
  */
 /** Answers that say for certain whether this key has an account. */
-const SETTLED = new Set<RowResult['status']>(['created', 'already_created', 'already_in_class', 'class_full'])
+const SETTLED = new Set<RowResult['status']>(['created', 'added_existing', 'already_created', 'already_in_class', 'class_full'])
 
 async function run(key: string, cohortId: string, live: Live): Promise<{ created: number }> {
   if (live.session.progress) return { created: 0 }
@@ -435,6 +493,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
             key: row.key,
             // "They are different pupils" covers the class as the teacher was shown it.
             ...(allowSameName ? { same_name_seen: row.sameNameSeen ?? 0 } : {}),
+            ...(row.existingUserId ? { existing_user_id: row.existingUserId } : {}),
           })),
           allow_same_name: allowSameName,
         }),
@@ -483,7 +542,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
         signInName: row.sign_in_name as string,
         password: row.password as string,
         userId: row.user_id,
-        ...(row.attempt ? { attempt: row.attempt } : {}),
+        ...(typeof row.revision === 'number' ? { revision: row.revision } : {}),
       }))
     created += fresh.length
     done += answered.size
@@ -491,7 +550,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
     const kept = answers.map((row) => {
       const copy = { ...row }
       delete copy.password
-      delete copy.attempt
+      delete copy.revision
       // The server's "failed" does not say whether an account was left behind.
       if (!SETTLED.has(copy.status)) copy.status = 'unanswered'
       // A pupil who may be sent again as she was keeps "these are different pupils", with the number
@@ -565,7 +624,7 @@ export function setAsideWaiting(key: string): number {
 }
 
 /** A result that still wants something from the teacher: every one except an account made, whose slip is on the page. */
-const unsettled = (row: RowResult) => row.status !== 'created'
+const unsettled = (row: RowResult) => row.status !== 'created' && row.status !== 'added_existing'
 
 /**
  * Import a new list. Results of the list before it are cleared, except those
@@ -711,15 +770,16 @@ function holdSlips(key: string, userIds: Set<string>): void {
 /** The replacement was refused outright (or never asked for): the old password still works, and its slip comes back. */
 function restoreSlips(key: string, userId: string): void {
   for (const [otherKey, other] of sessionsOfPerson(key)) {
-    if (!other.session.onHold.some((held) => held.slip.userId === userId)) continue
+    if (!other.session.onHold.some((held) => held.slip.userId === userId && !held.unsure)) continue
     write(otherKey, other, (session) => {
-      const back = session.onHold.filter((held) => held.slip.userId === userId)
+      // Not a slip set aside as unsure by an earlier replacement: only the class can say about that one.
+      const back = session.onHold.filter((held) => held.slip.userId === userId && !held.unsure)
       // Saved only if everything on the page is saved and every slip coming back had been saved too.
       const stillSaved = slipsSaved(session) && back.every((held) => held.saved)
       const revision = ++revisions
       return {
         slips: [...session.slips, ...back.map((held) => held.slip)],
-        onHold: session.onHold.filter((held) => held.slip.userId !== userId),
+        onHold: session.onHold.filter((held) => !back.includes(held)),
         slipsRevision: revision,
         savedRevision: stillSaved ? revision : session.savedRevision,
       }
@@ -738,16 +798,20 @@ function dropHeldSlips(key: string, userId: string): void {
 /**
  * A new password was asked for and no answer came: it may or may not have been
  * set. Every slip for this pupil, in this cohort and this person's others, is
- * gone from the page (it was taken off when the replacement started, and is now
- * thrown away), because it may no longer work, and the pupil is listed as
- * needing a new password until one arrives.
+ * off the page (it was set aside when the replacement started, and stays
+ * aside, marked unsure), because it may no longer work, and the pupil is
+ * listed as needing a new password until one arrives. The next load of the
+ * class settles it: if the class still names the slip's revision, the password
+ * never changed and the slip comes back (see `reconcileSlips`).
  */
 function passwordMayHaveChanged(key: string, pupil: { userId: string; name: string }): void {
-  dropHeldSlips(key, pupil.userId)
   for (const [otherKey, other] of sessionsOfPerson(key)) {
     const mine = otherKey === key
-    if (!mine && !other.session.slips.some((slip) => slip.userId === pupil.userId)) continue
+    const touches =
+      other.session.slips.some((slip) => slip.userId === pupil.userId) || other.session.onHold.some((held) => held.slip.userId === pupil.userId)
+    if (!mine && !touches) continue
     write(otherKey, other, (session) => {
+      const aside = session.slips.filter((slip) => slip.userId === pupil.userId)
       const slips = session.slips.filter((slip) => slip.userId !== pupil.userId)
       const changed = slips.length !== session.slips.length
       // If what was saved is all that is left, it stays saved; otherwise the set has changed.
@@ -755,6 +819,10 @@ function passwordMayHaveChanged(key: string, pupil: { userId: string; name: stri
       const revision = changed ? ++revisions : session.slipsRevision
       return {
         slips,
+        onHold: [
+          ...session.onHold.map((held) => (held.slip.userId === pupil.userId ? { ...held, unsure: true } : held)),
+          ...aside.map((slip) => ({ slip, saved: stillSaved, unsure: true })),
+        ],
         slipsRevision: revision,
         savedRevision: stillSaved ? revision : session.savedRevision,
         ...(mine
@@ -908,7 +976,7 @@ export async function replacePasswords(
           signInName: json.sign_in_name,
           password: json.password,
           userId: pupil.userId,
-          ...(typeof json.attempt === 'string' ? { attempt: json.attempt } : {}),
+          ...(typeof json.revision === 'number' ? { revision: json.revision } : {}),
         }
         changed.add(pupil.userId)
         unsureAttempts.delete(`${person}:${pupil.userId}`)
