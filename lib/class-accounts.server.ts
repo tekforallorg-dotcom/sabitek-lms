@@ -508,7 +508,17 @@ export async function addExistingClassAccount(input: {
   cohortId: string
   actorId: string
   sponsorship: string | null
-}): Promise<{ ok: true; email: string; added: boolean } | { ok: false; reason: 'class_full' | 'failed' }> {
+}): Promise<
+  | { ok: true; email: string; added: boolean }
+  /**
+   * `completed`: the pupil has finished this class and stays on its completed list; nothing changed.
+   * `stale`: the account is not (or no longer) a class account of this school under this name, so it
+   * is not what the teacher was shown. Asking again will not help; showing who has the name now will.
+   * `failed`: something could not be looked up or written; the same request may be sent again.
+   */
+  | { ok: false; reason: 'completed'; email: string }
+  | { ok: false; reason: 'class_full' | 'stale' | 'failed' }
+> {
   const [record, profile] = await Promise.all([
     supabaseAdmin
       .from('class_accounts')
@@ -518,9 +528,9 @@ export async function addExistingClassAccount(input: {
       .maybeSingle(),
     supabaseAdmin.from('users').select('email, full_name').eq('id', input.userId).maybeSingle(),
   ])
-  if (record.error || !record.data) return { ok: false, reason: 'failed' }
-  if (profile.error || !profile.data?.email || !isClassEmail(profile.data.email)) return { ok: false, reason: 'failed' }
-  if (record.data.name_key !== input.nameKey && nameKey(profile.data.full_name ?? '') !== input.nameKey) return { ok: false, reason: 'failed' }
+  if (record.error || profile.error) return { ok: false, reason: 'failed' }
+  if (!record.data || !profile.data?.email || !isClassEmail(profile.data.email)) return { ok: false, reason: 'stale' }
+  if (record.data.name_key !== input.nameKey && nameKey(profile.data.full_name ?? '') !== input.nameKey) return { ok: false, reason: 'stale' }
 
   const { data: outcome, error } = await supabaseAdmin.rpc('add_class_account_to_cohort', {
     p_user_id: input.userId,
@@ -534,6 +544,9 @@ export async function addExistingClassAccount(input: {
     return { ok: false, reason: 'failed' }
   }
   if (outcome === 'added' || outcome === 'already_member') return { ok: true, email: profile.data.email, added: outcome === 'added' }
+  if (outcome === 'completed') return { ok: false, reason: 'completed', email: profile.data.email }
+  // The record went between the look above and the database's own look.
+  if (outcome === 'not_class_account') return { ok: false, reason: 'stale' }
   return { ok: false, reason: outcome === 'class_full' ? 'class_full' : 'failed' }
 }
 

@@ -132,7 +132,7 @@ const HEADING_WORDS = new Set(
     'of the in and or for to ' +
     'class classes arm stream form grade year level set group section house ' +
     'sex gender boy boys girl girls male female age dob date birth ' +
-    'address phone mobile tel telephone contact email number no num id code ' +
+    'address phone mobile tel telephone contact email number numbers no nos num id code ' +
     'parent parents guardian guardians mother father sponsor ' +
     'sn sno # serial admission adm reg registration roll ' +
     'required optional remark remarks status ' +
@@ -141,12 +141,18 @@ const HEADING_WORDS = new Set(
   ).split(' ')
 )
 /**
- * Heading words that are also people's names: "Christian", "Junior". A cell
- * with one of these in it is a heading only if every other word in it is
- * unmistakably about a list or a class: "Christian Name", "Junior Secondary
- * School". "Christian Parent" and "Christian House" are pupils.
+ * Heading words that are also people's names: "Christian", "Junior", "Senior",
+ * "Reg" (Reginald). Alone, each is a pupil. A cell with one of these in it is a
+ * heading only if every other word in it is unmistakably about a list or a
+ * class: "Christian Name", "Junior Secondary School". "Christian Parent",
+ * "Christian House" and "Reg House" are pupils.
+ *
+ * "Reg" is also how a registration number is headed, so with it a number word
+ * will do as well: "Reg No", "Reg. Number", "Admission/Reg No", "Reg #".
  */
-const HEADING_WORDS_THAT_ARE_NAMES = new Set(['christian', 'junior', 'given'])
+const HEADING_WORDS_THAT_ARE_NAMES = new Set(['christian', 'junior', 'senior', 'given', 'reg'])
+/** What makes "Reg" a registration heading and not Reginald. */
+const REGISTRATION_WORDS = new Set('no nos num number numbers id code # admission adm registration serial roll'.split(' '))
 const UNMISTAKABLE_HEADING_WORDS = new Set(
   (
     'name names surname surnames forename forenames firstname firstnames lastname lastnames middlename middlenames ' +
@@ -190,7 +196,15 @@ const isHeadingCell = (cell: string) => {
   if (words.length === 0) return false
   if (words.some((word) => HEADING_WORDS_THAT_ARE_NAMES.has(word))) {
     const others = words.filter((word) => !HEADING_WORDS_THAT_ARE_NAMES.has(word))
-    return others.length > 0 && others.every((word) => UNMISTAKABLE_HEADING_WORDS.has(word))
+    if (others.length === 0) return false
+    if (others.every((word) => UNMISTAKABLE_HEADING_WORDS.has(word))) return true
+    // "Reg No", "Admission Reg Number": every other word is a heading word, and one of them says
+    // it is a number. "Reg House" has no such word and is a pupil.
+    return (
+      words.includes('reg') &&
+      others.every((word) => HEADING_WORDS.has(word)) &&
+      others.some((word) => REGISTRATION_WORDS.has(word))
+    )
   }
   return words.every((word) => HEADING_WORDS.has(word))
 }

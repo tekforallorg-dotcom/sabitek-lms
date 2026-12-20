@@ -49,7 +49,7 @@ export type RowResult = {
    * nobody twice. `failed` on this page therefore means only: never sent, or
    * sent once in a request the server refused whole.
    */
-  status: 'created' | 'added_existing' | 'already_created' | 'already_in_class' | 'class_full' | 'failed' | 'unanswered'
+  status: 'created' | 'added_existing' | 'already_created' | 'already_in_class' | 'class_full' | 'completed' | 'failed' | 'unanswered'
   /** Set here only, on a pupil who may be sent again: the teacher had said same names are different pupils. */
   allowSameName?: boolean
   /**
@@ -74,6 +74,12 @@ export type RowResult = {
    * of the school, each of which the teacher can say is the same pupil.
    */
   matches?: Array<{ user_id: string; sign_in_name: string; in_this_class: boolean }>
+  /**
+   * With "already in class": the account the teacher had said is the same
+   * pupil's is no longer one of this name (the name on it was changed, or it is
+   * gone), so nothing was done and the question is asked again as things are.
+   */
+  stale_match?: boolean
   user_id?: string
   sign_in_name?: string | null
   /** Only in the server's answer. It is moved to a slip and never kept on a result row. */
@@ -411,6 +417,11 @@ export function sameNameLines(rows: RowResult[]): string[] {
   return rows.map((row) => {
     const count = row.same_name_count ?? 0
     const name = nameOf(row)
+    // The account chosen as "the same pupil" is no longer one of this name: said, and asked again.
+    if (count === 0) {
+      return `${name}: the account you chose no longer has this name, and nobody else of this name has a school account or a place in this class.`
+    }
+    const stale = row.stale_match ? ' The account you chose no longer has this name.' : ''
     const elsewhere = (row.matches ?? []).filter((match) => !match.in_this_class).length
     // Everyone counted who is not a school account from another class is in this class: school
     // accounts that hold a seat here, and people here with an email account of their own.
@@ -421,7 +432,7 @@ export function sameNameLines(rows: RowResult[]): string[] {
         : here === 0
           ? 'with a school account from another class'
           : 'in this class or with a school account from another class'
-    return `${name}: ${count} ${count === 1 ? 'person' : 'people'} of this name already ${where}.`
+    return `${name}: ${count} ${count === 1 ? 'person' : 'people'} of this name already ${where}.${stale}`
   })
 }
 
@@ -467,7 +478,7 @@ function retireSlipsElsewhere(key: string, made: Slip[]): void {
  * waiting with their keys, and sending them again cannot make a pupil twice.
  */
 /** Answers that say for certain whether this key has an account. */
-const SETTLED = new Set<RowResult['status']>(['created', 'added_existing', 'already_created', 'already_in_class', 'class_full'])
+const SETTLED = new Set<RowResult['status']>(['created', 'added_existing', 'already_created', 'already_in_class', 'class_full', 'completed'])
 
 async function run(key: string, cohortId: string, live: Live): Promise<{ created: number }> {
   if (live.session.progress) return { created: 0 }
@@ -644,20 +655,30 @@ export function setAsideWaiting(key: string): number {
 const unsettled = (row: RowResult) => row.status !== 'created' && row.status !== 'added_existing'
 
 /**
- * Import a new list. Results of the list before it are cleared, except those
- * that still want something from the teacher (not added, unanswered, made
- * earlier with no password here, same name as a pupil in the class): those
- * stay until they are dealt with.
+ * Results for which the server made nothing under the pupil's key, for certain:
+ * not added (never sent, or the request refused whole), class full, same name
+ * as someone (nothing is made until the teacher says who), or a pupil who has
+ * completed this class and was left where she is.
+ */
+const CAN_BE_LEFT_OUT = new Set<RowResult['status']>(['failed', 'class_full', 'already_in_class', 'completed'])
+
+/**
+ * Import a new list. Every pupil in it goes out under a NEW key: a pasted name
+ * is never taken to be a pupil of an earlier list, because two pupils can have
+ * one name. Whether she is the same pupil as an account that already exists is
+ * for the server to find and the teacher to say (the same-name question), not
+ * for a key to settle silently.
  *
- * A pupil in the new list with the same name as one of those is taken to be
- * that pupil, one for one, as far as the KEY goes: an account the earlier
- * attempt made is found again. Nothing the teacher said about the earlier row
- * carries over: a fresh list is asked about afresh. If that pupil is known to have an account (made
- * earlier, no password here), nothing is sent: the notice that offers a new
- * password stays as it is. Otherwise the pupil is sent under the earlier key:
- * if the account was made by the earlier attempt, the server says so instead
- * of making or refusing a second one. Two earlier pupils of one name and one
- * in the new list leaves the other where it was.
+ * Results of the list before it are cleared, except those that still want
+ * something from the teacher. Of those:
+ *
+ *  - one known to have NO account under its key (not added, class full, same
+ *    name as someone, completed the class) gives way to a pupil of the same
+ *    name in the new list, one for one: the new row asks the same thing, and
+ *    two rows for one pasted name would be answered twice;
+ *  - one that may have an account (no clear answer), or has one with no
+ *    password here, stays exactly as it is, with its key. Only "Check again" or
+ *    "New password" on that row deals with it.
  *
  * Nothing starts while an import is stopped with pupils waiting: the teacher
  * first carries on or stops, so one press never sends pupils it was not about.
@@ -670,27 +691,15 @@ export function importList(
 ): Promise<{ created: number }> {
   const live = open(key)
   if (live.session.progress || live.session.pending.length > 0) return Promise.resolve({ created: 0 })
-  const earlier = live.session.results.filter(unsettled)
-  const matched = new Set<string>()
-  const resent = new Set<string>()
-  const rows: PendingRow[] = []
-  for (const pupil of pupils) {
+  const replaceable = live.session.results.filter((row) => CAN_BE_LEFT_OUT.has(row.status))
+  const replaced = new Set<string>()
+  const rows = pupils.map((pupil): PendingRow => {
     const name = nameKey(`${pupil.firstName} ${pupil.lastName}`)
-    const same = earlier.find((row) => !matched.has(row.key) && nameKey(nameOf(row)) === name)
-    if (!same) {
-      rows.push({ key: newKey(), firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: false })
-      continue
-    }
-    matched.add(same.key)
-    // Known to have an account: not sent again, and their notice stays.
-    if (same.status === 'already_created') continue
-    resent.add(same.key)
-    // The key is kept, so that an account the earlier attempt made is found and not made again. What
-    // the teacher said about the earlier row ("a different pupil", "the same pupil") is NOT: this is
-    // a new list, and the question is asked about it afresh.
-    rows.push({ key: same.key, firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: false })
-  }
-  write(key, live, (session) => ({ results: session.results.filter((row) => unsettled(row) && !resent.has(row.key)) }))
+    const same = replaceable.find((row) => !replaced.has(row.key) && nameKey(nameOf(row)) === name)
+    if (same) replaced.add(same.key)
+    return { key: newKey(), firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: false }
+  })
+  write(key, live, (session) => ({ results: session.results.filter((row) => unsettled(row) && !replaced.has(row.key)) }))
   return startImport(key, cohortId, rows)
 }
 
@@ -730,12 +739,11 @@ export function retryResults(
 
 /**
  * Take some results off the page because the teacher does not want those
- * pupils added. Only a pupil known to have no account under their key can go:
- * not added, class full, or same name as a classmate. A pupil with no clear
- * answer stays (the account may exist, and the key that finds out would be
- * lost), and so does one known to have an account and no password here.
+ * pupils added, or has read what was said about them. Only a pupil known to
+ * have no account under their key can go (`CAN_BE_LEFT_OUT`). A pupil with no
+ * clear answer stays (the account may exist, and the key that finds out would
+ * be lost), and so does one known to have an account and no password here.
  */
-const CAN_BE_LEFT_OUT = new Set<RowResult['status']>(['failed', 'class_full', 'already_in_class'])
 export function leaveOut(key: string, which: (row: RowResult) => boolean): void {
   forgetResults(key, (row) => which(row) && CAN_BE_LEFT_OUT.has(row.status))
 }

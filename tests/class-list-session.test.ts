@@ -309,7 +309,7 @@ describe('importing a class list', () => {
     expect(await again).toEqual({ created: 1 })
   })
 
-  it('a new list never resends a pupil known to have an account, and her notice outlives a stop', async () => {
+  it('a pupil in a new list is never taken for one an earlier list made: she goes out under her own key, and the earlier notice stays', async () => {
     const key = sessionKey(someone(), COHORT)
     const done = startImport(key, COHORT, rows(1, 'Amina'))
     const first = await nextCall(1)
@@ -318,19 +318,23 @@ describe('importing a class list', () => {
     const notice = sessionOf(key).results
     expect(notice.map((row) => row.status)).toEqual(['already_created'])
 
-    // The next list: ten new pupils, then Amina again. Its first request is lost, and the teacher stops.
+    // The next list: ten new pupils, then an Amina Number0. She may be the same pupil or another of
+    // the same name: the page does not decide. She waits behind the ten under a key of her own.
     let made = 0
     const list = [...rows(10, 'New').map((row) => ({ firstName: row.firstName, lastName: row.lastName })), { firstName: 'Amina', lastName: 'Number0' }]
     const next = importList(key, COHORT, list, () => `new-${++made}`)
     const second = await nextCall(2)
-    // Amina is not in it, and is not waiting behind it either.
     expect(second.body!.pupils.map((p) => p.key)).toEqual(Array.from({ length: 10 }, (_, i) => `new-${i + 1}`))
-    expect(sessionOf(key).pending).toHaveLength(10)
+    expect(sessionOf(key).pending).toHaveLength(11)
+    expect(sessionOf(key).pending[10]).toEqual({ key: 'new-11', firstName: 'Amina', lastName: 'Number0', allowSameName: false })
+    // Its first request is lost, and the teacher stops.
     second.fail()
     await next
     setAsideWaiting(key)
+    // The earlier pupil's notice is as it was, and the new one, never sent, is "not added" under her own key.
     expect(sessionOf(key).results.filter((row) => row.status === 'already_created')).toEqual(notice)
-    // And she cannot be sent again or left out by the buttons for the others.
+    expect(sessionOf(key).results.find((row) => row.key === 'new-11')).toEqual({ key: 'new-11', first_name: 'Amina', last_name: 'Number0', status: 'failed' })
+    // The earlier pupil cannot be sent again or left out by the buttons for the others.
     leaveOut(key, () => true)
     expect(sessionOf(key).results.filter((row) => row.status === 'already_created')).toEqual(notice)
     expect(await retryResults(key, COHORT, (row) => row.status === 'already_created')).toEqual({ created: 0 })
@@ -440,7 +444,7 @@ describe('importing a class list', () => {
     expect(session.onHold).toEqual([])
   })
 
-  it('a new list takes over earlier pupils of the same name one for one, under their keys, and keeps every other unsettled pupil', async () => {
+  it('a new list gets new keys; an earlier pupil who may have an account keeps hers, and one known to have none gives way', async () => {
     const key = sessionKey(someone(), COHORT)
     // Two different pupils called Amina Bello (the teacher had said so), and Ada Obi behind them.
     const done = startImport(key, COHORT, [
@@ -459,46 +463,98 @@ describe('importing a class list', () => {
       { key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'failed' },
     ])
 
-    // The next list has ONE Amina Bello and a new pupil. It takes over one of the two under her KEY, so
-    // an account the lost request made is found and not made again. It does NOT take over "they are
-    // different pupils": this is a new list, and that question is asked about it afresh. The other
-    // Amina and Ada stay on the page.
+    // The next list has an Amina Bello, an Ada Obi and a new pupil. All three go out under NEW keys,
+    // with nothing said about them. The two Aminas who may have accounts stay on the page with
+    // their keys. Ada, who was never sent, has no account for certain: the new Ada takes her place.
     let made = 0
-    const next = importList(key, COHORT, [{ firstName: 'AMINA', lastName: 'bello' }, { firstName: 'Tobi', lastName: 'Alade' }], () => `new-${++made}`)
-    const both = await nextCall(2)
-    expect(both.body).toEqual({
+    const next = importList(
+      key,
+      COHORT,
+      [{ firstName: 'AMINA', lastName: 'bello' }, { firstName: 'ada', lastName: 'OBI' }, { firstName: 'Tobi', lastName: 'Alade' }],
+      () => `new-${++made}`
+    )
+    const all = await nextCall(2)
+    expect(all.body).toEqual({
       pupils: [
-        { first_name: 'AMINA', last_name: 'bello', key: 'amina-1' },
-        { first_name: 'Tobi', last_name: 'Alade', key: 'new-1' },
+        { first_name: 'AMINA', last_name: 'bello', key: 'new-1' },
+        { first_name: 'ada', last_name: 'OBI', key: 'new-2' },
+        { first_name: 'Tobi', last_name: 'Alade', key: 'new-3' },
       ],
       allow_same_name: false,
     })
-    // Her account had been made by the request whose answer was lost: the key finds it.
-    both.respond(201, {
+    // One of the earlier Aminas had been made by the request whose answer was lost. The server finds
+    // her by NAME and asks; it is not for a key to say the pasted Amina is that pupil.
+    const inClass = { user_id: 'id-amina-1', sign_in_name: 'amina.bello@gss-wuse', in_this_class: true }
+    all.respond(201, {
       results: [
-        { key: 'amina-1', first_name: 'AMINA', last_name: 'bello', status: 'already_created', user_id: 'id-amina-1', sign_in_name: 'amina.bello@gss-wuse' },
-        ...created(both).results.filter((row) => row.key === 'new-1'),
+        { key: 'new-1', first_name: 'AMINA', last_name: 'bello', status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse', same_name_count: 1, same_name_mark: 'mark-two', matches: [inClass] },
+        ...created(all).results.filter((row) => row.key !== 'new-1'),
       ],
     })
-    expect(await next).toEqual({ created: 1 })
+    expect(await next).toEqual({ created: 2 })
     const status = () => Object.fromEntries(sessionOf(key).results.map((row) => [row.key, row.status]))
-    expect(status()).toEqual({ 'amina-2': 'unanswered', 'ada-1': 'failed', 'amina-1': 'already_created', 'new-1': 'created' })
+    expect(status()).toEqual({ 'amina-1': 'unanswered', 'amina-2': 'unanswered', 'new-1': 'already_in_class', 'new-2': 'created', 'new-3': 'created' })
 
-    // Another list, before Amina's new password was asked for. Her notice stays; only the settled result goes.
-    const third = importList(key, COHORT, [{ firstName: 'Ada', lastName: 'Obi' }], () => `new-${++made}`)
-    const ada = await nextCall(3)
-    expect(ada.body!.pupils.map((p) => p.key)).toEqual(['ada-1'])
-    ada.respond(201, created(ada))
-    expect(await third).toEqual({ created: 1 })
-    expect(status()).toEqual({ 'amina-2': 'unanswered', 'amina-1': 'already_created', 'ada-1': 'created' })
+    // Another list with the same name in it, before the question was answered: the unanswered
+    // question gives way to the new row (which will be asked the same), and nothing else moves.
+    const third = importList(key, COHORT, [{ firstName: 'Amina', lastName: 'Bello' }], () => `new-${++made}`)
+    const again = await nextCall(3)
+    expect(again.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'new-4' }], allow_same_name: false })
+    again.respond(200, {
+      results: [{ key: 'new-4', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse', same_name_count: 1, same_name_mark: 'mark-two', matches: [inClass] }],
+    })
+    expect(await third).toEqual({ created: 0 })
+    expect(status()).toEqual({ 'amina-1': 'unanswered', 'amina-2': 'unanswered', 'new-4': 'already_in_class' })
 
-    // Sending the other Amina again keeps "they are different pupils", though the page asks with false.
+    // "Check again" on an earlier Amina is the explicit retry: her own key, and what was said about her.
     const fourth = retryResults(key, COHORT, (row) => row.key === 'amina-2', false)
     const second = await nextCall(4)
     expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2', same_name_seen: 'mark-one' }], allow_same_name: true })
     second.respond(201, created(second))
     expect(await fourth).toEqual({ created: 1 })
-    expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-new-1', 'id-ada-1', 'id-amina-2'])
+    expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-new-2', 'id-new-3', 'id-amina-2'])
+  })
+
+  it('a second pupil of the same name, pasted after the first one\'s answer was lost, is never given the first one\'s account', async () => {
+    const key = sessionKey(someone(), COHORT)
+    // The server makes Amina Bello's account, and the answer is lost. The teacher stops the import.
+    const done = startImport(key, COHORT, [{ key: 'first-amina', firstName: 'Amina', lastName: 'Bello', allowSameName: false }])
+    ;(await nextCall(1)).fail()
+    await done
+    setAsideWaiting(key)
+    expect(sessionOf(key).results).toEqual([{ key: 'first-amina', first_name: 'Amina', last_name: 'Bello', status: 'unanswered' }])
+    // She finds Amina in the class below and gives her a password there (the roster, not this import).
+    // Later she pastes ANOTHER Amina Bello into the same class.
+    const next = importList(key, COHORT, [{ firstName: 'Amina', lastName: 'Bello' }], () => 'second-amina')
+    const sent = await nextCall(2)
+    // Under a key of her own: the server cannot answer "already created" for the first pupil's key,
+    // so the page cannot offer to replace the first pupil's password for the second.
+    expect(sent.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'second-amina' }], allow_same_name: false })
+    const firstPupil = { user_id: 'id-first-amina', sign_in_name: 'amina.bello@gss-wuse', in_this_class: true }
+    sent.respond(200, {
+      results: [{ key: 'second-amina', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse', same_name_count: 1, same_name_mark: 'mark-first', matches: [firstPupil] }],
+    })
+    await next
+    // The teacher is shown the first pupil and asked; the first pupil's own row is still there.
+    expect(sessionOf(key).results.map((row) => [row.key, row.status])).toEqual([
+      ['first-amina', 'unanswered'],
+      ['second-amina', 'already_in_class'],
+    ])
+    expect(sessionOf(key).results.filter((row) => row.status === 'already_created')).toEqual([])
+    // "They are different pupils": a new account, for the second pupil, on the teacher's word about the first.
+    const confirmed = retryResults(key, COHORT, (row) => row.key === 'second-amina', true)
+    const forced = await nextCall(3)
+    expect(forced.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'second-amina', same_name_seen: 'mark-first' }], allow_same_name: true })
+    forced.respond(201, created(forced))
+    expect(await confirmed).toEqual({ created: 1 })
+    expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-second-amina'])
+    // The first pupil is still to be checked, under her own key.
+    const checking = retryResults(key, COHORT, (row) => row.status === 'unanswered')
+    const check = await nextCall(4)
+    expect(check.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'first-amina' }], allow_same_name: false })
+    check.respond(200, { results: [{ key: 'first-amina', first_name: 'Amina', last_name: 'Bello', status: 'already_created', user_id: 'id-first-amina', sign_in_name: 'amina.bello@gss-wuse' }] })
+    await checking
+    expect(sessionOf(key).results.find((row) => row.key === 'first-amina')).toMatchObject({ status: 'already_created', user_id: 'id-first-amina' })
   })
 
   it('one request never mixes "same names are different pupils" with pupils that were not confirmed as such', async () => {
@@ -1022,16 +1078,17 @@ describe('slips belong to the person who made them', () => {
       { key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'class_full', allowSameName: true, same_name_mark: 'mark-one' },
     ])
     // Later a seat is free, and the teacher pastes a list with "Amina Bello" in it (the first Amina,
-    // as it happens). It goes out under the earlier key, and WITHOUT the earlier confirmation.
+    // as it happens). It goes out under a new key, WITHOUT the earlier confirmation, and takes the
+    // place of the row that was waiting for a seat (nothing was made under that one).
     const next = importList(key, COHORT, [{ firstName: 'Amina', lastName: 'Bello' }], () => 'new-1')
     const second = await nextCall(2)
-    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-2' }], allow_same_name: false })
+    expect(second.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'new-1' }], allow_same_name: false })
     second.respond(200, {
-      results: [{ key: 'amina-2', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse', same_name_count: 1, same_name_mark: 'mark-one', matches: [] }],
+      results: [{ key: 'new-1', first_name: 'Amina', last_name: 'Bello', status: 'already_in_class', sign_in_name: 'amina.bello@gss-wuse', same_name_count: 1, same_name_mark: 'mark-one', matches: [] }],
     })
     await next
-    // The teacher is asked, about this list.
-    expect(sessionOf(key).results.map((row) => [row.status, row.allowSameName])).toEqual([['already_in_class', undefined]])
+    // The teacher is asked, about this list, once.
+    expect(sessionOf(key).results.map((row) => [row.key, row.status, row.allowSameName])).toEqual([['new-1', 'already_in_class', undefined]])
     // "Try again" on the SAME outstanding row, by contrast, keeps what was said about it.
     const other = sessionKey(someone(), COHORT)
     const begun = startImport(other, COHORT, [{ key: 'amina-3', firstName: 'Amina', lastName: 'Bello', allowSameName: true, sameNameSeen: 'mark-one' }])
@@ -1043,6 +1100,66 @@ describe('slips belong to the person who made them', () => {
     expect(fourth.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'amina-3', same_name_seen: 'mark-one' }], allow_same_name: true })
     fourth.respond(201, created(fourth))
     await retried
+  })
+
+  it('"the same pupil" who has completed the class is not shown as added, and the notice can be read and put away', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, [{ key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false }])
+    const first = await nextCall(1)
+    const elsewhere = { user_id: 'u-ada', sign_in_name: 'ada.obi@gss-wuse', in_this_class: false }
+    first.respond(200, {
+      results: [{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'already_in_class', sign_in_name: null, same_name_count: 1, same_name_mark: 'm', matches: [elsewhere] }],
+    })
+    await done
+    const adding = addExisting(key, COHORT, 'ada-1', 'u-ada')
+    const second = await nextCall(2)
+    second.respond(200, { results: [{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'completed', user_id: 'u-ada', sign_in_name: 'ada.obi@gss-wuse' }] })
+    expect(await adding).toEqual({ created: 0 })
+    // A clear answer, and not "added": it stays on the page until the teacher has read it.
+    expect(sessionOf(key).results).toEqual([{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'completed', user_id: 'u-ada', sign_in_name: 'ada.obi@gss-wuse' }])
+    expect(sessionOf(key).slips).toEqual([])
+    // It is not sent again by "Check again", and "OK" puts it away.
+    expect(await retryResults(key, COHORT, (row) => row.status === 'unanswered')).toEqual({ created: 0 })
+    expect(server.calls).toHaveLength(2)
+    leaveOut(key, (row) => row.status === 'completed')
+    expect(sessionOf(key).results).toEqual([])
+  })
+
+  it('"the same pupil" whose account no longer has the name: the choice is dropped and the teacher is asked again', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, [{ key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false }])
+    const first = await nextCall(1)
+    const elsewhere = { user_id: 'u-ada', sign_in_name: 'ada.obi@gss-wuse', in_this_class: false }
+    first.respond(200, {
+      results: [{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'already_in_class', sign_in_name: null, same_name_count: 1, same_name_mark: 'm', matches: [elsewhere] }],
+    })
+    await done
+    // The name on that account is changed before the teacher's choice arrives: the server does
+    // nothing and says who has the name now. Nobody does.
+    const adding = addExisting(key, COHORT, 'ada-1', 'u-ada')
+    const second = await nextCall(2)
+    expect(second.body!.pupils[0]).toMatchObject({ key: 'ada-1', existing_user_id: 'u-ada' })
+    second.respond(200, {
+      results: [{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'already_in_class', sign_in_name: null, same_name_count: 0, same_name_mark: '', matches: [], stale_match: true }],
+    })
+    await adding
+    const [row] = sessionOf(key).results
+    expect(row).toMatchObject({ status: 'already_in_class', stale_match: true, same_name_count: 0 })
+    // The choice that can never work is not kept.
+    expect(row.existingUserId).toBeUndefined()
+    expect(sameNameLines([row])).toEqual([
+      'Ada Obi: the account you chose no longer has this name, and nobody else of this name has a school account or a place in this class.',
+    ])
+    // The teacher finishes: "a different pupil" goes out WITHOUT the account, about the people shown (nobody).
+    const confirmed = retryResults(key, COHORT, (one) => one.key === 'ada-1', true)
+    const third = await nextCall(3)
+    expect(third.body).toEqual({ pupils: [{ first_name: 'Ada', last_name: 'Obi', key: 'ada-1', same_name_seen: '' }], allow_same_name: true })
+    third.respond(201, created(third))
+    expect(await confirmed).toEqual({ created: 1 })
+    // With others of the name still there, the line says both things.
+    expect(
+      sameNameLines([{ key: 'k', first_name: 'Ada', last_name: 'Obi', status: 'already_in_class', same_name_count: 1, matches: [], stale_match: true }])
+    ).toEqual(['Ada Obi: 1 person of this name already in this class. The account you chose no longer has this name.'])
   })
 
   it('"another password was set a moment ago": the page waits its turn, says so, and then asks as a new attempt', async () => {

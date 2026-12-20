@@ -325,6 +325,10 @@ export default function ClassListPanel({
   const failed = notMade.filter((row) => row.status === 'failed')
   const madeEarlier = results.filter((row) => row.status === 'already_created')
   const unanswered = results.filter((row) => row.status === 'unanswered')
+  /** Every question left is about an account that no longer has the name, with nobody else of it. */
+  const nobodyOfTheName = skipped.length > 0 && skipped.every((row) => (row.same_name_count ?? 0) === 0)
+  /** "The same pupil" was someone who has finished this class: left as they are, and said so. */
+  const completedHere = results.filter((row) => row.status === 'completed')
   const { passwordUnknown } = session
   const seatsLeft = list?.seat_limit == null ? null : Math.max(0, list.seat_limit - list.seats_used)
   const school = list?.school ?? 'your-school'
@@ -529,8 +533,9 @@ export default function ClassListPanel({
       {skipped.length > 0 && !settling && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
-            {skipped.length} {skipped.length === 1 ? 'name already belongs' : 'names already belong'} to someone in this
-            class or at this school, so no account was made for {skipped.length === 1 ? 'it' : 'them'} yet.
+            {nobodyOfTheName
+              ? `${skipped.length} ${skipped.length === 1 ? 'pupil needs' : 'pupils need'} your answer again, so no account was made for ${skipped.length === 1 ? 'them' : 'any of them'} yet.`
+              : `${skipped.length} ${skipped.length === 1 ? 'name already belongs' : 'names already belong'} to someone in this class or at this school, so no account was made for ${skipped.length === 1 ? 'it' : 'them'} yet.`}
           </p>
           <ul className="space-y-3">
             {skipped.map((row, index) => (
@@ -568,7 +573,7 @@ export default function ClassListPanel({
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => sendAgain(skipped, true)}>
-              They are different pupils: create them too
+              {nobodyOfTheName ? 'Create a new account' : 'They are different pupils: create them too'}
             </Button>
             <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveThemOut(skipped)}>
               Leave them out
@@ -615,6 +620,19 @@ export default function ClassListPanel({
               Leave {notMade.length === 1 ? 'this pupil' : 'them'} out
             </Button>
           </div>
+        </div>
+      )}
+
+      {completedHere.length > 0 && !settling && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
+          <p>
+            {completedHere.length === 1 ? 'This pupil has' : 'These pupils have'} already completed this class, so
+            they were not put back on its list of current pupils, and nothing was changed:{' '}
+            {completedHere.map((row) => `${nameOf(row)}${row.sign_in_name ? ` (${row.sign_in_name})` : ''}`).join(', ')}.
+          </p>
+          <Button type="button" variant="outline" size="sm" className={secondaryBtn} onClick={() => leaveThemOut(completedHere)}>
+            OK
+          </Button>
         </div>
       )}
 

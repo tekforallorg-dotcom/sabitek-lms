@@ -41,20 +41,22 @@ begin
         created_at timestamptz not null,
         password_attempt uuid,
         password_attempt_at timestamptz,
-        password_changes integer not null default 0
+        password_changes integer not null default 0,
+        password_attempt_generation integer not null default 0
       );
       alter table public.class_accounts_kept enable row level security;
       revoke all on table public.class_accounts_kept from anon, authenticated;
       grant select, insert, update, delete on table public.class_accounts_kept to service_role;
     end if;
     -- Which password each account has is not kept: once the trigger that watches for changes is
-    -- gone, it can no longer be known. The attempt in hand is.
+    -- gone, it can no longer be known. The attempt in hand is, with how many turns it has been
+    -- given, so that putting the records back can give no turn out twice.
     insert into public.class_accounts_kept (
       user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at,
-      password_attempt, password_attempt_at, password_changes
+      password_attempt, password_attempt_at, password_changes, password_attempt_generation
     )
     select user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at,
-           password_attempt, password_attempt_at, password_changes
+           password_attempt, password_attempt_at, password_changes, password_attempt_generation
       from public.class_accounts
     on conflict (user_id) do nothing;
     drop table public.class_accounts;

@@ -150,7 +150,11 @@ type RowResult =
       same_name_count: number
       same_name_mark: string
       matches: SameNamePupilAnswer[]
+      /** The account sent as "the same pupil" is no longer one of this name: nothing was done, and this is who has it now. */
+      stale_match?: true
     })
+  /** "The same pupil" has completed this class: they stay on its completed list, and nothing was changed. */
+  | (Row & { status: 'completed'; user_id: string; sign_in_name: string })
   | (Row & { status: 'class_full' | 'failed' })
 
 /**
@@ -250,6 +254,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       }
 
       // "This is the same pupil": the account they already have goes into this class. Nothing is made.
+      let staleMatch = false
       if (pupil.existing_user_id) {
         const added = await addExistingClassAccount({
           userId: pupil.existing_user_id,
@@ -266,10 +271,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             addedIds.push(pupil.existing_user_id)
           }
           results.push({ ...row, status: 'added_existing', user_id: pupil.existing_user_id, sign_in_name: displaySignInName(added.email) })
-        } else {
-          results.push({ ...row, status: added.reason === 'class_full' ? 'class_full' : 'failed' })
+          continue
         }
-        continue
+        if (added.reason === 'completed') {
+          results.push({ ...row, status: 'completed', user_id: pupil.existing_user_id, sign_in_name: displaySignInName(added.email) })
+          continue
+        }
+        if (added.reason !== 'stale') {
+          results.push({ ...row, status: added.reason === 'class_full' ? 'class_full' : 'failed' })
+          continue
+        }
+        // The account is not one of this name any more (its name was changed again, or it is gone).
+        // Sending the same choice again could never work, so nothing is made and the teacher is
+        // shown who has the name NOW, even if that is nobody.
+        staleMatch = true
       }
 
       // Someone of this name in the class already, or with a class account elsewhere in the school?
@@ -279,14 +294,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         results.push({ ...row, status: 'failed' })
         continue
       }
-      const asAnswer = (people: { count: number; mark: string; pupils: SameNamePupil[] }): RowResult => ({
+      const asAnswer = (people: { count: number; mark: string; pupils: SameNamePupil[] }, stale = false): RowResult => ({
         ...row,
         status: 'already_in_class',
         sign_in_name: people.pupils[0] ? displaySignInName(people.pupils[0].sign_in_name) : null,
         same_name_count: people.count,
         same_name_mark: people.mark,
         matches: people.pupils.map((match) => ({ ...match, sign_in_name: displaySignInName(match.sign_in_name) })),
+        ...(stale ? { stale_match: true as const } : {}),
       })
+      if (staleMatch) {
+        results.push(asAnswer(sameName, true))
+        continue
+      }
       if (sameName.count > 0 && !(allowSameName && pupil.same_name_seen === sameName.mark)) {
         results.push(asAnswer(sameName))
         continue

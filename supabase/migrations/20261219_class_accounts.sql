@@ -257,10 +257,13 @@ begin
     -- While the migration was undone nothing watched for password changes, so which password each
     -- account has now is not known: password_known_change comes back null, the count of changes
     -- comes back one higher than it was (no slip made before can match it), and any slip still on
-    -- a page is treated as unverified. The attempt in hand comes back as it was.
+    -- a page is treated as unverified. The attempt in hand comes back as it was, but its turn does
+    -- not: the generation comes back one higher, so a request that was granted its turn before the
+    -- undo can no longer confirm anything, and has to ask again.
     insert into public.class_accounts (
       user_id, institution_id, cohort_id, import_key, name_key, created_by, created_at,
-      password_attempt, password_attempt_at, password_changes, password_attempt_changes, password_known_change
+      password_attempt, password_attempt_at, password_changes, password_attempt_changes, password_known_change,
+      password_attempt_generation
     )
     select k.user_id,
            k.institution_id,
@@ -273,7 +276,8 @@ begin
            k.password_attempt_at,
            k.password_changes + 1,
            k.password_changes + 1,
-           null
+           null,
+           k.password_attempt_generation + 1
       from public.class_accounts_kept k
      where exists (select 1 from public.users u where u.id = k.user_id)
        and exists (select 1 from public.institutions i where i.id = k.institution_id)
@@ -683,7 +687,8 @@ grant execute on function public.class_same_name(uuid, uuid, text) to service_ro
 -- Put a pupil who ALREADY has a class account of this school into another of
 -- its classes, with that account: the teacher said "this is the same pupil".
 -- No account is made and no password is touched. 'added' when a seat was
--- taken; 'already_member' when they held one (or have completed the class).
+-- taken; 'already_member' when they held one; 'completed' when they have
+-- finished the class, in which case they are left on its completed list.
 create function public.add_class_account_to_cohort(
   p_user_id uuid,
   p_cohort_id uuid,
@@ -726,9 +731,13 @@ begin
     from cohort_members cm
    where cm.cohort_id = p_cohort_id and cm.user_id = p_user_id
      for update;
-  -- Holding a seat, or finished with the class: nothing to add.
-  if found and v_status in ('active', 'pending_approval', 'invited', 'completed') then
+  -- Holding a seat: nothing to add.
+  if found and v_status in ('active', 'pending_approval', 'invited') then
     return 'already_member';
+  end if;
+  -- Finished with the class: they stay on its completed list, and the caller is told so.
+  if found and v_status = 'completed' then
+    return 'completed';
   end if;
 
   if v_limit is not null then

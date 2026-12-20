@@ -328,6 +328,14 @@ describe('reading a class list', () => {
     for (const heading of ['Christian Name', 'Given Names', 'Junior Secondary School', 'Junior Class']) {
       expect(parseClassList(`Ada Obi\n${heading}\nJames Green`).looksLikeRegister, heading).toBe(true)
     }
+    // "Reg" is Reginald, and "Senior" is a surname: alone, or beside a surname that is also a heading
+    // word, they are pupils, and the rest of the list is read.
+    expect(names('Ada\nReg\nTobi')).toEqual(['Ada', 'Reg', 'Tobi'])
+    expect(names('Ada Obi\nReg House\nReg,Senior\nSenior\nJames Green')).toEqual(['Ada Obi', 'Reg House', 'Reg Senior', 'Senior', 'James Green'])
+    // A registration heading says it is a number, and is still a heading wherever it stands.
+    for (const heading of ['Reg No', 'Reg. No.', 'REG NUMBER', 'Reg #', 'Admission/Reg No', 'Name,Reg', 'S/N,Reg,Class', 'Senior Secondary School']) {
+      expect(parseClassList(`Ada Obi\n${heading}\nJames Green`).looksLikeRegister, heading).toBe(true)
+    }
     // The classes-side-by-side text Astra gave: four pupils in two classes, read as none.
     expect(parseClassList('JSS1A,JSS1B\nAmina,Musa\nDavid,Emmanuel').rows).toEqual([])
     expect(parseClassList('Amina Bello\nChinedu,JSS2').looksLikeRegister).toBe(false)
@@ -687,14 +695,11 @@ const db = vi.hoisted(() => {
     return 'enrolled'
   }
 
-  /** The app's name rule, as the database's class_name_key applies it to a profile's name. */
-  const keyOf = (name: unknown) =>
-    String(name ?? '')
-      .normalize('NFC')
-      .replace(/[\u2019\u2018\u02bc`\u00b4]/g, "'")
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase()
+  /**
+   * The app's own name rule, as the database's class_name_key applies it to a profile's name. That
+   * the two rules agree is tested against the real SQL in class-accounts-db.test.ts.
+   */
+  const keyOf = (name: unknown) => nameKey(String(name ?? ''))
 
   /** As the database function class_same_name: who, how many, and a mark for exactly those people. */
   function sameNamePeople(institutionId: unknown, cohortId: unknown, key: unknown): { count: number; mark: string; ids: string[] } {
@@ -776,7 +781,8 @@ const db = vi.hoisted(() => {
           return { data: 'not_class_account', error: null }
         }
         const seat = tables.cohort_members.find((m) => m.cohort_id === args.p_cohort_id && m.user_id === args.p_user_id)
-        if (seat && [...SEATS, 'completed'].includes(seat.status as string)) return { data: 'already_member', error: null }
+        if (seat && SEATS.includes(seat.status as string)) return { data: 'already_member', error: null }
+        if (seat && seat.status === 'completed') return { data: 'completed', error: null }
         if (cohort.seat_limit !== null && cohort.seat_limit !== undefined) {
           const used = tables.cohort_members.filter((m) => m.cohort_id === args.p_cohort_id && SEATS.includes(m.status as string)).length
           if (used >= (cohort.seat_limit as number)) return { data: 'class_full', error: null }
@@ -1322,22 +1328,35 @@ describe('creating a class list', () => {
     // Nobody of this name when the request looks. Another request enrols one in the moment between
     // this request making its account and the database being asked to enrol it.
     let provisional: string | null = null
+    const rival = db.uuid()
+    const rivalEmail = 'amina.bello2@gss-wuse.class.sabitek.app'
     db.state.beforeEnroll = async (args) => {
       if (provisional) return
       provisional = String(args.p_user_id)
       // The account this request made exists at this point.
       expect(db.state.authUsers.some((u) => u.id === provisional && u.email === 'amina.bello@gss-wuse.class.sabitek.app')).toBe(true)
-      db.state.tables.class_accounts.push({ user_id: 'someone', institution_id: SCHOOL, cohort_id: SECOND_COHORT, import_key: newKey(), name_key: 'amina bello' })
+      // The other request's pupil, as the database would hold her: a sign-in account, a profile, a
+      // class record and a seat in the other class.
+      db.state.authUsers.push({ id: rival, email: rivalEmail, password: 'x', app_metadata: {}, user_metadata: {}, last_sign_in_at: null })
+      db.state.tables.users.push({ id: rival, email: rivalEmail, full_name: 'Amina Bello' })
+      db.state.tables.class_accounts.push({ user_id: rival, institution_id: SCHOOL, cohort_id: SECOND_COHORT, import_key: newKey(), name_key: 'amina bello' })
+      db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: SECOND_COHORT, user_id: rival, status: 'active' })
     }
     const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
-    // The teacher is asked, with the people as they are now.
-    expect((await res.json()).results[0]).toMatchObject({ status: 'already_in_class', same_name_count: 1 })
+    // The teacher is asked, and is shown that very pupil: who she is, and that she is in another class.
+    expect((await res.json()).results[0]).toMatchObject({
+      status: 'already_in_class',
+      same_name_count: 1,
+      matches: [{ user_id: rival, sign_in_name: 'amina.bello2@gss-wuse', in_this_class: false }],
+    })
     // An account WAS made for the attempt, and it was removed again: profile, sign-in account and all.
+    // The other pupil is untouched.
     expect(provisional).not.toBeNull()
     expect(db.state.authUsers.some((u) => u.id === provisional)).toBe(false)
-    expect(classAccounts()).toEqual([])
-    expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
-    expect(db.state.tables.cohort_members).toEqual([])
+    expect(classAccounts().map((u) => u.id)).toEqual([rival])
+    expect(db.state.tables.class_accounts.map((r) => r.user_id)).toEqual([rival])
+    expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app')).map((u) => u.id)).toEqual([rival])
+    expect(db.state.tables.cohort_members.map((m) => m.user_id)).toEqual([rival])
   })
 
   it('finds the next free number in one look, instead of trying names one by one', async () => {
@@ -1659,11 +1678,58 @@ describe('creating a class list', () => {
     const otherBoss = person('other-admin-2', { institution: OTHER_SCHOOL, role: 'institution_admin' })
     const elsewhere = (await (await createList(otherBoss.token, { pupils: pupils('Amina Bello') }, OTHER_COHORT)).json()).results[0]
     expect(elsewhere.status).toBe('created')
+    // Nothing is done, nothing is made, and the answer is not a dead end: the teacher is shown who
+    // has the name now, and told that the account she chose is not one of them.
+    const accountsBefore = classAccounts().length
     for (const wrong of [english[1].user_id, elsewhere.user_id, stranger.id, db.uuid()]) {
       const refused = (await (await createList(boss.token, { pupils: [{ ...pupils('Amina Bello')[0], existing_user_id: wrong }] }, THIRD_COHORT)).json()).results[0]
-      expect(refused.status, wrong).toBe('failed')
+      expect(refused, wrong).toMatchObject({ status: 'already_in_class', stale_match: true, same_name_count: 1 })
+      expect(refused.matches.map((m: { user_id: string }) => m.user_id), wrong).toEqual([english[0].user_id])
     }
     expect(db.state.tables.cohort_members.filter((m) => m.cohort_id === THIRD_COHORT)).toEqual([])
+    expect(classAccounts()).toHaveLength(accountsBefore)
+  })
+
+  it('"the same pupil" whose name has changed again is asked about afresh, and can still be finished', async () => {
+    const boss = admin()
+    const [first] = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results
+    // She corrects her name in her profile, and a teacher of another class pastes the corrected name.
+    const profile = db.state.tables.users.find((u) => u.id === first.user_id)!
+    profile.full_name = 'Aminat Bello'
+    const [pasted] = pupils('Aminat Bello')
+    const asked = (await (await createList(boss.token, { pupils: [pasted] }, SECOND_COHORT)).json()).results[0]
+    expect(asked).toMatchObject({ status: 'already_in_class', same_name_count: 1, matches: [{ user_id: first.user_id }] })
+    // Before the teacher answers, the name is changed once more. Her "the same pupil" is about an
+    // account that no longer has this name: it is not added, and sending the same choice again
+    // would get the same answer for ever. So the server answers with the people as they are now:
+    // nobody. The page drops the choice and asks.
+    profile.full_name = 'Aminatu Bello'
+    const choice = { ...pasted, existing_user_id: first.user_id }
+    for (let turn = 0; turn < 2; turn++) {
+      const stale = (await (await createList(boss.token, { pupils: [choice] }, SECOND_COHORT)).json()).results[0]
+      expect(stale).toMatchObject({ status: 'already_in_class', stale_match: true, same_name_count: 0, same_name_mark: '', matches: [] })
+    }
+    expect(db.state.tables.cohort_members.filter((m) => m.cohort_id === SECOND_COHORT)).toEqual([])
+    expect(classAccounts()).toHaveLength(1)
+    // The teacher can finish either way: here she says this is a different pupil, about nobody.
+    const made = (await (await createList(boss.token, { pupils: [{ ...pasted, same_name_seen: '' }], allow_same_name: true }, SECOND_COHORT)).json()).results[0]
+    expect(made).toMatchObject({ status: 'created', sign_in_name: 'aminat.bello@gss-wuse' })
+  })
+
+  it('"the same pupil" who has completed the class is left on its completed list, and the teacher is told', async () => {
+    const boss = admin()
+    const [first] = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results
+    const [pasted] = pupils('Amina Bello')
+    // She finished the second class last term.
+    db.state.tables.cohort_members.push({ id: db.uuid(), cohort_id: SECOND_COHORT, user_id: first.user_id, status: 'completed' })
+    const asked = (await (await createList(boss.token, { pupils: [pasted] }, SECOND_COHORT)).json()).results[0]
+    expect(asked).toMatchObject({ status: 'already_in_class', matches: [{ user_id: first.user_id, in_this_class: false }] })
+    const answer = (await (await createList(boss.token, { pupils: [{ ...pasted, existing_user_id: first.user_id }] }, SECOND_COHORT)).json()).results[0]
+    // Not "added": she is not on the class's list of current pupils, and saying she is would be untrue.
+    expect(answer).toEqual({ ...pasted, status: 'completed', user_id: first.user_id, sign_in_name: 'amina.bello@gss-wuse' })
+    expect(db.state.tables.cohort_members.filter((m) => m.cohort_id === SECOND_COHORT).map((m) => m.status)).toEqual(['completed'])
+    expect(db.state.tables.audit_logs.filter((l) => l.action === 'class_list.existing_added')).toEqual([])
+    expect(classAccounts()).toHaveLength(1)
   })
 
   it('a sign-in service that cannot answer is a server error, not "signed out"', async () => {

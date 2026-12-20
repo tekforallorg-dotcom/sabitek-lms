@@ -200,6 +200,8 @@ const enroll = async (
 const ROUND_TRIP_ATTEMPT = '22222222-2222-4222-8222-222222222222'
 /** When that attempt began, as the database had it BEFORE the migration was undone. */
 let roundTripBegan = ''
+/** The turn (generation) a request under that attempt was given BEFORE the migration was undone. */
+let roundTripGranted = 0
 /** The people of a name a teacher adding it to a class is shown: how many, who, and the mark that stands for exactly them. */
 const sameName = async (name: string, cohort = school.cohort, institution = school.institution) =>
   (await one<{ r: { count: number; mark: string; ids: string[] } }>(`select public.class_same_name($1, $2, $3) as r`, [institution, cohort, name])).r
@@ -654,9 +656,11 @@ describe('after the migration', () => {
         [pupil, school.small2]
       )
       expect(returned.rows).toEqual([{ status: 'active', removed_at: null, removed_by: null, removal_reason: null, withdrawn_at: null, withdrawal_reason: null }])
-      // A pupil who has completed the class is not put back in it.
+      // A pupil who has completed the class is not put back in it, and the answer says so: she is
+      // not on the class's list of current pupils, so "already a member" would be untrue.
       await db.query(`update public.cohort_members set status = 'completed' where user_id = $1 and cohort_id = $2`, [pupil, school.small2])
-      expect(await add(pupil, school.small2)).toBe('already_member')
+      expect(await add(pupil, school.small2)).toBe('completed')
+      expect((await one<{ status: string }>(`select status::text from public.cohort_members where user_id = $1 and cohort_id = $2`, [pupil, school.small2])).status).toBe('completed')
       await db.query(`update public.cohort_members set status = 'active' where user_id = $1 and cohort_id = $2`, [pupil, school.small2])
 
       // Never past the seat limit, never into another school's class, never someone who is not a class pupil of this school.
@@ -1074,6 +1078,13 @@ describe('after the migration', () => {
       const followed = await classAccount(fresh('roundtrip'))
       expect(await enroll(followed, { attempt: ROUND_TRIP_ATTEMPT })).toBe('enrolled')
       await db.query(`update public.class_accounts set password_changes = 3, password_known_change = 3 where user_id = $1`, [followed])
+      // A request for a new password is given its turn and writes its password. Its answer, and its
+      // request to confirm, are still on their way when the migration is undone.
+      expect(await beginAttempt(followed, ROUND_TRIP_ATTEMPT)).toBe(0)
+      roundTripGranted = granted
+      expect(roundTripGranted).toBeGreaterThan(0)
+      await db.query(`update auth.users set encrypted_password = 'the-request-wrote-this' where id = $1`, [followed])
+      expect((await one<{ n: number }>(`select password_changes as n from public.class_accounts where user_id = $1`, [followed])).n).toBe(4)
       roundTripBegan = (await one<{ at: string }>(`select password_attempt_at::text as at from public.class_accounts where user_id = $1`, [followed])).at
       expect(roundTripBegan).toMatch(/^20\d\d-/)
       const before = (await one<{ n: number }>(`select count(*)::int as n from public.class_accounts`)).n
@@ -1109,6 +1120,10 @@ describe('after the migration', () => {
         `select user_id, import_key, password_attempt, password_attempt_at::text as at from public.class_accounts_kept order by user_id`
       )
       expect(kept.rows.filter((row) => row.password_attempt === ROUND_TRIP_ATTEMPT)).toHaveLength(1)
+      // The turn that was given out is kept with the attempt.
+      expect(
+        (await one<{ g: number }>(`select password_attempt_generation as g from public.class_accounts_kept where password_attempt = $1`, [ROUND_TRIP_ATTEMPT])).g
+      ).toBe(roundTripGranted)
       // One of the accounts has since been deleted altogether: its record has nothing to go back to.
       const gone = kept.rows.find((row) => row.password_attempt !== ROUND_TRIP_ATTEMPT)!.user_id
       await db.query(`delete from public.cohort_members where user_id = $1`, [gone])
@@ -1125,11 +1140,24 @@ describe('after the migration', () => {
       expect(known.rows).toHaveLength(0)
       // The pupil followed through: the attempt in hand and the moment it began are what they were
       // before the undo, and the count of changes has moved on, so no slip made before can match.
-      const followed = await one<{ at: string; password_changes: number }>(
-        `select password_attempt_at::text as at, password_changes from public.class_accounts where password_attempt = $1`,
+      const followed = await one<{ user_id: string; at: string; password_changes: number; generation: number }>(
+        `select user_id, password_attempt_at::text as at, password_changes, password_attempt_generation as generation
+           from public.class_accounts where password_attempt = $1`,
         [ROUND_TRIP_ATTEMPT]
       )
-      expect(followed).toEqual({ at: roundTripBegan, password_changes: 4 })
+      // The turn comes back one higher than any that was given out, so no turn is given out twice.
+      expect(followed).toEqual({ user_id: followed.user_id, at: roundTripBegan, password_changes: 5, generation: roundTripGranted + 1 })
+      // The request from before the undo tries again and is given a NEW turn. Then the pupil changes
+      // her own password, and only then does the first request's "confirm" arrive, with the turn it
+      // was given before the undo. One change since the retry began, and the attempt is in hand: if
+      // turns started again from nothing, the retry's turn would be the old one, and the pupil's own
+      // password would be confirmed as the teacher's. It is not.
+      expect(await beginAttempt(followed.user_id, ROUND_TRIP_ATTEMPT)).toBe(0)
+      expect(granted).toBe(roundTripGranted + 2)
+      await db.query(`update auth.users set encrypted_password = 'the-pupil-chose-this' where id = $1`, [followed.user_id])
+      expect(await confirmAttempt(followed.user_id, ROUND_TRIP_ATTEMPT, roundTripGranted)).toBeNull()
+      expect(await confirmAttempt(followed.user_id, ROUND_TRIP_ATTEMPT, roundTripGranted + 1)).toBeNull()
+      expect((await one<{ known: number | null }>(`select password_known_change as known from public.class_accounts where user_id = $1`, [followed.user_id])).known).toBeNull()
       expect((await db.query(`select 1 from pg_class where relname = 'class_accounts_kept' and relnamespace = 'public'::regnamespace`)).rows).toHaveLength(0)
       // A restored pupil is still a pupil: their account cannot be enrolled again as someone else.
       expect(await enroll(back.rows[0].user_id, { name: 'someone else' })).toBe('taken')
