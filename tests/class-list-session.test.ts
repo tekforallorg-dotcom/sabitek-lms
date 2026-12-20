@@ -971,6 +971,36 @@ describe('slips belong to the person who made them', () => {
     expect(sessionOf(maths).replacedElsewhere).toEqual([])
   })
 
+  it('a slip the class says is still good comes back, and takes the "no password here" notice with it', async () => {
+    const key = sessionKey(someone(), COHORT)
+    // Ada's import answer is lost; the teacher stops, and gives her a password from the class below.
+    const done = startImport(key, COHORT, [{ key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false }])
+    ;(await nextCall(1)).fail()
+    await done
+    setAsideWaiting(key)
+    const fromRoster = replacePasswords(key, COHORT, [{ userId: 'id-ada-1', name: 'Ada Obi' }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'ada.obi@gss-wuse', password: 'pw-ada', revision: 1 })
+    await fromRoster
+    // Another replacement for her gets no answer at all: her slip is set aside, and may or may not still work.
+    const lost = replacePasswords(key, COHORT, [{ userId: 'id-ada-1', name: 'Ada Obi' }])
+    ;(await nextCall(3)).fail()
+    await lost
+    expect(sessionOf(key).slips).toEqual([])
+    expect(sessionOf(key).passwordUnknown.map((one) => one.userId)).toEqual(['id-ada-1'])
+    // The import row is checked: she was made earlier, and no slip is on the page just now.
+    const checking = retryResults(key, COHORT, (row) => row.status === 'unanswered')
+    const check = await nextCall(4)
+    check.respond(200, { results: [{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'already_created', user_id: 'id-ada-1', sign_in_name: 'ada.obi@gss-wuse' }] })
+    await checking
+    expect(sessionOf(key).results.map((row) => row.status)).toEqual(['already_created'])
+    // The class is loaded and still names revision 1 for her: the lost replacement never went through.
+    // Her slip is back, and with it on the page nothing says she has no password here.
+    reconcileSlips(key, slipsAsOf(), [{ user_id: 'id-ada-1', current_revision: 1 }])
+    expect(sessionOf(key).slips.map((slip) => [slip.userId, slip.password])).toEqual([['id-ada-1', 'pw-ada']])
+    expect(sessionOf(key).results).toEqual([])
+    expect(sessionOf(key).passwordUnknown).toEqual([])
+  })
+
   it('a slip set aside for a replacement that got no clear answer comes back if the class says the password never changed', async () => {
     const key = sessionKey(someone(), COHORT)
     const done = startImport(key, COHORT, rows(2))
