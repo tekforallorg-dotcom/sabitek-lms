@@ -337,6 +337,9 @@ describe('reading a class list', () => {
     for (const heading of ['Reg No', 'Reg. No.', 'REG NUMBER', 'Reg #', 'Reg. Date', 'Admission/Reg No', 'Name,Reg', 'S/N,Reg,Class', 'Senior Secondary School', 'Senior Boys,Senior Girls', 'Senior']) {
       expect(parseClassList(`Ada Obi\n${heading}\nJames Green`).looksLikeRegister, heading).toBe(true)
     }
+    // "Senior" beside a word that can be a name leaves the other words to decide.
+    expect(parseClassList('Primary School,Junior/Senior Secondary School\nAmina,Musa\nDavid,Emmanuel')).toMatchObject({ rows: [], looksLikeRegister: true })
+    expect(names('Junior Senior\nReg Senior\nAda Obi')).toEqual(['Junior Senior', 'Reg Senior', 'Ada Obi'])
     // The classes-side-by-side text Astra gave: four pupils in two classes, read as none.
     expect(parseClassList('JSS1A,JSS1B\nAmina,Musa\nDavid,Emmanuel').rows).toEqual([])
     expect(parseClassList('Amina Bello\nChinedu,JSS2').looksLikeRegister).toBe(false)

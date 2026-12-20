@@ -400,6 +400,8 @@ export function reconcileSlips(
       const left = all.filter(missing).map(called)
       return {
         slips: [...session.slips.filter((slip) => !gone.includes(slip)), ...back.map((held) => held.slip)],
+        // A slip that is back on the page answers "no password here" for its pupil.
+        results: withoutAnswered(session.results, back.map((held) => held.slip)),
         onHold: session.onHold.filter((held) => !goneHeld.includes(held) && !back.includes(held)),
         slipsRevision: revision,
         savedRevision: stillSaved ? revision : session.savedRevision,
@@ -816,6 +818,8 @@ function restoreSlips(key: string, userId: string): void {
       const revision = ++revisions
       return {
         slips: [...session.slips, ...back.map((held) => held.slip)],
+        // A slip that is back on the page answers "no password here" for its pupil.
+        results: withoutAnswered(session.results, back.map((held) => held.slip)),
         onHold: session.onHold.filter((held) => !back.includes(held)),
         slipsRevision: revision,
         savedRevision: stillSaved ? revision : session.savedRevision,

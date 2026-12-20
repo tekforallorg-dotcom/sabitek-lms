@@ -572,27 +572,59 @@ describe('importing a class list', () => {
     expect(server.calls).toHaveLength(5)
   })
 
-  it('a pupil made earlier with NO slip on this page is still offered a password; one given from the class below takes the notice away', async () => {
+  it('a pupil made earlier with NO slip on this page is still offered a password; the notice goes by the ACCOUNT, not the name', async () => {
     const key = sessionKey(someone(), COHORT)
+    // Two different pupils called Ada Obi, both made earlier, neither with a slip here.
     const done = startImport(key, COHORT, [
       { key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false },
-      { key: 'tobi-1', firstName: 'Tobi', lastName: 'Alade', allowSameName: false },
+      { key: 'ada-2', firstName: 'Ada', lastName: 'Obi', allowSameName: false },
     ])
     const first = await nextCall(1)
     first.respond(200, {
-      results: first.body!.pupils.map((p) => ({ ...p, status: 'already_created', user_id: `id-${p.key}`, sign_in_name: `${p.first_name}@gss-wuse`.toLowerCase() })),
+      results: [
+        { key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'already_created', user_id: 'id-ada-1', sign_in_name: 'ada.obi@gss-wuse' },
+        { key: 'ada-2', first_name: 'Ada', last_name: 'Obi', status: 'already_created', user_id: 'id-ada-2', sign_in_name: 'ada.obi2@gss-wuse' },
+      ],
     })
     await done
-    expect(sessionOf(key).results.map((row) => [row.key, row.status])).toEqual([
-      ['ada-1', 'already_created'],
-      ['tobi-1', 'already_created'],
-    ])
-    // The teacher uses "New password" beside Ada in the class below, not the button on the notice.
+    expect(sessionOf(key).results.map((row) => row.key)).toEqual(['ada-1', 'ada-2'])
+    // The teacher uses "New password" beside the FIRST Ada in the class below, not the button on the notice.
     const fromRoster = replacePasswords(key, COHORT, [{ userId: 'id-ada-1', name: 'Ada Obi' }])
-    ;(await nextCall(2)).respond(200, { sign_in_name: 'ada@gss-wuse', password: 'pw-ada', revision: 1 })
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'ada.obi@gss-wuse', password: 'pw-ada-1', revision: 1 })
     await fromRoster
-    // Ada has a slip here now, so the notice is about Tobi alone.
-    expect(sessionOf(key).results.map((row) => row.key)).toEqual(['tobi-1'])
+    // She has a slip here now. The notice is about the second Ada alone, who still has none.
+    expect(sessionOf(key).slips).toEqual([{ name: 'Ada Obi', signInName: 'ada.obi@gss-wuse', password: 'pw-ada-1', userId: 'id-ada-1', revision: 1 }])
+    expect(sessionOf(key).results).toEqual([
+      { key: 'ada-2', first_name: 'Ada', last_name: 'Obi', status: 'already_created', user_id: 'id-ada-2', sign_in_name: 'ada.obi2@gss-wuse' },
+    ])
+  })
+
+  it('a slip that comes back to the page (its replacement was refused) takes the "no password here" notice with it', async () => {
+    const key = sessionKey(someone(), COHORT)
+    // Ada's import answer is lost; the teacher stops, and gives her a password from the class below.
+    const done = startImport(key, COHORT, [{ key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false }])
+    ;(await nextCall(1)).fail()
+    await done
+    setAsideWaiting(key)
+    const fromRoster = replacePasswords(key, COHORT, [{ userId: 'id-ada-1', name: 'Ada Obi' }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'ada.obi@gss-wuse', password: 'pw-ada', revision: 1 })
+    await fromRoster
+    // Another replacement for her is asked for: her slip is set aside while it is out.
+    const second = replacePasswords(key, COHORT, [{ userId: 'id-ada-1', name: 'Ada Obi' }])
+    const out = await nextCall(3)
+    expect(sessionOf(key).slips).toEqual([])
+    // Meanwhile the import row is checked: she was made earlier, and no slip is on the page just now.
+    const checking = retryResults(key, COHORT, (row) => row.status === 'unanswered')
+    const check = await nextCall(4)
+    check.respond(200, { results: [{ key: 'ada-1', first_name: 'Ada', last_name: 'Obi', status: 'already_created', user_id: 'id-ada-1', sign_in_name: 'ada.obi@gss-wuse' }] })
+    await checking
+    expect(sessionOf(key).results.map((row) => row.status)).toEqual(['already_created'])
+    // The replacement is refused outright: nothing changed, so her slip comes back, and with it on
+    // the page she is no longer said to have no password here.
+    out.respond(403, { error: 'Only class-list accounts can be given a new password here' })
+    await second
+    expect(sessionOf(key).slips.map((slip) => slip.password)).toEqual(['pw-ada'])
+    expect(sessionOf(key).results).toEqual([])
   })
 
   it('one request never mixes "same names are different pupils" with pupils that were not confirmed as such', async () => {

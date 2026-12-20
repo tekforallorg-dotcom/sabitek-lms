@@ -196,7 +196,9 @@ const isHeadingCell = (cell: string) => {
   const words = headingWords(cell)
   if (words.length === 0) return false
   if (words.some((word) => HEADING_WORDS_THAT_ARE_NAMES.has(word))) {
-    const others = words.filter((word) => !HEADING_WORDS_THAT_ARE_NAMES.has(word))
+    // "Senior" beside "Junior" says nothing either way ("Junior/Senior Secondary School", and a
+    // pupil called Junior Senior): the other words decide.
+    const others = words.filter((word) => !HEADING_WORDS_THAT_ARE_NAMES.has(word) && word !== 'senior')
     if (others.length === 0) return false
     if (others.every((word) => UNMISTAKABLE_HEADING_WORDS.has(word))) return true
     // "Reg No", "Admission Reg Number": every other word is a heading word, and one of them says
