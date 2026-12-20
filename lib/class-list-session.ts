@@ -58,6 +58,15 @@ export type RowResult = {
    * "they are different pupils". Kept on a pupil who may be sent again.
    */
   same_name_count?: number
+  /**
+   * The mark of exactly those people. From the server with "already in
+   * class"; it is what is sent back with "they are different pupils", so the
+   * confirmation covers the people who were shown. Kept on a pupil who may be
+   * sent again as she was.
+   */
+  same_name_mark?: string
+  /** Set here only, on a pupil who may be sent again: the account the teacher said is the same pupil's. */
+  existingUserId?: string
   /** With `created`: the revision of the starting password. Moved to the slip. */
   revision?: number | null
   /**
@@ -78,7 +87,7 @@ export interface PendingRow {
   lastName: string
   allowSameName: boolean
   /** With `allowSameName`: how many pupils of this name the teacher was shown when saying so. */
-  sameNameSeen?: number
+  sameNameSeen?: string
   /** "This is the same pupil": the account they already have, to be put in this class instead of making another. */
   existingUserId?: string
 }
@@ -402,8 +411,10 @@ export function sameNameLines(rows: RowResult[]): string[] {
   return rows.map((row) => {
     const count = row.same_name_count ?? 0
     const name = nameOf(row)
-    const here = (row.matches ?? []).filter((match) => match.in_this_class).length
     const elsewhere = (row.matches ?? []).filter((match) => !match.in_this_class).length
+    // Everyone counted who is not a school account from another class is in this class: school
+    // accounts that hold a seat here, and people here with an email account of their own.
+    const here = Math.max(0, count - elsewhere)
     const where =
       elsewhere === 0
         ? 'in this class'
@@ -492,7 +503,7 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
             last_name: row.lastName,
             key: row.key,
             // "They are different pupils" covers the class as the teacher was shown it.
-            ...(allowSameName ? { same_name_seen: row.sameNameSeen ?? 0 } : {}),
+            ...(allowSameName ? { same_name_seen: row.sameNameSeen ?? '' } : {}),
             ...(row.existingUserId ? { existing_user_id: row.existingUserId } : {}),
           })),
           allow_same_name: allowSameName,
@@ -553,12 +564,17 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
       delete copy.revision
       // The server's "failed" does not say whether an account was left behind.
       if (!SETTLED.has(copy.status)) copy.status = 'unanswered'
-      // A pupil who may be sent again as she was keeps "these are different pupils", with the number
-      // the teacher was shown. One the server says is in a class that has changed does not: the
-      // teacher is shown the class as it is now (`same_name_count` from the server) and asked again.
-      if (allowSameName && (copy.status === 'unanswered' || copy.status === 'class_full')) {
-        copy.allowSameName = true
-        copy.same_name_count = batch.find((sent) => sent.key === row.key)?.sameNameSeen ?? 0
+      // A pupil who may be sent again as she was keeps what the teacher said about her: "these are
+      // different pupils", with the mark of the people shown, or "this is the same pupil", with the
+      // account. One the server says has other namesakes now does not: the teacher is shown them as
+      // they are (`same_name_count`, `same_name_mark`, `matches` from the server) and asked again.
+      if (copy.status === 'unanswered' || copy.status === 'class_full') {
+        const sent = batch.find((one) => one.key === row.key)
+        if (allowSameName) {
+          copy.allowSameName = true
+          copy.same_name_mark = sent?.sameNameSeen ?? ''
+        }
+        if (sent?.existingUserId) copy.existingUserId = sent.existingUserId
       }
       return copy
     })
@@ -615,7 +631,8 @@ export function setAsideWaiting(key: string): number {
           first_name: row.firstName,
           last_name: row.lastName,
           status: live.sent.has(row.key) ? 'unanswered' : 'failed',
-          ...(row.allowSameName ? { allowSameName: true, same_name_count: row.sameNameSeen ?? 0 } : {}),
+          ...(row.allowSameName ? { allowSameName: true, same_name_mark: row.sameNameSeen ?? '' } : {}),
+          ...(row.existingUserId ? { existingUserId: row.existingUserId } : {}),
         })
       ),
     ],
@@ -633,7 +650,9 @@ const unsettled = (row: RowResult) => row.status !== 'created' && row.status !==
  * stay until they are dealt with.
  *
  * A pupil in the new list with the same name as one of those is taken to be
- * that pupil, one for one. If that pupil is known to have an account (made
+ * that pupil, one for one, as far as the KEY goes: an account the earlier
+ * attempt made is found again. Nothing the teacher said about the earlier row
+ * carries over: a fresh list is asked about afresh. If that pupil is known to have an account (made
  * earlier, no password here), nothing is sent: the notice that offers a new
  * password stays as it is. Otherwise the pupil is sent under the earlier key:
  * if the account was made by the earlier attempt, the server says so instead
@@ -666,13 +685,10 @@ export function importList(
     // Known to have an account: not sent again, and their notice stays.
     if (same.status === 'already_created') continue
     resent.add(same.key)
-    rows.push({
-      key: same.key,
-      firstName: pupil.firstName,
-      lastName: pupil.lastName,
-      allowSameName: !!same.allowSameName,
-      ...(same.allowSameName ? { sameNameSeen: same.same_name_count ?? 0 } : {}),
-    })
+    // The key is kept, so that an account the earlier attempt made is found and not made again. What
+    // the teacher said about the earlier row ("a different pupil", "the same pupil") is NOT: this is
+    // a new list, and the question is asked about it afresh.
+    rows.push({ key: same.key, firstName: pupil.firstName, lastName: pupil.lastName, allowSameName: false })
   }
   write(key, live, (session) => ({ results: session.results.filter((row) => unsettled(row) && !resent.has(row.key)) }))
   return startImport(key, cohortId, rows)
@@ -704,8 +720,10 @@ export function retryResults(
       firstName: row.first_name,
       lastName: row.last_name,
       allowSameName: allowSameName || !!row.allowSameName,
-      // The number the teacher was shown: from the server's "already in class", or kept from before.
-      ...(allowSameName || row.allowSameName ? { sameNameSeen: row.same_name_count ?? 0 } : {}),
+      // The people the teacher was shown: from the server's "already in class", or kept from before.
+      ...(allowSameName || row.allowSameName ? { sameNameSeen: row.same_name_mark ?? '' } : {}),
+      // "The same pupil", said before the answer was lost: the same account again.
+      ...(row.existingUserId ? { existingUserId: row.existingUserId } : {}),
     }))
   )
 }

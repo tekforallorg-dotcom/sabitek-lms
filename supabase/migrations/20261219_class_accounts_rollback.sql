@@ -14,14 +14,15 @@
 
 drop function if exists public.account_id_for_email(text);
 drop function if exists public.begin_class_password_attempt(uuid, uuid, integer);
-drop function if exists public.confirm_class_password_attempt(uuid, uuid);
+drop function if exists public.confirm_class_password_attempt(uuid, uuid, integer);
 drop trigger if exists on_auth_user_class_password on auth.users;
 drop function if exists public.count_class_password_change();
 drop function if exists public.add_class_account_to_cohort(uuid, uuid, uuid, uuid, text);
-drop function if exists public.class_same_name_count(uuid, uuid, text);
+drop function if exists public.class_same_name(uuid, uuid, text);
+drop function if exists public.class_same_name_people(uuid, uuid, text);
 drop function if exists public.class_name_key(text);
 drop function if exists public.remove_unenrolled_class_account(uuid);
-drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid);
+drop function if exists public.enroll_class_account(uuid, uuid, uuid, uuid, text, text, uuid, text, uuid);
 drop trigger if exists institution_members_no_class_accounts on public.institution_members;
 drop function if exists public.refuse_class_account_as_staff();
 

@@ -200,10 +200,10 @@ export default function ClassListPanel({
     // The class is loaded again whatever came back: a pupil found to exist already was made by an
     // earlier request, and must show in the class below.
     reload()
-    if (created > 0) {
-      toast.success(`${created} ${created === 1 ? 'account' : 'accounts'} created`)
-      onChanged?.()
-    }
+    // Who is in the cohort may have changed without an account being made (a pupil added with the
+    // account they already had), so the rest of the cohort page is told every time.
+    onChanged?.()
+    if (created > 0) toast.success(`${created} ${created === 1 ? 'account' : 'accounts'} created`)
   }
 
   const createFromText = () => {

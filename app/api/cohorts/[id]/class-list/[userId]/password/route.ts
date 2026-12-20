@@ -98,12 +98,17 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.forbidden('Only class-list accounts can be given a new password here')
     }
 
-    const { data: wait, error: attemptError } = await supabaseAdmin.rpc('begin_class_password_attempt', {
+    const { data: begun, error: attemptError } = await supabaseAdmin.rpc('begin_class_password_attempt', {
       p_user_id: userId,
       p_attempt: attempt,
       p_window_seconds: ATTEMPT_WINDOW_SECONDS,
     })
-    if (attemptError || typeof wait !== 'number' || wait < 0) {
+    const turn = begun as { wait?: unknown; generation?: unknown } | null
+    const wait = typeof turn?.wait === 'number' ? turn.wait : 0
+    // The number the database gave THIS request: it is handed back with the confirmation, so that
+    // no other request (even one under the same attempt) can confirm in its place.
+    const generation = typeof turn?.generation === 'number' ? turn.generation : null
+    if (attemptError || (wait <= 0 && generation === null)) {
       if (attemptError) console.error('Class account password attempt not recorded:', attemptError.message)
       return ApiErrors.internal('Could not set a new password. Please try again.')
     }
@@ -132,10 +137,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const { data: revision, error: confirmError } = await supabaseAdmin.rpc('confirm_class_password_attempt', {
       p_user_id: userId,
       p_attempt: attempt,
+      p_generation: generation as number,
     })
-    // No revision: the database will not say this attempt's password is the one the account has
+    // No revision: the database will not say this request's password is the one the account has
     // (the password changed again in the same moment, the pupil changing their own for one, or
-    // another attempt has taken over). Then nobody may be handed this password as good.
+    // another request has begun since, even under the same attempt). Then nobody may be handed
+    // this password as good; the page asks again.
     if (confirmError || typeof revision !== 'number') {
       if (confirmError) console.error('Class account password attempt not confirmed:', confirmError.message)
       return ApiErrors.internal('Could not set a new password. Please try again.')

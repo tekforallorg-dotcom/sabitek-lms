@@ -221,6 +221,7 @@ create table public.class_accounts (
   password_attempt uuid,
   password_attempt_at timestamptz,
   password_attempt_changes integer not null default 0,
+  password_attempt_generation integer not null default 0,
   password_changes integer not null default 0,
   password_known_change integer,
   constraint class_accounts_import_key_unique unique (institution_id, import_key)
@@ -311,12 +312,12 @@ create trigger institution_members_no_class_accounts
 -- ── 4. Putting a class account in its cohort ──
 
 -- p_same_name_seen: null when the teacher has not said "this is a different
---   pupil". Otherwise the number of people of this name the teacher was shown
---   when saying so (class_same_name_count: every class account of the school
---   with the name, and everyone holding a seat in this class under it). If the
---   number is different now (someone added one in between, in this class or
---   another), the answer is 'same_name' again and the teacher is asked afresh:
---   a confirmation covers what was shown, not whatever it has become.
+--   pupil". Otherwise the MARK of the people of this name the teacher was shown
+--   when saying so (class_same_name: every class account of the school under
+--   the name, and everyone holding a seat in this class under it). If the people
+--   are not the same now (someone was added or left in between, in this class
+--   or another, even if there are as many), the answer is 'same_name' again and
+--   the teacher is asked afresh: a confirmation covers the people shown.
 -- p_password_attempt: the attempt the account's starting password counts as
 --   (see begin_class_password_attempt). Recording it here, in the same step as
 --   the enrolment, keeps anyone from replacing the password before the request
@@ -328,7 +329,7 @@ create function public.enroll_class_account(
   p_institution_id uuid,
   p_import_key uuid,
   p_name_key text,
-  p_same_name_seen integer,
+  p_same_name_seen text,
   p_actor uuid,
   p_sponsorship text,
   p_password_attempt uuid
@@ -341,7 +342,7 @@ as $function$
 declare
   v_limit integer;
   v_used integer;
-  v_same integer;
+  v_same jsonb;
   v_constraint text;
 begin
   -- Hold the school's row: one pupil at a time is given an account in a school, so that two
@@ -377,8 +378,8 @@ begin
     return 'taken';
   end if;
 
-  v_same := class_same_name_count(p_institution_id, p_cohort_id, p_name_key);
-  if v_same > 0 and (p_same_name_seen is null or p_same_name_seen <> v_same) then
+  v_same := class_same_name(p_institution_id, p_cohort_id, p_name_key);
+  if (v_same ->> 'count')::integer > 0 and (p_same_name_seen is null or p_same_name_seen <> v_same ->> 'mark') then
     return 'same_name';
   end if;
 
@@ -433,9 +434,9 @@ exception
 end;
 $function$;
 
-revoke execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid)
+revoke execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, text, uuid, text, uuid)
   from public, anon, authenticated;
-grant execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, integer, uuid, text, uuid)
+grant execute on function public.enroll_class_account(uuid, uuid, uuid, uuid, text, text, uuid, text, uuid)
   to service_role;
 
 -- ── 5. Helpers for the server ──
@@ -479,14 +480,16 @@ grant execute on function public.remove_unenrolled_class_account(uuid) to servic
 -- order, and the slip a teacher holds could carry a password a slower request
 -- has since replaced. This function orders them.
 --
--- Returns 0 when this attempt now holds the pupil: either nothing was in hand,
--- or what was in hand is older than the window (it can no longer be running),
--- or it IS this attempt (the page asking again after a lost answer; the server
--- gives one attempt one password, so both set the same one). Otherwise it
--- returns the seconds left before another attempt may start, and changes
--- nothing. Returns -1 when the account has no class record.
+-- It grants when nothing is in hand, when what is in hand is older than the
+-- window (it can no longer be running), or when it IS this attempt (the page
+-- asking again after a lost answer; the server gives one attempt one password,
+-- so both set the same one). A grant answers {"generation": n}: a number given
+-- to THIS request and no other, even another request under the same attempt.
+-- The request hands it back when it confirms (below). Otherwise the answer is
+-- {"wait": seconds} and nothing is changed. {"missing": true} when the account
+-- has no class record.
 create function public.begin_class_password_attempt(p_user_id uuid, p_attempt uuid, p_window_seconds integer)
- returns integer
+ returns jsonb
  language plpgsql
  security definer
  set search_path to 'public'
@@ -495,6 +498,7 @@ declare
   v_attempt uuid;
   v_at timestamptz;
   v_until timestamptz;
+  v_generation integer;
 begin
   -- Hold the pupil's record: two calls for one pupil go one after the other.
   select ca.password_attempt, ca.password_attempt_at
@@ -504,23 +508,25 @@ begin
      for update;
 
   if not found then
-    return -1;
+    return jsonb_build_object('missing', true);
   end if;
 
   if v_attempt is not null and v_attempt <> p_attempt and v_at is not null then
     v_until := v_at + make_interval(secs => greatest(p_window_seconds, 0));
     if v_until > clock_timestamp() then
-      return greatest(1, ceil(extract(epoch from (v_until - clock_timestamp())))::integer);
+      return jsonb_build_object('wait', greatest(1, ceil(extract(epoch from (v_until - clock_timestamp())))::integer));
     end if;
   end if;
 
   update class_accounts
      set password_attempt = p_attempt,
          password_attempt_at = clock_timestamp(),
-         -- How many times the password had changed when this attempt (or this asking of it) began.
-         password_attempt_changes = password_changes
-   where user_id = p_user_id;
-  return 0;
+         -- How many times the password had changed when THIS request began, and which request it is.
+         password_attempt_changes = password_changes,
+         password_attempt_generation = password_attempt_generation + 1
+   where user_id = p_user_id
+  returning password_attempt_generation into v_generation;
+  return jsonb_build_object('generation', v_generation);
 end;
 $function$;
 
@@ -540,10 +546,12 @@ grant execute on function public.begin_class_password_attempt(uuid, uuid, intege
 --    knows the password: it made the account (0), or it changed the password
 --    for an attempt and says so here. The password is known only while the two
 --    are equal. Any later change makes them differ, with nothing to clear.
---  * An attempt remembers the count when it began (password_attempt_changes).
---    It may claim the password only if EXACTLY ONE change has happened since
---    and it is still the attempt in hand. If the pupil changed their password
---    in the same moment, that is two changes, and nothing is claimed.
+--  * A request remembers the count when it began (password_attempt_changes)
+--    and is given a generation of its own. It may claim the password only if
+--    it is still the LATEST request to have begun for the pupil and EXACTLY ONE
+--    change has happened since it began. If the pupil changed their password
+--    in the same moment, or another request (even one under the same attempt)
+--    began in between, nothing is claimed, and the page asks again.
 --
 -- The count at which a password is known is its REVISION: the server hands it
 -- out with the password, the class names the current one for each pupil, and a
@@ -571,10 +579,9 @@ create trigger on_auth_user_class_password
   when (old.encrypted_password is distinct from new.encrypted_password)
   execute function public.count_class_password_change();
 
--- Returns the revision the password now has, or null when this attempt cannot
--- claim it (it is no longer the one in hand, or the password changed more or
--- less than once since it began).
-create function public.confirm_class_password_attempt(p_user_id uuid, p_attempt uuid)
+-- Returns the revision the password now has, or null when this request cannot
+-- claim it.
+create function public.confirm_class_password_attempt(p_user_id uuid, p_attempt uuid, p_generation integer)
  returns integer
  language plpgsql
  security definer
@@ -587,71 +594,96 @@ begin
      set password_known_change = password_changes
    where user_id = p_user_id
      and password_attempt = p_attempt
+     and password_attempt_generation = p_generation
      and password_changes = password_attempt_changes + 1
   returning password_changes into v_revision;
   return v_revision;
 end;
 $function$;
 
-revoke execute on function public.confirm_class_password_attempt(uuid, uuid) from public, anon, authenticated;
-grant execute on function public.confirm_class_password_attempt(uuid, uuid) to service_role;
+revoke execute on function public.confirm_class_password_attempt(uuid, uuid, integer) from public, anon, authenticated;
+grant execute on function public.confirm_class_password_attempt(uuid, uuid, integer) to service_role;
 
 -- ── 6. One pupil, one account, across the school ──
 
--- A name as names are compared: the same rule as nameKey in lib/class-accounts.ts
--- (one way of writing each letter, apostrophe and hyphen; single spaces; lower case).
+-- A name as names are compared. The SAME rule as nameKey in lib/class-accounts.ts,
+-- step for step, and a test runs both on the same names:
+--   one way of writing each letter (NFC), apostrophe and hyphen;
+--   every kind of space a browser calls a space, runs of them, becomes one space;
+--   lower case, with the two letters whose lower case depends on the engine made
+--   one thing (a dotted capital I, a final sigma).
 create function public.class_name_key(p_name text)
  returns text
  language sql
  immutable
  set search_path to ''
 as $function$
-  select lower(btrim(regexp_replace(
+  select replace(replace(lower(btrim(regexp_replace(
     translate(
       normalize(coalesce(p_name, ''), NFC),
       U&'\2019\2018\02BC\0060\00B4\2010\2011\2012\2013\2014',
       '''''''''''-----'
     ),
-    '\s+', ' ', 'g'
-  )));
+    U&'[\0009-\000D \00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF]+', ' ', 'g'
+  ), ' ')), U&'\0307', ''), U&'\03C2', U&'\03C3');
 $function$;
 
 revoke execute on function public.class_name_key(text) from public, anon, authenticated;
 grant execute on function public.class_name_key(text) to service_role;
 
--- How many people of this name a teacher adding a pupil to this class has to
--- think about: every class account of the school with the name (the same pupil
--- may already have an account from another class), and everyone who holds a
--- seat in this class under the name, whatever kind of account they have. This
--- is the number shown to the teacher and checked again when the pupil is enrolled.
-create function public.class_same_name_count(p_institution_id uuid, p_cohort_id uuid, p_name_key text)
- returns integer
+-- The people a teacher adding a pupil to this class has to think about:
+--   every class account of the school under the name, by the name it was made
+--   with OR the name on its profile now (a pupil may have corrected a spelling);
+--   and everyone who holds a seat in this class under the name, whatever kind
+--   of account they have.
+create function public.class_same_name_people(p_institution_id uuid, p_cohort_id uuid, p_name_key text)
+ returns setof uuid
  language sql
  stable
  security definer
  set search_path to 'public'
 as $function$
-  select count(*)::integer
-    from (
-      select ca.user_id
-        from class_accounts ca
-       where ca.institution_id = p_institution_id and ca.name_key = p_name_key
-      union
-      select cm.user_id
-        from cohort_members cm
-        join users u on u.id = cm.user_id
-       where cm.cohort_id = p_cohort_id
-         and cm.status in ('active', 'pending_approval', 'invited')
-         and class_name_key(u.full_name) = p_name_key
-    ) people;
+  select ca.user_id
+    from class_accounts ca
+    join users u on u.id = ca.user_id
+   where ca.institution_id = p_institution_id
+     and (ca.name_key = p_name_key or class_name_key(u.full_name) = p_name_key)
+  union
+  select cm.user_id
+    from cohort_members cm
+    join users u on u.id = cm.user_id
+   where cm.cohort_id = p_cohort_id
+     and cm.status in ('active', 'pending_approval', 'invited')
+     and class_name_key(u.full_name) = p_name_key;
 $function$;
 
-revoke execute on function public.class_same_name_count(uuid, uuid, text) from public, anon, authenticated;
-grant execute on function public.class_same_name_count(uuid, uuid, text) to service_role;
+revoke execute on function public.class_same_name_people(uuid, uuid, text) from public, anon, authenticated;
+
+-- Who they are, how many, and a MARK that stands for exactly that set of
+-- people, all from one look. The mark is what a teacher's "this is a different
+-- pupil" is tied to: the same number of different people is a different mark.
+create function public.class_same_name(p_institution_id uuid, p_cohort_id uuid, p_name_key text)
+ returns jsonb
+ language sql
+ stable
+ security definer
+ set search_path to 'public'
+as $function$
+  select jsonb_build_object(
+           'count', count(*),
+           'mark', coalesce(md5(string_agg(people.id::text, ',' order by people.id)), ''),
+           'ids', coalesce(jsonb_agg(people.id order by people.id), '[]'::jsonb)
+         )
+    from class_same_name_people(p_institution_id, p_cohort_id, p_name_key) as people(id);
+$function$;
+
+revoke execute on function public.class_same_name(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.class_same_name(uuid, uuid, text) to service_role;
 
 -- Put a pupil who ALREADY has a class account of this school into another of
 -- its classes, with that account: the teacher said "this is the same pupil".
--- No account is made and no password is touched.
+-- No account is made and no password is touched. 'added' when a seat was
+-- taken; 'already_member' when they held one (or have completed the class).
 create function public.add_class_account_to_cohort(
   p_user_id uuid,
   p_cohort_id uuid,
@@ -694,7 +726,8 @@ begin
     from cohort_members cm
    where cm.cohort_id = p_cohort_id and cm.user_id = p_user_id
      for update;
-  if found and v_status in ('active', 'pending_approval', 'invited') then
+  -- Holding a seat, or finished with the class: nothing to add.
+  if found and v_status in ('active', 'pending_approval', 'invited', 'completed') then
     return 'already_member';
   end if;
 
@@ -710,9 +743,17 @@ begin
   end if;
 
   if v_status is not null then
-    -- They were in this class before and left: the same row comes back.
+    -- They were taken out of this class, or left it: the same row comes back, without what was
+    -- written down about their leaving.
     update cohort_members
-       set status = 'active', joined_at = now(), invited_by = p_actor
+       set status = 'active',
+           joined_at = now(),
+           invited_by = p_actor,
+           removed_at = null,
+           removed_by = null,
+           removal_reason = null,
+           withdrawn_at = null,
+           withdrawal_reason = null
      where cohort_id = p_cohort_id and user_id = p_user_id;
   else
     insert into cohort_members (cohort_id, user_id, status, sponsorship, invited_by, joined_at)

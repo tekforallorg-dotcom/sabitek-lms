@@ -651,9 +651,9 @@ const db = vi.hoisted(() => {
     if (records.some((r) => r.institution_id === args.p_institution_id && r.import_key === args.p_import_key)) return 'same_key'
     // An account belongs to one pupil; one that holds a seat anywhere is in use.
     if (records.some((r) => r.user_id === args.p_user_id) || tables.cohort_members.some((m) => m.user_id === args.p_user_id)) return 'taken'
-    // "This is a different pupil" covers the people of that name the teacher was shown.
-    const same = sameNameCount(args.p_institution_id, args.p_cohort_id, args.p_name_key)
-    if (same > 0 && (args.p_same_name_seen === null || args.p_same_name_seen === undefined || args.p_same_name_seen !== same)) return 'same_name'
+    // "This is a different pupil" covers the PEOPLE of that name the teacher was shown.
+    const same = sameNamePeople(args.p_institution_id, args.p_cohort_id, args.p_name_key)
+    if (same.count > 0 && args.p_same_name_seen !== same.mark) return 'same_name'
 
     if (cohort.seat_limit !== null && cohort.seat_limit !== undefined) {
       const used = tables.cohort_members.filter((m) => m.cohort_id === args.p_cohort_id && SEATS.includes(m.status as string)).length
@@ -679,6 +679,7 @@ const db = vi.hoisted(() => {
       password_attempt: args.p_password_attempt ?? null,
       password_attempt_at: args.p_password_attempt ? Date.now() + state.clockAhead : null,
       password_attempt_changes: 0,
+      password_attempt_generation: 0,
       // How often the password has changed since, and the count at which it is known (0: as made).
       password_changes: 0,
       password_known_change: args.p_password_attempt ? 0 : null,
@@ -686,21 +687,31 @@ const db = vi.hoisted(() => {
     return 'enrolled'
   }
 
-  /** As the database function class_same_name_count. */
-  function sameNameCount(institutionId: unknown, cohortId: unknown, key: unknown): number {
+  /** The app's name rule, as the database's class_name_key applies it to a profile's name. */
+  const keyOf = (name: unknown) =>
+    String(name ?? '')
+      .normalize('NFC')
+      .replace(/[\u2019\u2018\u02bc`\u00b4]/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+
+  /** As the database function class_same_name: who, how many, and a mark for exactly those people. */
+  function sameNamePeople(institutionId: unknown, cohortId: unknown, key: unknown): { count: number; mark: string; ids: string[] } {
     const tables = state.tables
-    const nameOf = (id: unknown) =>
-      String((tables.users || []).find((u) => u.id === id)?.full_name ?? '')
-        .normalize('NFC')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase()
-    const people = new Set<unknown>()
-    for (const r of tables.class_accounts || []) if (r.institution_id === institutionId && r.name_key === key) people.add(r.user_id)
-    for (const m of tables.cohort_members || []) {
-      if (m.cohort_id === cohortId && SEATS.includes(m.status as string) && nameOf(m.user_id) === key) people.add(m.user_id)
+    const nameOf = (id: unknown) => keyOf((tables.users || []).find((u) => u.id === id)?.full_name)
+    const people = new Set<string>()
+    for (const r of tables.class_accounts || []) {
+      if (r.institution_id === institutionId && (r.name_key === key || nameOf(r.user_id) === key)) people.add(String(r.user_id))
     }
-    return people.size
+    for (const m of tables.cohort_members || []) {
+      if (m.cohort_id === cohortId && SEATS.includes(m.status as string) && nameOf(m.user_id) === key) people.add(String(m.user_id))
+    }
+    const ids = [...people].sort()
+    // A short mark that stands for exactly these people (the database uses md5 of their ids).
+    let hash = 2166136261
+    for (const ch of ids.join(',')) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619) >>> 0
+    return { count: ids.length, mark: ids.length ? `mark-${ids.length}-${hash.toString(16)}` : '', ids }
   }
 
   const supabaseAdmin = {
@@ -726,27 +737,35 @@ const db = vi.hoisted(() => {
       if (name === 'begin_class_password_attempt') {
         // As the database function: one attempt in hand per pupil, for as long as it could be running.
         const record = (state.tables.class_accounts || []).find((r) => r.user_id === args.p_user_id)
-        if (!record) return { data: -1, error: null }
+        if (!record) return { data: { missing: true }, error: null }
         const now = Date.now() + state.clockAhead
         const until = Number(record.password_attempt_at ?? 0) + Number(args.p_window_seconds) * 1000
         if (record.password_attempt && record.password_attempt !== args.p_attempt && until > now) {
-          return { data: Math.max(1, Math.ceil((until - now) / 1000)), error: null }
+          return { data: { wait: Math.max(1, Math.ceil((until - now) / 1000)) }, error: null }
         }
         record.password_attempt = args.p_attempt
         record.password_attempt_at = now
         record.password_attempt_changes = record.password_changes
-        return { data: 0, error: null }
+        // Each request that is granted gets a number of its own, even under the same attempt.
+        record.password_attempt_generation = Number(record.password_attempt_generation ?? 0) + 1
+        return { data: { generation: record.password_attempt_generation }, error: null }
       }
       if (name === 'confirm_class_password_attempt') {
-        // The attempt may claim the password only if it is still in hand and the password changed
-        // exactly once since it began. Then the count of changes is the password's revision.
+        // A request may claim the password only if it is the latest to have begun and the password
+        // changed exactly once since it began. Then the count of changes is the password's revision.
         const record = (state.tables.class_accounts || []).find((r) => r.user_id === args.p_user_id && r.password_attempt === args.p_attempt)
-        if (!record || record.password_changes !== Number(record.password_attempt_changes) + 1) return { data: null, error: null }
+        if (
+          !record ||
+          record.password_attempt_generation !== args.p_generation ||
+          record.password_changes !== Number(record.password_attempt_changes) + 1
+        ) {
+          return { data: null, error: null }
+        }
         record.password_known_change = record.password_changes
         return { data: record.password_changes, error: null }
       }
-      if (name === 'class_same_name_count') {
-        return { data: sameNameCount(args.p_institution_id, args.p_cohort_id, args.p_name_key), error: null }
+      if (name === 'class_same_name') {
+        return { data: sameNamePeople(args.p_institution_id, args.p_cohort_id, args.p_name_key), error: null }
       }
       if (name === 'add_class_account_to_cohort') {
         const tables = state.tables
@@ -757,7 +776,7 @@ const db = vi.hoisted(() => {
           return { data: 'not_class_account', error: null }
         }
         const seat = tables.cohort_members.find((m) => m.cohort_id === args.p_cohort_id && m.user_id === args.p_user_id)
-        if (seat && SEATS.includes(seat.status as string)) return { data: 'already_member', error: null }
+        if (seat && [...SEATS, 'completed'].includes(seat.status as string)) return { data: 'already_member', error: null }
         if (cohort.seat_limit !== null && cohort.seat_limit !== undefined) {
           const used = tables.cohort_members.filter((m) => m.cohort_id === args.p_cohort_id && SEATS.includes(m.status as string)).length
           if (used >= (cohort.seat_limit as number)) return { data: 'class_full', error: null }
@@ -1030,6 +1049,7 @@ describe('creating a class list', () => {
       password_attempt: expect.stringMatching(/^[0-9a-f-]{36}$/),
       password_attempt_at: expect.any(Number),
       password_attempt_changes: 0,
+      password_attempt_generation: 0,
       password_changes: 0,
       password_known_change: 0,
     })
@@ -1269,22 +1289,25 @@ describe('creating a class list', () => {
     ])
     // The teacher says they are different pupils. Same key as before: it never made an account.
     expect(results[0].same_name_count).toBe(1)
-    // "They are different pupils" must say how many of that name the teacher was shown.
+    // "They are different pupils" must carry the mark of the people the teacher was shown.
+    expect(results[0].same_name_mark).toEqual(expect.any(String))
     expect((await createList(boss.token, { pupils: [second[0]], allow_same_name: true })).status).toBe(400)
-    const forced = await createList(boss.token, { pupils: [{ ...second[0], same_name_seen: results[0].same_name_count }], allow_same_name: true })
+    const shownOne = results[0].same_name_mark
+    const forced = await createList(boss.token, { pupils: [{ ...second[0], same_name_seen: shownOne }], allow_same_name: true })
     const made = (await forced.json()).results[0]
     expect(made).toMatchObject({ status: 'created', sign_in_name: 'amina.bello2@gss-wuse' })
 
-    // A confirmation covers the class as it was shown. The teacher reloads, sees ONE Amina still (the
-    // page is behind), sends a third key and confirms against one. The class has two: nothing is made,
-    // and the teacher is shown the class as it is now.
+    // A confirmation covers the people who were shown. The teacher reloads, sees ONE Amina still (the
+    // page is behind), sends a third key and confirms against that one. There are two now: nothing is
+    // made, and the teacher is shown them as they are.
     const [stale] = pupils('Amina Bello')
-    const again = (await (await createList(boss.token, { pupils: [{ ...stale, same_name_seen: 1 }], allow_same_name: true })).json()).results[0]
+    const again = (await (await createList(boss.token, { pupils: [{ ...stale, same_name_seen: shownOne }], allow_same_name: true })).json()).results[0]
     expect(again).toMatchObject({ status: 'already_in_class', same_name_count: 2 })
+    expect(again.same_name_mark).not.toBe(shownOne)
     expect(classAccounts().filter((a) => a.email.startsWith('amina.bello'))).toHaveLength(2)
     expect(db.state.tables.users.filter((u) => String(u.email).startsWith('amina.bello'))).toHaveLength(2)
-    // Shown two, and confirmed: a third Amina, on purpose.
-    const third = (await (await createList(boss.token, { pupils: [{ ...stale, same_name_seen: 2 }], allow_same_name: true })).json()).results[0]
+    // Shown the two, and confirmed: a third Amina, on purpose.
+    const third = (await (await createList(boss.token, { pupils: [{ ...stale, same_name_seen: again.same_name_mark }], allow_same_name: true })).json()).results[0]
     expect(third).toMatchObject({ status: 'created', sign_in_name: 'amina.bello3@gss-wuse' })
     // A member who joined with their own email and has the same name is noticed too.
     const emailMember = person('Zainab Musa')
@@ -1296,13 +1319,25 @@ describe('creating a class list', () => {
 
   it('the database has the last word on a same name: a pupil added by someone else a moment ago is not made twice', async () => {
     const boss = admin()
-    // Another request enrolled this name after this request read the class.
-    db.state.tables.class_accounts.push({ user_id: 'someone', institution_id: SCHOOL, cohort_id: COHORT, import_key: newKey(), name_key: 'amina bello' })
+    // Nobody of this name when the request looks. Another request enrols one in the moment between
+    // this request making its account and the database being asked to enrol it.
+    let provisional: string | null = null
+    db.state.beforeEnroll = async (args) => {
+      if (provisional) return
+      provisional = String(args.p_user_id)
+      // The account this request made exists at this point.
+      expect(db.state.authUsers.some((u) => u.id === provisional && u.email === 'amina.bello@gss-wuse.class.sabitek.app')).toBe(true)
+      db.state.tables.class_accounts.push({ user_id: 'someone', institution_id: SCHOOL, cohort_id: SECOND_COHORT, import_key: newKey(), name_key: 'amina bello' })
+    }
     const res = await createList(boss.token, { pupils: pupils('Amina Bello') })
-    expect((await res.json()).results[0]).toMatchObject({ status: 'already_in_class' })
-    // The account made for the attempt was removed again.
+    // The teacher is asked, with the people as they are now.
+    expect((await res.json()).results[0]).toMatchObject({ status: 'already_in_class', same_name_count: 1 })
+    // An account WAS made for the attempt, and it was removed again: profile, sign-in account and all.
+    expect(provisional).not.toBeNull()
+    expect(db.state.authUsers.some((u) => u.id === provisional)).toBe(false)
     expect(classAccounts()).toEqual([])
     expect(db.state.tables.users.filter((u) => String(u.email).endsWith('.class.sabitek.app'))).toEqual([])
+    expect(db.state.tables.cohort_members).toEqual([])
   })
 
   it('finds the next free number in one look, instead of trying names one by one', async () => {
@@ -1486,7 +1521,9 @@ describe('creating a class list', () => {
     }
     // An account that IS enrolled (another pupil of the same name) is never picked up either.
     const [another] = pupils('Amina Bello')
-    const twin = (await (await createList(boss.token, { pupils: [{ ...another, same_name_seen: 1 }], allow_same_name: true })).json()).results[0]
+    const shown = (await (await createList(boss.token, { pupils: [another] })).json()).results[0]
+    expect(shown).toMatchObject({ status: 'already_in_class', same_name_count: 1 })
+    const twin = (await (await createList(boss.token, { pupils: [{ ...another, same_name_seen: shown.same_name_mark }], allow_same_name: true })).json()).results[0]
     expect(twin).toMatchObject({ status: 'created', sign_in_name: 'amina.bello5@gss-wuse' })
     expect(twin.user_id).not.toBe(row.user_id)
 
@@ -1506,6 +1543,8 @@ describe('creating a class list', () => {
     const made = (await (await createList(boss.token, { pupils: pupils('Amina Bello') })).json()).results[0]
     // The starting password is revision 0: the password has not changed since the account was made.
     expect(made.revision).toBe(0)
+    /** The id the starting password was recorded under: not a secret, and not what marks a slip. */
+    const startingAttempt = String(db.state.tables.class_accounts.find((r) => r.user_id === made.user_id)!.password_attempt)
     const current = async () => (await (await readList(staff.token)).json()).pupils[0].current_revision
     expect(await current()).toBe(0)
 
@@ -1538,11 +1577,10 @@ describe('creating a class list', () => {
     // A request that replays the STARTING attempt's id (it is not a secret) gets a different password,
     // and a different revision: an attempt id cannot stand for two passwords on a slip.
     db.state.clockAhead = 240_000
-    const startingAttempt = db.state.tables.class_accounts.find((r) => r.user_id === made.user_id)!
-    const replayed = await (await newPassword(staff.token, made.user_id, COHORT, newKey())).json()
+    const replayed = await (await newPassword(staff.token, made.user_id, COHORT, startingAttempt)).json()
     expect(replayed.revision).toBe(2)
     expect(replayed.password).not.toBe(made.password)
-    expect(startingAttempt.password_known_change).toBe(2)
+    expect(db.state.tables.class_accounts.find((r) => r.user_id === made.user_id)!.password_known_change).toBe(2)
 
     // The pupil signs in and changes the password herself, in her profile. Nobody's slip is good now,
     // and the class says so: it names no revision for her.
@@ -1594,20 +1632,34 @@ describe('creating a class list', () => {
       entity_id: SECOND_COHORT,
       after: { count: 1, user_ids: [english[0].user_id] },
     })
-    // Said again, it changes nothing.
+    // Said again, it changes nothing: she takes no second seat, and nothing more is written down.
     const again = (await (await createList(boss.token, { pupils: [{ ...pupils('Amina Bello')[0], existing_user_id: english[0].user_id }] }, SECOND_COHORT)).json()).results[0]
     expect(again.status).toBe('added_existing')
     expect(db.state.tables.cohort_members.filter((m) => m.user_id === english[0].user_id)).toHaveLength(2)
+    expect(db.state.tables.audit_logs.filter((l) => l.action === 'class_list.existing_added')).toHaveLength(1)
 
-    // Chinedu in the second class is a different pupil: a new account, on the teacher's word about one.
-    const other = (await (await createList(boss.token, { pupils: [{ ...second[1], same_name_seen: 1 }], allow_same_name: true }, SECOND_COHORT)).json()).results[0]
+    // Chinedu in the second class is a different pupil: a new account, on the teacher's word about the one shown.
+    const other = (await (await createList(boss.token, { pupils: [{ ...second[1], same_name_seen: asked[1].same_name_mark }], allow_same_name: true }, SECOND_COHORT)).json()).results[0]
     expect(other).toMatchObject({ status: 'created', sign_in_name: 'chinedu.okafor2@gss-wuse' })
     expect(classAccounts()).toHaveLength(3)
 
+    // A pupil who has corrected the spelling of her name in her profile is still found, and can still
+    // be added as "the same pupil" under the name she has now.
+    db.state.tables.users.find((u) => u.id === english[0].user_id)!.full_name = 'Amina Bello-Musa'
+    const renamed = pupils('Amina Bello-Musa')
+    const found = (await (await createList(boss.token, { pupils: renamed }, THIRD_COHORT)).json()).results[0]
+    expect(found).toMatchObject({ status: 'already_in_class', same_name_count: 1, matches: [{ user_id: english[0].user_id, in_this_class: false }] })
+    const addedRenamed = (await (await createList(boss.token, { pupils: [{ ...renamed[0], existing_user_id: english[0].user_id }] }, THIRD_COHORT)).json()).results[0]
+    expect(addedRenamed.status).toBe('added_existing')
+    db.state.tables.cohort_members = db.state.tables.cohort_members.filter((m) => m.cohort_id !== THIRD_COHORT)
+
     // "The same pupil" cannot be used to put some OTHER pupil into the class under this name, nor a
-    // pupil of another school, nor someone who is not a class pupil at all.
+    // pupil of another school who has the same name, nor someone who is not a class pupil at all.
     const stranger = person('Email Member')
-    for (const wrong of [english[1].user_id, stranger.id, db.uuid()]) {
+    const otherBoss = person('other-admin-2', { institution: OTHER_SCHOOL, role: 'institution_admin' })
+    const elsewhere = (await (await createList(otherBoss.token, { pupils: pupils('Amina Bello') }, OTHER_COHORT)).json()).results[0]
+    expect(elsewhere.status).toBe('created')
+    for (const wrong of [english[1].user_id, elsewhere.user_id, stranger.id, db.uuid()]) {
       const refused = (await (await createList(boss.token, { pupils: [{ ...pupils('Amina Bello')[0], existing_user_id: wrong }] }, THIRD_COHORT)).json()).results[0]
       expect(refused.status, wrong).toBe('failed')
     }

@@ -460,6 +460,11 @@ export function nameKey(name: string): string {
       .replace(/\s+/g, ' ')
       .trim()
       .toLowerCase()
+      // The two letters whose lower case is not the same in every engine: a dotted capital I leaves a
+      // combining dot behind in JavaScript, and a capital sigma at the end of a word becomes a final
+      // sigma. The database's class_name_key does the same two things, so the two always agree.
+      .replace(/\u0307/g, '')
+      .replace(/\u03c2/g, '\u03c3')
   )
 }
 

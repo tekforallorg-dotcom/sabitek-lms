@@ -619,6 +619,7 @@ export type Database = {
           password_attempt: string | null
           password_attempt_at: string | null
           password_attempt_changes: number
+          password_attempt_generation: number
           password_changes: number
           password_known_change: number | null
           user_id: string
@@ -633,6 +634,7 @@ export type Database = {
           password_attempt?: string | null
           password_attempt_at?: string | null
           password_attempt_changes?: number
+          password_attempt_generation?: number
           password_changes?: number
           password_known_change?: number | null
           user_id: string
@@ -647,6 +649,7 @@ export type Database = {
           password_attempt?: string | null
           password_attempt_at?: string | null
           password_attempt_changes?: number
+          password_attempt_generation?: number
           password_changes?: number
           password_known_change?: number | null
           user_id?: string
@@ -5565,7 +5568,7 @@ export type Database = {
       }
       begin_class_password_attempt: {
         Args: { p_attempt: string; p_user_id: string; p_window_seconds: number }
-        Returns: number
+        Returns: Json
       }
       auto_generate_certificate: {
         Args: { p_course_id: string; p_user_id: string }
@@ -5623,12 +5626,12 @@ export type Database = {
         Returns: string
       }
       class_name_key: { Args: { p_name: string }; Returns: string }
-      class_same_name_count: {
+      class_same_name: {
         Args: { p_cohort_id: string; p_institution_id: string; p_name_key: string }
-        Returns: number
+        Returns: Json
       }
       confirm_class_password_attempt: {
-        Args: { p_attempt: string; p_user_id: string }
+        Args: { p_attempt: string; p_generation: number; p_user_id: string }
         Returns: number | null
       }
       enroll_class_account: {
@@ -5639,7 +5642,7 @@ export type Database = {
           p_institution_id: string
           p_name_key: string
           p_password_attempt: string | null
-          p_same_name_seen: number | null
+          p_same_name_seen: string | null
           p_sponsorship: string | null
           p_user_id: string
         }

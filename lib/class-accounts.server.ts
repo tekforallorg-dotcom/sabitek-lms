@@ -292,11 +292,11 @@ export async function createClassAccount(input: {
   nameKey: string
   importKey: string
   /**
-   * Null unless the teacher has said this pupil and the pupils of the same name
-   * already in the class are different people; then, how many of them the
-   * teacher was shown. The database refuses if the class has another number now.
+   * Null unless the teacher has said this pupil and the people of the same name
+   * shown are different people; then, the mark of the people shown. The
+   * database refuses if they are not the same people now.
    */
-  sameNameSeen: number | null
+  sameNameSeen: string | null
   school: string
   institutionId: string
   cohortId: string
@@ -435,17 +435,20 @@ export interface SameNamePupil {
 }
 
 /**
- * The people a teacher adding this name to this class has to think about.
+ * The people a teacher adding this name to this class has to think about, from
+ * ONE look at the database (class_same_name): every class account of the
+ * school under the name, by the name it was made with or the name on its
+ * profile now, whichever class it was made in; and everyone who holds a seat
+ * in this class under the name, whatever kind of account they have.
  *
- * `count` is the database's own count (class_same_name_count): every class
- * account of the school with the name, whichever class it was made in, and
- * everyone who holds a seat in this class under the name, whatever kind of
- * account they have. It is the number shown to the teacher, sent back with
- * "this is a different pupil", and checked again by the database when the
- * pupil is enrolled.
+ * `count` is how many, shown to the teacher. `mark` stands for exactly that
+ * set of people: it is sent back with "this is a different pupil" and compared
+ * again by the database when the pupil is enrolled, so a confirmation covers
+ * the people who were shown, not merely as many.
  *
- * `pupils` are the class accounts among them, so the teacher can say "this is
- * the same pupil" and put that account in this class instead of making another.
+ * `pupils` are this school's class accounts among them, so the teacher can say
+ * "this is the same pupil" and put that account in this class instead of
+ * making another.
  *
  * Null when it could not be read.
  */
@@ -453,37 +456,40 @@ export async function sameNamePeople(
   institutionId: string,
   cohortId: string,
   key: string
-): Promise<{ count: number; pupils: SameNamePupil[] } | null> {
-  const { data: count, error } = await supabaseAdmin.rpc('class_same_name_count', {
+): Promise<{ count: number; mark: string; pupils: SameNamePupil[] } | null> {
+  const { data, error } = await supabaseAdmin.rpc('class_same_name', {
     p_institution_id: institutionId,
     p_cohort_id: cohortId,
     p_name_key: key,
   })
-  if (error || typeof count !== 'number') return null
-  if (count === 0) return { count: 0, pupils: [] }
+  const found = data as { count?: unknown; mark?: unknown; ids?: unknown } | null
+  if (error || !found || typeof found.count !== 'number' || typeof found.mark !== 'string' || !Array.isArray(found.ids)) return null
+  const ids = found.ids.filter((id): id is string => typeof id === 'string')
+  if (found.count === 0) return { count: 0, mark: found.mark, pupils: [] }
 
-  const records = await supabaseAdmin.from('class_accounts').select('user_id').eq('institution_id', institutionId).eq('name_key', key).limit(20)
-  if (records.error || !records.data) return null
-  const ids = records.data.map((record) => record.user_id)
-  if (ids.length === 0) return { count, pupils: [] }
-  const [profiles, seats] = await Promise.all([
-    supabaseAdmin.from('users').select('id, email').in('id', ids),
-    supabaseAdmin
-      .from('cohort_members')
-      .select('user_id')
-      .eq('cohort_id', cohortId)
-      .in('status', [...SEAT_HOLDING_STATUSES])
-      .in('user_id', ids),
-  ])
-  if (profiles.error || !profiles.data || seats.error || !seats.data) return null
-  const here = new Set(seats.data.map((seat) => seat.user_id))
-  return {
-    count,
-    pupils: profiles.data
-      .filter((profile) => isClassEmail(profile.email))
-      .map((profile) => ({ user_id: profile.id, sign_in_name: profile.email ?? '', in_this_class: here.has(profile.id) }))
-      .sort((one, other) => one.sign_in_name.localeCompare(other.sign_in_name)),
+  const pupils: SameNamePupil[] = []
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const some = ids.slice(i, i + CHUNK)
+    const [records, profiles, seats] = await Promise.all([
+      supabaseAdmin.from('class_accounts').select('user_id').eq('institution_id', institutionId).in('user_id', some),
+      supabaseAdmin.from('users').select('id, email').in('id', some),
+      supabaseAdmin
+        .from('cohort_members')
+        .select('user_id')
+        .eq('cohort_id', cohortId)
+        .in('status', [...SEAT_HOLDING_STATUSES])
+        .in('user_id', some),
+    ])
+    if (records.error || !records.data || profiles.error || !profiles.data || seats.error || !seats.data) return null
+    const ours = new Set(records.data.map((record) => record.user_id))
+    const here = new Set(seats.data.map((seat) => seat.user_id))
+    for (const profile of profiles.data) {
+      if (!ours.has(profile.id) || !isClassEmail(profile.email)) continue
+      pupils.push({ user_id: profile.id, sign_in_name: profile.email ?? '', in_this_class: here.has(profile.id) })
+    }
   }
+  pupils.sort((one, other) => one.sign_in_name.localeCompare(other.sign_in_name))
+  return { count: found.count, mark: found.mark, pupils }
 }
 
 /**
@@ -491,7 +497,9 @@ export async function sameNamePeople(
  * with that account: the teacher said "this is the same pupil". The account
  * must be a class account of this school under the SAME name, so this cannot
  * be used to put some other pupil in under a name of the caller's choosing.
- * Nothing is made and no password is touched.
+ * "The same name" is the name the account was made with, or the name on its
+ * profile now. Nothing is made and no password is touched. `added` is false
+ * when the pupil already held a seat in the class.
  */
 export async function addExistingClassAccount(input: {
   userId: string
@@ -500,7 +508,7 @@ export async function addExistingClassAccount(input: {
   cohortId: string
   actorId: string
   sponsorship: string | null
-}): Promise<{ ok: true; email: string } | { ok: false; reason: 'class_full' | 'failed' }> {
+}): Promise<{ ok: true; email: string; added: boolean } | { ok: false; reason: 'class_full' | 'failed' }> {
   const [record, profile] = await Promise.all([
     supabaseAdmin
       .from('class_accounts')
@@ -508,10 +516,11 @@ export async function addExistingClassAccount(input: {
       .eq('user_id', input.userId)
       .eq('institution_id', input.institutionId)
       .maybeSingle(),
-    supabaseAdmin.from('users').select('email').eq('id', input.userId).maybeSingle(),
+    supabaseAdmin.from('users').select('email, full_name').eq('id', input.userId).maybeSingle(),
   ])
-  if (record.error || !record.data || record.data.name_key !== input.nameKey) return { ok: false, reason: 'failed' }
+  if (record.error || !record.data) return { ok: false, reason: 'failed' }
   if (profile.error || !profile.data?.email || !isClassEmail(profile.data.email)) return { ok: false, reason: 'failed' }
+  if (record.data.name_key !== input.nameKey && nameKey(profile.data.full_name ?? '') !== input.nameKey) return { ok: false, reason: 'failed' }
 
   const { data: outcome, error } = await supabaseAdmin.rpc('add_class_account_to_cohort', {
     p_user_id: input.userId,
@@ -524,7 +533,7 @@ export async function addExistingClassAccount(input: {
     console.error('Existing class account could not be added to the cohort:', error.message)
     return { ok: false, reason: 'failed' }
   }
-  if (outcome === 'added' || outcome === 'already_member') return { ok: true, email: profile.data.email }
+  if (outcome === 'added' || outcome === 'already_member') return { ok: true, email: profile.data.email, added: outcome === 'added' }
   return { ok: false, reason: outcome === 'class_full' ? 'class_full' : 'failed' }
 }
 

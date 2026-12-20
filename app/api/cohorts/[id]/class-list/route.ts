@@ -38,10 +38,11 @@ const createSchema = z.object({
          */
         key: z.string().uuid('Each pupil needs a key'),
         /**
-         * With `allow_same_name`: how many pupils of this name the teacher was
-         * shown in the class when saying "they are different pupils".
+         * With `allow_same_name`: the mark of the people of this name the
+         * teacher was shown when saying "they are different pupils" (sent with
+         * `already_in_class` as `same_name_mark`).
          */
-        same_name_seen: z.number().int().min(0).max(1000).optional(),
+        same_name_seen: z.string().max(64).optional(),
         /**
          * "This is the same pupil": the class account, of this school and under
          * this name, to put in this class instead of making another.
@@ -59,8 +60,8 @@ const createSchema = z.object({
    */
   allow_same_name: z.boolean().optional(),
 }).refine(
-  (body) => !body.allow_same_name || body.pupils.every((pupil) => typeof pupil.same_name_seen === 'number'),
-  'Say how many pupils of the same name were shown'
+  (body) => !body.allow_same_name || body.pupils.every((pupil) => typeof pupil.same_name_seen === 'string'),
+  'Say which pupils of the same name were shown'
 )
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -138,11 +139,18 @@ type RowResult =
   | (Row & { status: 'already_created'; user_id: string; sign_in_name: string })
   /**
    * Someone of this name is in the class, or has a class account elsewhere in
-   * the school. `same_name_count` is how many (sent back with "this is a
-   * different pupil"); `matches` are the class accounts among them, each of
-   * which the teacher can instead say is the same pupil.
+   * the school. `same_name_count` is how many; `same_name_mark` stands for
+   * exactly those people and is sent back with "this is a different pupil";
+   * `matches` are the class accounts among them, each of which the teacher can
+   * instead say is the same pupil.
    */
-  | (Row & { status: 'already_in_class'; sign_in_name: string | null; same_name_count: number; matches: SameNamePupilAnswer[] })
+  | (Row & {
+      status: 'already_in_class'
+      sign_in_name: string | null
+      same_name_count: number
+      same_name_mark: string
+      matches: SameNamePupilAnswer[]
+    })
   | (Row & { status: 'class_full' | 'failed' })
 
 /**
@@ -252,8 +260,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           sponsorship: cohort.default_sponsorship,
         })
         if (added.ok) {
-          seatsUsed++
-          addedIds.push(pupil.existing_user_id)
+          // A pupil who already held a seat here takes no new one, and nothing is written down as added.
+          if (added.added) {
+            seatsUsed++
+            addedIds.push(pupil.existing_user_id)
+          }
           results.push({ ...row, status: 'added_existing', user_id: pupil.existing_user_id, sign_in_name: displaySignInName(added.email) })
         } else {
           results.push({ ...row, status: added.reason === 'class_full' ? 'class_full' : 'failed' })
@@ -268,14 +279,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         results.push({ ...row, status: 'failed' })
         continue
       }
-      const asAnswer = (people: { count: number; pupils: SameNamePupil[] }): RowResult => ({
+      const asAnswer = (people: { count: number; mark: string; pupils: SameNamePupil[] }): RowResult => ({
         ...row,
         status: 'already_in_class',
         sign_in_name: people.pupils[0] ? displaySignInName(people.pupils[0].sign_in_name) : null,
         same_name_count: people.count,
+        same_name_mark: people.mark,
         matches: people.pupils.map((match) => ({ ...match, sign_in_name: displaySignInName(match.sign_in_name) })),
       })
-      if (sameName.count > 0 && !(allowSameName && pupil.same_name_seen === sameName.count)) {
+      if (sameName.count > 0 && !(allowSameName && pupil.same_name_seen === sameName.mark)) {
         results.push(asAnswer(sameName))
         continue
       }
@@ -290,7 +302,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         displayName: name,
         nameKey: key,
         importKey: pupil.key,
-        sameNameSeen: allowSameName ? (pupil.same_name_seen ?? 0) : null,
+        sameNameSeen: allowSameName ? (pupil.same_name_seen ?? '') : null,
         school,
         institutionId: institution.id,
         cohortId,
