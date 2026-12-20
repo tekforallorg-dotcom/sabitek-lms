@@ -328,12 +328,13 @@ describe('reading a class list', () => {
     for (const heading of ['Christian Name', 'Given Names', 'Junior Secondary School', 'Junior Class']) {
       expect(parseClassList(`Ada Obi\n${heading}\nJames Green`).looksLikeRegister, heading).toBe(true)
     }
-    // "Reg" is Reginald, and "Senior" is a surname: alone, or beside a surname that is also a heading
-    // word, they are pupils, and the rest of the list is read.
+    // "Reg" is Reginald: alone, or beside a surname that is also a heading word, he is a pupil, and
+    // the rest of the list is read.
     expect(names('Ada\nReg\nTobi')).toEqual(['Ada', 'Reg', 'Tobi'])
-    expect(names('Ada Obi\nReg House\nReg,Senior\nSenior\nJames Green')).toEqual(['Ada Obi', 'Reg House', 'Reg Senior', 'Senior', 'James Green'])
-    // A registration heading says it is a number, and is still a heading wherever it stands.
-    for (const heading of ['Reg No', 'Reg. No.', 'REG NUMBER', 'Reg #', 'Admission/Reg No', 'Name,Reg', 'S/N,Reg,Class', 'Senior Secondary School']) {
+    expect(names('Ada Obi\nReg House\nReg,Parent\nJames Green')).toEqual(['Ada Obi', 'Reg House', 'Reg Parent', 'James Green'])
+    // A registration heading says what it is, and is still a heading wherever it stands. So are the
+    // headings over the two halves of a senior class.
+    for (const heading of ['Reg No', 'Reg. No.', 'REG NUMBER', 'Reg #', 'Reg. Date', 'Admission/Reg No', 'Name,Reg', 'S/N,Reg,Class', 'Senior Secondary School', 'Senior Boys,Senior Girls', 'Senior']) {
       expect(parseClassList(`Ada Obi\n${heading}\nJames Green`).looksLikeRegister, heading).toBe(true)
     }
     // The classes-side-by-side text Astra gave: four pupils in two classes, read as none.

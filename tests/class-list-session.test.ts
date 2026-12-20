@@ -524,9 +524,13 @@ describe('importing a class list', () => {
     setAsideWaiting(key)
     expect(sessionOf(key).results).toEqual([{ key: 'first-amina', first_name: 'Amina', last_name: 'Bello', status: 'unanswered' }])
     // She finds Amina in the class below and gives her a password there (the roster, not this import).
+    const fromRoster = replacePasswords(key, COHORT, [{ userId: 'id-first-amina', name: 'Amina Bello' }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'pw-first', revision: 1 })
+    expect(await fromRoster).toEqual({ made: 1, failure: null })
+    expect(sessionOf(key).slips.map((slip) => [slip.userId, slip.signInName])).toEqual([['id-first-amina', 'amina.bello@gss-wuse']])
     // Later she pastes ANOTHER Amina Bello into the same class.
     const next = importList(key, COHORT, [{ firstName: 'Amina', lastName: 'Bello' }], () => 'second-amina')
-    const sent = await nextCall(2)
+    const sent = await nextCall(3)
     // Under a key of her own: the server cannot answer "already created" for the first pupil's key,
     // so the page cannot offer to replace the first pupil's password for the second.
     expect(sent.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'second-amina' }], allow_same_name: false })
@@ -543,18 +547,52 @@ describe('importing a class list', () => {
     expect(sessionOf(key).results.filter((row) => row.status === 'already_created')).toEqual([])
     // "They are different pupils": a new account, for the second pupil, on the teacher's word about the first.
     const confirmed = retryResults(key, COHORT, (row) => row.key === 'second-amina', true)
-    const forced = await nextCall(3)
+    const forced = await nextCall(4)
     expect(forced.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'second-amina', same_name_seen: 'mark-first' }], allow_same_name: true })
-    forced.respond(201, created(forced))
+    // The second pupil gets an account and a sign-in name of her own.
+    forced.respond(201, {
+      results: [{ key: 'second-amina', first_name: 'Amina', last_name: 'Bello', status: 'created', user_id: 'id-second-amina', sign_in_name: 'amina.bello2@gss-wuse', password: 'pw-second', revision: 0 }],
+    })
     expect(await confirmed).toEqual({ created: 1 })
-    expect(sessionOf(key).slips.map((slip) => slip.userId)).toEqual(['id-second-amina'])
-    // The first pupil is still to be checked, under her own key.
+    const bothSlips = [
+      ['id-first-amina', 'amina.bello@gss-wuse', 'pw-first'],
+      ['id-second-amina', 'amina.bello2@gss-wuse', 'pw-second'],
+    ]
+    expect(sessionOf(key).slips.map((slip) => [slip.userId, slip.signInName, slip.password])).toEqual(bothSlips)
+    // The first pupil is still to be checked, under her own key. She was made earlier, and her slip is
+    // on this page already: nothing more is offered for her, least of all another password, which
+    // would stop the slip in the teacher's hand from working.
     const checking = retryResults(key, COHORT, (row) => row.status === 'unanswered')
-    const check = await nextCall(4)
+    const check = await nextCall(5)
     expect(check.body).toEqual({ pupils: [{ first_name: 'Amina', last_name: 'Bello', key: 'first-amina' }], allow_same_name: false })
     check.respond(200, { results: [{ key: 'first-amina', first_name: 'Amina', last_name: 'Bello', status: 'already_created', user_id: 'id-first-amina', sign_in_name: 'amina.bello@gss-wuse' }] })
     await checking
-    expect(sessionOf(key).results.find((row) => row.key === 'first-amina')).toMatchObject({ status: 'already_created', user_id: 'id-first-amina' })
+    expect(sessionOf(key).results.map((row) => [row.key, row.status])).toEqual([['second-amina', 'created']])
+    expect(sessionOf(key).slips.map((slip) => [slip.userId, slip.signInName, slip.password])).toEqual(bothSlips)
+    expect(server.calls).toHaveLength(5)
+  })
+
+  it('a pupil made earlier with NO slip on this page is still offered a password; one given from the class below takes the notice away', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, [
+      { key: 'ada-1', firstName: 'Ada', lastName: 'Obi', allowSameName: false },
+      { key: 'tobi-1', firstName: 'Tobi', lastName: 'Alade', allowSameName: false },
+    ])
+    const first = await nextCall(1)
+    first.respond(200, {
+      results: first.body!.pupils.map((p) => ({ ...p, status: 'already_created', user_id: `id-${p.key}`, sign_in_name: `${p.first_name}@gss-wuse`.toLowerCase() })),
+    })
+    await done
+    expect(sessionOf(key).results.map((row) => [row.key, row.status])).toEqual([
+      ['ada-1', 'already_created'],
+      ['tobi-1', 'already_created'],
+    ])
+    // The teacher uses "New password" beside Ada in the class below, not the button on the notice.
+    const fromRoster = replacePasswords(key, COHORT, [{ userId: 'id-ada-1', name: 'Ada Obi' }])
+    ;(await nextCall(2)).respond(200, { sign_in_name: 'ada@gss-wuse', password: 'pw-ada', revision: 1 })
+    await fromRoster
+    // Ada has a slip here now, so the notice is about Tobi alone.
+    expect(sessionOf(key).results.map((row) => row.key)).toEqual(['tobi-1'])
   })
 
   it('one request never mixes "same names are different pupils" with pupils that were not confirmed as such', async () => {

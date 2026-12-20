@@ -328,6 +328,15 @@ function withSlips(session: Session, made: Slip[]): Partial<Session> {
   }
 }
 
+/**
+ * "This pupil was made earlier, and this page has no password for them" is
+ * true only while no slip for the account is on the page. A result that says
+ * so about an account whose slip IS here is dropped: offering that pupil
+ * another password would only stop the slip from working.
+ */
+const withoutAnswered = (results: RowResult[], slips: Slip[]): RowResult[] =>
+  results.filter((row) => !(row.status === 'already_created' && !!row.user_id && slips.some((slip) => slip.userId === row.user_id)))
+
 /** A mark of "now" among slips: pass it to `reconcileSlips` with a class that was asked for after this. */
 export const slipsAsOf = (): number => revisions
 
@@ -592,7 +601,9 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
 
     const written = write(key, live, (session) => ({
       ...withSlips(session, fresh),
-      results: [...session.results.filter((row) => !answered.has(row.key)), ...kept],
+      // A pupil found to have been made earlier, whose slip is already on this page (she was given a
+      // password from the class below in the meantime), needs nothing more.
+      results: withoutAnswered([...session.results.filter((row) => !answered.has(row.key)), ...kept], [...session.slips, ...fresh]),
       pending: session.pending.filter((row) => !answered.has(row.key)),
       progress: { done, total },
       // The class on the server has these pupils now: every panel on this cohort loads it again.
@@ -1008,7 +1019,8 @@ export async function replacePasswords(
         unsureAttempts.delete(`${person}:${pupil.userId}`)
         write(key, live, (session) => ({
           ...withSlips(session, [slip]),
-          results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,
+          // Whichever button the password was asked with, the pupil now has a slip here.
+          results: withoutAnswered(pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results, [slip]),
         }))
         passwordKnown(key, pupil.userId)
         retireSlipsElsewhere(key, [slip])

@@ -702,7 +702,8 @@ export default function ClassListPanel({
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
             {madeEarlier.length} {madeEarlier.length === 1 ? 'pupil already has' : 'pupils already have'} an account
-            from an earlier attempt, so no second one was made: {madeEarlier.map(nameOf).join(', ')}.
+            from an earlier attempt, so no second one was made:{' '}
+            {madeEarlier.map((row) => `${nameOf(row)}${row.sign_in_name ? ` (${row.sign_in_name})` : ''}`).join(', ')}.
           </p>
           <p>
             This page has no password for {madeEarlier.length === 1 ? 'them' : 'them'}, and a password is never shown
