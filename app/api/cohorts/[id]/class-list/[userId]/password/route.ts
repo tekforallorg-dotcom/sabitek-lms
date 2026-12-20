@@ -9,7 +9,6 @@ import {
   SEAT_HOLDING_STATUSES,
   resettableClassAccount,
   loadClassListContext,
-  newStartingPassword,
   passwordForAttempt,
 } from '@/lib/class-accounts.server'
 
@@ -19,6 +18,8 @@ import {
  * request still running here cannot set a password the page does not know.
  */
 export const maxDuration = 60
+/** How long an attempt holds a pupil against other attempts. Must be longer than `maxDuration`. */
+const ATTEMPT_WINDOW_SECONDS = 75
 
 type RouteParams = { params: Promise<{ id: string; userId: string }> }
 
@@ -37,15 +38,29 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * class account that has since been given a staff role anywhere: that would
  * let staff take over someone who holds more than a pupil's own work.
  *
- * The page sends an `attempt` (a random id it made). One attempt always gives
- * one password. If the answer is lost, the page asks again under the same
- * attempt, and the two requests set the same password, so it does not matter
- * which of them the sign-in service applies last.
+ * Two requests for one pupil must never cross, or the slip a teacher holds
+ * could carry a password that a slower request has since replaced. Two things
+ * together prevent that, and neither depends on what a browser remembers:
+ *
+ *  - The page sends an `attempt` (a random id it made). One attempt always
+ *    gives one password. If the answer is lost, the page asks again under the
+ *    same attempt, and the two requests set the same password, whichever lands
+ *    last.
+ *  - The database remembers the attempt in hand for each pupil
+ *    (begin_class_password_attempt). A request under ANOTHER attempt is refused
+ *    until the one in hand can no longer be running (`ATTEMPT_WINDOW_SECONDS`,
+ *    longer than this route may run), and is told how long to wait. So a page
+ *    that was reloaded, a second member of staff, or a teacher replacing a
+ *    password again straight away all wait, and then get a password of their own.
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
     const { id: cohortId, userId } = await params
     if (!UUID.test(userId)) return ApiErrors.notFound('Pupil not found')
+    const sent = await request.json().catch(() => null)
+    const attempt = typeof sent?.attempt === 'string' && UUID.test(sent.attempt) ? sent.attempt.toLowerCase() : null
+    // Without an attempt the password could not be the same on a retry. Nothing is changed.
+    if (!attempt) return ApiErrors.badRequest('This request cannot be read. Reload the page and try again.')
 
     const auth = await requireUser(request)
     if ('error' in auth) return auth.error
@@ -77,9 +92,27 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.forbidden('Only class-list accounts can be given a new password here')
     }
 
-    const sent = await request.json().catch(() => null)
-    const attempt = typeof sent?.attempt === 'string' && UUID.test(sent.attempt) ? sent.attempt : null
-    const password = attempt ? passwordForAttempt(userId, attempt) : newStartingPassword()
+    const { data: wait, error: attemptError } = await supabaseAdmin.rpc('begin_class_password_attempt', {
+      p_user_id: userId,
+      p_attempt: attempt,
+      p_window_seconds: ATTEMPT_WINDOW_SECONDS,
+    })
+    if (attemptError || typeof wait !== 'number' || wait < 0) {
+      if (attemptError) console.error('Class account password attempt not recorded:', attemptError.message)
+      return ApiErrors.internal('Could not set a new password. Please try again.')
+    }
+    if (wait > 0) {
+      // Another attempt for this pupil may still be running. Nothing is changed by this request.
+      return NextResponse.json(
+        {
+          error: `A new password for this pupil was asked for a moment ago. Try again in ${wait} ${wait === 1 ? 'second' : 'seconds'}.`,
+          wait_seconds: wait,
+        },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+
+    const password = passwordForAttempt(userId, attempt)
     const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password })
     if (error) {
       console.error('Class account password reset failed:', error.message)

@@ -13,8 +13,7 @@ export type SignupPassPurpose = 'class_account' | 'institution_application'
  * pass just before it asks for the account, and the gate uses the pass up.
  *
  * A pass names the address AND the id the account will have. This function
- * chooses that id (or takes the one given, when the caller has its own reason
- * for the id) and returns it; pass it to `auth.admin.createUser` as `id`.
+ * chooses that id and returns it; pass it to `auth.admin.createUser` as `id`.
  * Nobody signing up in the ordinary way can choose their account's id, so
  * nobody else can use the pass, even for the same address in the same moment.
  * It lasts two minutes and works once.
@@ -22,10 +21,8 @@ export type SignupPassPurpose = 'class_account' | 'institution_application'
  * Returns null when the pass could not be written; do not go on to create the
  * account then.
  */
-export async function issueSignupPass(email: string, purpose: SignupPassPurpose, forUserId?: string): Promise<string | null> {
-  const userId = forUserId ?? randomUUID()
-  // A caller that brings its own id may have left a pass for it behind (an earlier try at another address).
-  if (forUserId) await supabaseAdmin.from('signup_passes').delete().eq('user_id', forUserId)
+export async function issueSignupPass(email: string, purpose: SignupPassPurpose): Promise<string | null> {
+  const userId = randomUUID()
   // One row per pass. Two requests for the same address each hold their own, so neither undoes the other's.
   const { error } = await supabaseAdmin.from('signup_passes').insert({
     email: email.trim().toLowerCase(),

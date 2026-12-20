@@ -141,10 +141,19 @@ const HEADING_WORDS = new Set(
   ).split(' ')
 )
 /**
- * Heading words that are also people's names. A cell made only of these is a
- * pupil: "Christian", "Junior", "Christian Junior".
+ * Heading words that are also people's names: "Christian", "Junior". A cell
+ * with one of these in it is a heading only if every other word in it is
+ * unmistakably about a list or a class: "Christian Name", "Junior Secondary
+ * School". "Christian Parent" and "Christian House" are pupils.
  */
 const HEADING_WORDS_THAT_ARE_NAMES = new Set(['christian', 'junior', 'given'])
+const UNMISTAKABLE_HEADING_WORDS = new Set(
+  (
+    'name names surname surnames forename forenames firstname firstnames lastname lastnames middlename middlenames ' +
+    'fullname fullnames othername othernames givenname familyname ' +
+    'list register attendance school secondary primary nursery basic class classes section'
+  ).split(' ')
+)
 /** Heading words that are about the pupil's name. A heading cell with one of these marks a table whatever sits beside it. */
 const NAME_HEADING_WORDS = new Set(
   (
@@ -179,7 +188,10 @@ const isHeadingCell = (cell: string) => {
   if (CLASS_LABEL.test(oneLine(cell))) return true
   const words = headingWords(cell)
   if (words.length === 0) return false
-  if (words.every((word) => HEADING_WORDS_THAT_ARE_NAMES.has(word))) return false
+  if (words.some((word) => HEADING_WORDS_THAT_ARE_NAMES.has(word))) {
+    const others = words.filter((word) => !HEADING_WORDS_THAT_ARE_NAMES.has(word))
+    return others.length > 0 && others.every((word) => UNMISTAKABLE_HEADING_WORDS.has(word))
+  }
   return words.every((word) => HEADING_WORDS.has(word))
 }
 

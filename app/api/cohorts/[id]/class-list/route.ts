@@ -177,6 +177,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const results: RowResult[] = []
     const createdIds: string[] = []
+    /** Accounts an earlier attempt made and this request enrolled. */
+    const finishedIds: string[] = []
 
     /**
      * An account that exists but is not known to be enrolled, or could not be removed. Written
@@ -231,9 +233,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
       if (created.ok) {
         seatsUsed++
-        createdIds.push(created.userId)
         const signInName = displaySignInName(created.email)
         namesInClass.push({ key, signInName })
+        if (created.password === null) {
+          // Made by an earlier attempt that did not finish, and enrolled now. Nobody holds its
+          // password, and none was set: the teacher gives the pupil one through the password route.
+          finishedIds.push(created.userId)
+          results.push({ ...row, status: 'already_created', user_id: created.userId, sign_in_name: signInName })
+          continue
+        }
+        createdIds.push(created.userId)
         results.push({
           ...row,
           status: 'created',
@@ -272,6 +281,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           institution_id: institution.id,
           count: createdIds.length,
           user_ids: createdIds,
+        },
+      })
+    }
+    if (finishedIds.length > 0) {
+      entries.push({
+        actor_user_id: auth.user.id,
+        action: 'class_list.accounts_finished',
+        entity_type: 'cohort',
+        entity_id: cohortId,
+        after: {
+          institution_id: institution.id,
+          count: finishedIds.length,
+          user_ids: finishedIds,
         },
       })
     }

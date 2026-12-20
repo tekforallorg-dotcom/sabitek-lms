@@ -532,11 +532,64 @@ describe('after the migration', () => {
       await db.query(`delete from public.institution_members where id = $1`, [row.id])
     })
 
-    it('a clash that is not a repeated key is passed on as a fault, not reported as "same key"', async () => {
-      const pupil = await classAccount(fresh('clash'))
+    it('an account is enrolled once: under another key it is "taken", and nothing is added', async () => {
+      const pupil = await classAccount(fresh('once'))
       expect(await enroll(pupil)).toBe('enrolled')
-      // The same account again, under a new key: it already holds a seat in this cohort.
-      await expect(enroll(pupil, { name: 'someone else' })).rejects.toThrow(/duplicate key|unique/)
+      const seats = async () =>
+        (await one<{ n: number }>(`select count(*)::int as n from public.cohort_members where user_id = $1`, [pupil])).n
+      // The same account again, under a new key, in this cohort and in another.
+      expect(await enroll(pupil, { name: 'someone else' })).toBe('taken')
+      expect(await enroll(pupil, { name: 'someone else', cohort: school.small })).toBe('taken')
+      expect(await seats()).toBe(1)
+      const record = await one<{ name_key: string }>(`select name_key from public.class_accounts where user_id = $1`, [pupil])
+      expect(record.name_key).toBe(`name-${pupil}`)
+    })
+
+    it('a clash that is not a repeated key or account is passed on as a fault, not reported as an answer', async () => {
+      const pupil = await classAccount(fresh('clash'))
+      // It holds a seat in this cohort already, with no class record (not something the server does).
+      await db.query(`insert into public.cohort_members (cohort_id, user_id, status) values ($1, $2, 'active')`, [school.cohort, pupil])
+      await expect(enroll(pupil)).rejects.toThrow(/duplicate key|unique/)
+    })
+
+    it('one attempt at a new password is in hand for a pupil at a time', async () => {
+      const pupil = await classAccount(fresh('attempts'))
+      expect(await enroll(pupil)).toBe('enrolled')
+      const begin = async (attempt: string, user = pupil) =>
+        (await one<{ result: number }>(`select public.begin_class_password_attempt($1, $2, 75) as result`, [user, attempt])).result
+      const first = crypto.randomUUID()
+      const second = crypto.randomUUID()
+
+      // Nothing in hand: the first attempt takes the pupil. Asked again (a lost answer), it still holds her.
+      expect(await begin(first)).toBe(0)
+      expect(await begin(first)).toBe(0)
+      // Another attempt is told to wait, and changes nothing.
+      const wait = await begin(second)
+      expect(wait).toBeGreaterThan(70)
+      expect(wait).toBeLessThanOrEqual(75)
+      const held = await one<{ password_attempt: string }>(`select password_attempt from public.class_accounts where user_id = $1`, [pupil])
+      expect(held.password_attempt).toBe(first)
+      // Asking again under the first attempt starts its time afresh: that request may run as long as any.
+      await db.query(`update public.class_accounts set password_attempt_at = now() - interval '74 seconds' where user_id = $1`, [pupil])
+      expect(await begin(second)).toBe(1)
+      expect(await begin(first)).toBe(0)
+      expect(await begin(second)).toBeGreaterThan(70)
+      // Once the attempt in hand can no longer be running, another takes over.
+      await db.query(`update public.class_accounts set password_attempt_at = now() - interval '76 seconds' where user_id = $1`, [pupil])
+      expect(await begin(second)).toBe(0)
+      expect(await begin(first)).toBeGreaterThan(70)
+      // An account with no class record is not this function's business.
+      expect(await begin(first, staff)).toBe(-1)
+
+      // Only the server may call it.
+      for (const role of ['anon', 'authenticated']) {
+        await db.exec(`begin; set local role ${role};`)
+        await expect(db.query(`select public.begin_class_password_attempt('${pupil}', gen_random_uuid(), 75)`)).rejects.toThrow(/permission denied/)
+        await db.exec('rollback;')
+      }
+      await db.exec('begin; set local role service_role;')
+      expect(await begin(second)).toBe(0)
+      await db.exec('commit;')
     })
 
     it('taking back an account that was not enrolled: one step, and never an enrolled pupil or anyone who is not a class account', async () => {
@@ -628,7 +681,7 @@ describe('after the migration', () => {
       expect(gate.body).toContain(`new.raw_app_meta_data->>'provisioned_by' = 'server'`)
       const left = await db.query(
         `select 1 from pg_class where relname in ('signup_passes', 'class_accounts') and relnamespace = 'public'::regnamespace
-         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff', 'remove_unenrolled_class_account', 'account_id_for_email')
+         union all select 1 from pg_proc where proname in ('is_class_email', 'protect_class_account_email', 'enroll_class_account', 'refuse_class_account_as_staff', 'remove_unenrolled_class_account', 'account_id_for_email', 'begin_class_password_attempt')
          union all select 1 from pg_trigger where tgname in ('on_auth_user_class_email', 'institution_members_no_class_accounts')`
       )
       expect(left.rows).toHaveLength(0)

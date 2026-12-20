@@ -1,6 +1,6 @@
 import { createHmac, randomInt } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { CLASS_EMAIL_DOMAIN, classEmail, isClassEmail, signInNameBase, startingPassword } from '@/lib/class-accounts'
+import { CLASS_EMAIL_DOMAIN, classEmail, isClassEmail, nameKey, signInNameBase, startingPassword } from '@/lib/class-accounts'
 import { issueSignupPass, withdrawSignupPass } from '@/lib/signup-pass.server'
 
 /** Roles that may create class-list accounts. */
@@ -113,33 +113,19 @@ export function newStartingPassword(): string {
   return startingPassword((n) => randomInt(n))
 }
 
-/** What ids and replacement passwords are worked out with. Only the server holds it. */
-const derivationSecret = () => process.env.SUPABASE_SERVICE_ROLE_KEY || 'sabitek-class-accounts'
-
-/**
- * The id a pupil's account has: worked out from the school and the import key
- * the pupil was sent under, so that every attempt for one pupil is an attempt
- * at one account, and a retry can never make a second. It cannot be guessed or
- * steered from outside: it is keyed with a secret only the server holds.
- */
-export function classAccountId(institutionId: string, importKey: string): string {
-  const bytes = createHmac('sha256', derivationSecret()).update(`class-account-id:${institutionId}:${importKey}`).digest()
-  // The shape of a random (version 4) UUID.
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = bytes.subarray(0, 16).toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
 /**
  * The new password for one attempt at replacing a pupil's password. The same
  * attempt always gives the same password, so when the answer to an attempt is
  * lost and the page asks again under the same attempt, the two requests set the
- * SAME password, whichever of them lands last. Keyed with the server's secret:
- * knowing the attempt does not give the password.
+ * SAME password, whichever of them lands last. It is keyed with the service
+ * key, which only the server holds: knowing the attempt does not give the
+ * password. (If that key is ever changed, an attempt in flight at that moment
+ * gives a different password on its retry; the teacher asks once more.)
  */
 export function passwordForAttempt(userId: string, attempt: string): string {
-  const bytes = createHmac('sha256', derivationSecret()).update(`class-password:${userId}:${attempt}`).digest()
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!secret) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set')
+  const bytes = createHmac('sha256', secret).update(`class-password:${userId.toLowerCase()}:${attempt.toLowerCase()}`).digest()
   let at = 0
   return startingPassword((n) => {
     const value = bytes.readUInt32BE(at)
@@ -154,30 +140,37 @@ function isEmailTaken(error: { code?: string; status?: number; message?: string 
 }
 
 /**
- * The first few numbers still free for this sign-in name at this school:
- * `amina.bello`, then `amina.bello2`, and so on. One look at the names already
- * taken, instead of trying them one by one.
+ * One look at the accounts that already hold this sign-in name at this school
+ * (`amina.bello`, `amina.bello2`, ...): who they are, and the first few numbers
+ * still free. Null when the look failed.
  */
-async function freeNumbers(base: string, school: string): Promise<number[] | null> {
+async function namesTaken(
+  base: string,
+  school: string
+): Promise<{ rows: Array<{ id: string; email: string; fullName: string }>; free: number[] } | null> {
   const { data, error } = await supabaseAdmin
     .from('users')
-    .select('email')
+    .select('id, email, full_name')
     .like('email', `${base}%@${school}.${CLASS_EMAIL_DOMAIN}`)
     .limit(1000)
   if (error || !data) return null
 
   const taken = new Set<number>()
+  const rows: Array<{ id: string; email: string; fullName: string }> = []
   const pattern = new RegExp(`^${base.replace(/\./g, '\\.')}(\\d*)@`)
   for (const row of data) {
-    const match = (row.email ?? '').toLowerCase().match(pattern)
-    if (match) taken.add(match[1] ? Number(match[1]) : 1)
+    const email = (row.email ?? '').toLowerCase()
+    const match = email.match(pattern)
+    if (!match) continue
+    taken.add(match[1] ? Number(match[1]) : 1)
+    rows.push({ id: row.id, email, fullName: row.full_name ?? '' })
   }
   const free: number[] = []
   for (let number = 1; free.length < NAME_TRIES; number++) {
     // `amina.bello1` is never used: the first pupil has no number, the second is 2.
     if (!taken.has(number)) free.push(number)
   }
-  return free
+  return { rows, free }
 }
 
 /**
@@ -187,7 +180,9 @@ async function freeNumbers(base: string, school: string): Promise<number[] | nul
  * none (remove_unenrolled_class_account): checking in one request and deleting
  * in another could remove a pupil that something else enrolled in between. The
  * sign-in account is deleted only after the database confirms the profile went.
- * Returns false when anything is left behind; the caller records that.
+ * Returns false when an account that belongs to nobody is left behind; the
+ * caller records that. An account that turns out to be enrolled is not left
+ * behind: it is a pupil's.
  */
 async function removeAccount(userId: string): Promise<boolean> {
   const { data: outcome, error } = await supabaseAdmin.rpc('remove_unenrolled_class_account', { p_user_id: userId })
@@ -195,7 +190,14 @@ async function removeAccount(userId: string): Promise<boolean> {
     console.error('Class account clean-up: profile not removed:', error.message)
     return false
   }
-  // 'enrolled': something gave it a seat after all, so it stays. 'missing': there is no profile to remove.
+  // 'enrolled': it holds a seat or a class record, so it stays. With a class record it is somebody's
+  // pupil (another request picked it up and enrolled it) and nothing is left behind. A seat with no
+  // class record is not something the server does: that is written down.
+  if (outcome === 'enrolled') {
+    const record = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
+    return !record.error && !!record.data
+  }
+  // 'missing': there is no profile to remove.
   if (outcome !== 'removed' && outcome !== 'missing') return false
   const { error: accountError } = await supabaseAdmin.auth.admin.deleteUser(userId)
   if (accountError) {
@@ -205,31 +207,77 @@ async function removeAccount(userId: string): Promise<boolean> {
   return true
 }
 
+/**
+ * Class accounts of this school with this pupil's sign-in name (with or
+ * without a number) and this pupil's name, that were made and never enrolled:
+ * an earlier attempt created the account and did not finish. Nobody holds the
+ * password of such an account, and it belongs to no pupil yet.
+ *
+ * Returns null when it cannot be told (a lookup failed): the caller must not
+ * go on to make a new account on a guess.
+ */
+async function unfinishedAccounts(
+  taken: Array<{ id: string; email: string; fullName: string }>,
+  input: { nameKey: string; institutionId: string }
+): Promise<Array<{ userId: string; email: string }> | null> {
+  const sameName = taken.filter((row) => nameKey(row.fullName) === input.nameKey)
+  if (sameName.length === 0) return []
+
+  const { data: records, error } = await supabaseAdmin
+    .from('class_accounts')
+    .select('user_id')
+    .in(
+      'user_id',
+      sameName.map((row) => row.id)
+    )
+  if (error || !records) return null
+  const enrolled = new Set(records.map((record) => record.user_id))
+
+  const unfinished: Array<{ userId: string; email: string }> = []
+  for (const row of sameName) {
+    if (enrolled.has(row.id)) continue
+    // It must carry the sign-in service's own marks of a class account of THIS school.
+    const { data, error: accountError } = await supabaseAdmin.auth.admin.getUserById(row.id)
+    if (accountError && accountError.status !== 404) return null
+    const account = data?.user
+    if (!account) continue
+    if (account.app_metadata?.class_account !== true || account.app_metadata?.institution_id !== input.institutionId) continue
+    if ((account.email ?? '').toLowerCase() !== row.email) continue
+    unfinished.push({ userId: row.id, email: row.email })
+  }
+  return unfinished
+}
+
 export type CreatedClassAccount =
-  | { ok: true; userId: string; email: string; password: string }
+  /** `password` is null when the account was made by an earlier attempt: nobody holds its password, and none is set here. */
+  | { ok: true; userId: string; email: string; password: string | null }
   | { ok: false; reason: 'class_full' | 'same_name' | 'same_key' | 'no_free_name' | 'failed'; leftBehind?: string }
 
 /**
  * Make one pupil's account and put them in the cohort.
  *
- * The account's id is worked out from the school and the pupil's import key
- * (`classAccountId`), so every attempt for the same pupil is an attempt at the
- * SAME account. That is what stops a retry from making a second one:
+ * FIRST it looks for an account an earlier attempt made for this pupil and did
+ * not finish (the enrolment failed, or the page was reloaded before it was
+ * tried again): a class account of this school, with this pupil's sign-in name
+ * and name, and no class record. If there is one, it is enrolled as it is and
+ * no second account is made. Its password is NOT touched here: nobody holds
+ * it, and the teacher gives the pupil a new one through the password route,
+ * which has its own checks and its own protection against two requests
+ * crossing. This does not depend on anything the browser remembers.
  *
- *  - If an account with that id already exists, an earlier attempt made it and
- *    did not finish (the enrolment failed, or its answer was lost). It is not
- *    made again. Nobody holds its password, so it is given this request's
- *    password, and then enrolled.
- *  - Otherwise the account is created under that id. The sign-up pass names
- *    the id (see lib/signup-pass.server.ts).
+ * Otherwise the account is made. Its id is chosen here, before anything is
+ * created. The sign-up pass names it (see lib/signup-pass.server.ts), the
+ * account is created with it, and it is what the pupil is enrolled under. So
+ * when an answer is lost on the way back, the truth can be looked up by that
+ * id before anything is removed.
  *
- * A password is handed out only when this request knows it is the one the
- * account has: it created the account cleanly, or it set the password itself
- * on an account that was already there. When creating gives no clear answer,
- * nothing is handed out and nothing is removed: the account, if there is one,
- * is reported in `leftBehind`, and sending the pupil again picks it up.
+ * The database decides who an account belongs to: an account can be enrolled
+ * once ("taken" otherwise). When two requests go for the same unfinished
+ * account, one enrols it and the other is told so and makes nothing of it.
  *
- * An account is only removed when it is known not to be enrolled.
+ * An account is only removed when it is known not to be enrolled. One whose
+ * state could not be established, or that could not be removed, is left alone
+ * and reported in `leftBehind`.
  */
 export async function createClassAccount(input: {
   firstName: string
@@ -244,12 +292,13 @@ export async function createClassAccount(input: {
   actorId: string
   sponsorship: string | null
 }): Promise<CreatedClassAccount> {
-  const userId = classAccountId(input.institutionId, input.importKey)
-  const password = newStartingPassword()
+  const base = signInNameBase(input.firstName, input.lastName)
+  const names = await namesTaken(base, input.school)
+  if (!names) return { ok: false, reason: 'failed' }
 
-  /** Put the account in the cohort. It exists, and its password is `password`. */
-  const enrol = async (email: string): Promise<CreatedClassAccount> => {
-    const { data: outcome, error: enrollError } = await supabaseAdmin.rpc('enroll_class_account', {
+  /** Ask the database to put this account in the cohort, under this pupil's key. */
+  const enrol = (userId: string) =>
+    supabaseAdmin.rpc('enroll_class_account', {
       p_user_id: userId,
       p_cohort_id: input.cohortId,
       p_institution_id: input.institutionId,
@@ -259,69 +308,41 @@ export async function createClassAccount(input: {
       p_actor: input.actorId,
       p_sponsorship: input.sponsorship,
     })
-    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password }
-
-    if (enrollError) {
-      console.error('Class account could not join the cohort:', enrollError.message)
-      // The pupil may have been enrolled all the same, if only the answer was lost.
-      const record = await supabaseAdmin.from('class_accounts').select('user_id').eq('user_id', userId).maybeSingle()
-      if (record.data) return { ok: true, userId, email, password }
-      // No record yet, or it could not be read. The enrolment may still be finishing, so an
-      // empty answer now proves nothing: the account is NOT removed. It is left alone and
-      // written down. Sending the pupil again finds it under the same id and finishes the job.
-      return { ok: false, reason: 'failed', leftBehind: userId }
-    }
-
-    // The database answered, and the answer was not "enrolled": the pupil is known not to be
-    // in the class through this request. Remove the account again. The removal itself checks,
-    // in the same step, that nothing else has given the account a seat in the meantime.
-    const reason =
-      outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : ('failed' as const)
-    const removed = await removeAccount(userId)
-    return removed ? { ok: false, reason } : { ok: false, reason, leftBehind: userId }
+  /**
+   * The enrolment gave no answer. Was this account enrolled under THIS pupil's key all the same?
+   * `null` when that could not be read.
+   */
+  const enrolledUnderThisKey = async (userId: string): Promise<boolean | null> => {
+    const record = await supabaseAdmin.from('class_accounts').select('user_id, import_key').eq('user_id', userId).maybeSingle()
+    if (record.error) return null
+    return !!record.data && record.data.import_key === input.importKey
   }
 
-  // Is there an account under this pupil's id already?
-  const earlier = await supabaseAdmin.auth.admin.getUserById(userId)
-  if (!earlier.data?.user && earlier.error && earlier.error.status !== 404) {
-    // Could not tell. Nothing is made on a guess.
-    console.error('Class account look-up failed:', earlier.error.message)
-    return { ok: false, reason: 'failed' }
-  }
-  if (earlier.data?.user) {
-    const account = earlier.data.user
-    const email = (account.email ?? '').toLowerCase()
-    // It must be what an earlier attempt for this pupil would have made, and nothing else.
-    const ours =
-      account.app_metadata?.class_account === true &&
-      account.app_metadata?.institution_id === input.institutionId &&
-      email.endsWith(`@${input.school}.${CLASS_EMAIL_DOMAIN}`)
-    if (!ours) {
-      console.error('Class account id is held by an account that is not a class account of this school:', userId)
+  // ── An account an earlier attempt made for this pupil and did not finish ──
+  const unfinished = await unfinishedAccounts(names.rows, input)
+  if (!unfinished) return { ok: false, reason: 'failed' }
+  for (const account of unfinished) {
+    const { data: outcome, error } = await enrol(account.userId)
+    if (error) {
+      console.error('Unfinished class account could not join the cohort:', error.message)
+      if (await enrolledUnderThisKey(account.userId)) return { ok: true, ...account, password: null }
+      // Not known to be enrolled. It is left as it is, for the next attempt.
       return { ok: false, reason: 'failed' }
     }
-    const profile = await supabaseAdmin.from('users').select('id').eq('id', userId).maybeSingle()
-    if (profile.error) return { ok: false, reason: 'failed', leftBehind: userId }
-    if (profile.data) {
-      // The password it was made with never reached a teacher. Give it this one, then enrol it.
-      const { error: passwordError } = await supabaseAdmin.auth.admin.updateUserById(userId, { password })
-      if (passwordError) {
-        console.error('Class account password could not be set:', passwordError.message)
-        return { ok: false, reason: 'failed', leftBehind: userId }
-      }
-      return enrol(email)
-    }
-    // Its profile is gone: a removal got half way. Finish it, and make the account afresh below.
-    if (!(await removeAccount(userId))) return { ok: false, reason: 'failed', leftBehind: userId }
+    if (outcome === 'enrolled') return { ok: true, ...account, password: null }
+    // Another request enrolled this account for its own pupil in the same moment: look further.
+    if (outcome === 'taken') continue
+    // The class is full, the name is already in it, or the key has an account: nothing is made,
+    // and the unfinished account stays for when the teacher has settled that.
+    return { ok: false, reason: outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : 'failed' }
   }
 
-  const base = signInNameBase(input.firstName, input.lastName)
-  const numbers = await freeNumbers(base, input.school)
-  if (!numbers) return { ok: false, reason: 'failed' }
-
-  for (const number of numbers) {
+  // ── A new account ──
+  const password = newStartingPassword()
+  for (const number of names.free) {
     const email = classEmail(base, number, input.school)
-    if (!(await issueSignupPass(email, 'class_account', userId))) return { ok: false, reason: 'failed' }
+    const userId = await issueSignupPass(email, 'class_account')
+    if (!userId) return { ok: false, reason: 'failed' }
 
     const { data, error } = await supabaseAdmin.auth.admin.createUser({
       id: userId,
@@ -345,17 +366,41 @@ export async function createClassAccount(input: {
     if (error || !data?.user) {
       console.error('Class account create failed:', error?.message)
       await withdrawSignupPass(email, userId)
+      // The account may have been made all the same, if only the answer was lost. Look by its id,
+      // which only this request knows: if it is there, this request made it, with this password.
       const made = await supabaseAdmin.auth.admin.getUserById(userId)
-      // Not there, for certain: a clean failure.
-      if (!made.data?.user && made.error?.status === 404) return { ok: false, reason: 'failed' }
-      // There is an account under this id now, or we could not tell. It may be ours with the
-      // answer lost, or made in the same moment by another request for the same pupil, with
-      // that request's password. We cannot know which, so no password is handed out and
-      // nothing is removed. Sending the pupil again finds the account and gives it a new one.
+      if (made.data?.user?.email?.toLowerCase() !== email) {
+        const known = !made.error || made.error.status === 404
+        // Not there: a clean failure. Could not tell: say so, and leave whatever is there.
+        return known ? { ok: false, reason: 'failed' } : { ok: false, reason: 'failed', leftBehind: userId }
+      }
+    }
+
+    const { data: outcome, error: enrollError } = await enrol(userId)
+    if (!enrollError && outcome === 'enrolled') return { ok: true, userId, email, password }
+
+    if (enrollError) {
+      console.error('Class account could not join the cohort:', enrollError.message)
+      // The pupil may have been enrolled all the same, if only the answer was lost.
+      const mine = await enrolledUnderThisKey(userId)
+      if (mine) return { ok: true, userId, email, password }
+      // No record yet, or it could not be read. The enrolment may still be finishing, so an
+      // empty answer now proves nothing: the account is NOT removed. It is left alone and
+      // written down. Sending the pupil again finds it, enrolled or unfinished.
       return { ok: false, reason: 'failed', leftBehind: userId }
     }
 
-    return enrol(email)
+    // Another request found this account unfinished and enrolled it for its own pupil before
+    // this one could. It is that pupil's account now; this pupil has none yet.
+    if (outcome === 'taken') return { ok: false, reason: 'failed' }
+
+    // The database answered, and the answer was not "enrolled": the pupil is known not to be
+    // in the class through this request. Remove the account again. The removal itself checks,
+    // in the same step, that nothing else has given the account a seat in the meantime.
+    const reason =
+      outcome === 'class_full' || outcome === 'same_name' || outcome === 'same_key' ? outcome : ('failed' as const)
+    const removed = await removeAccount(userId)
+    return removed ? { ok: false, reason } : { ok: false, reason, leftBehind: userId }
   }
 
   return { ok: false, reason: 'no_free_name' }

@@ -101,6 +101,13 @@ export default function ClassListPanel({
   /** Bumped to load the list again after pupils are added. */
   const [version, setVersion] = useState(0)
   const reload = useCallback(() => setVersion((current) => current + 1), [])
+  /**
+   * The `version` the class on screen was loaded for. While it is behind (a load is on its way, or
+   * the last one failed), the class shown is from before the latest import: it must not be given a
+   * count, or be called empty.
+   */
+  const [loadedVersion, setLoadedVersion] = useState(-1)
+  const upToDate = loadedVersion === version
 
   useEffect(() => {
     let cancelled = false
@@ -119,6 +126,7 @@ export default function ClassListPanel({
         }
         setLoadError(null)
         setList(json as ClassList)
+        setLoadedVersion(version)
       } catch {
         if (!cancelled) setLoadError('Could not load the class list')
       }
@@ -667,10 +675,21 @@ export default function ClassListPanel({
       {list && (
         <div>
           <h3 className="font-medium text-gray-900">
-            Pupils in this class <span className="text-gray-500">({list.pupils.length})</span>
+            Pupils in this class{' '}
+            <span className="text-gray-500">{upToDate ? `(${list.pupils.length})` : '(not up to date)'}</span>
           </h3>
+          {!upToDate && loadError && (
+            <p className="text-sm text-amber-800 mt-2">
+              The class could not be loaded again just now, so pupils added a moment ago may be missing here. Use
+              &quot;Try again&quot; above.
+            </p>
+          )}
           {list.pupils.length === 0 ? (
-            <p className="text-sm text-gray-500 mt-2">No class-list pupils yet.</p>
+            upToDate ? (
+              <p className="text-sm text-gray-500 mt-2">No class-list pupils yet.</p>
+            ) : loadError ? null : (
+              <p className="text-sm text-gray-500 mt-2">Loading the class...</p>
+            )
           ) : (
             <div className="mt-3 rounded-xl border border-gray-200 divide-y divide-gray-100">
               {list.pupils.map((pupil) => (

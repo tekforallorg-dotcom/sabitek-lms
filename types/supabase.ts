@@ -616,6 +616,8 @@ export type Database = {
           import_key: string
           institution_id: string
           name_key: string
+          password_attempt: string | null
+          password_attempt_at: string | null
           user_id: string
         }
         Insert: {
@@ -625,6 +627,8 @@ export type Database = {
           import_key: string
           institution_id: string
           name_key: string
+          password_attempt?: string | null
+          password_attempt_at?: string | null
           user_id: string
         }
         Update: {
@@ -634,6 +638,8 @@ export type Database = {
           import_key?: string
           institution_id?: string
           name_key?: string
+          password_attempt?: string | null
+          password_attempt_at?: string | null
           user_id?: string
         }
         Relationships: [
@@ -5547,6 +5553,10 @@ export type Database = {
           p_user_id: string
         }
         Returns: string
+      }
+      begin_class_password_attempt: {
+        Args: { p_attempt: string; p_user_id: string; p_window_seconds: number }
+        Returns: number
       }
       auto_generate_certificate: {
         Args: { p_course_id: string; p_user_id: string }

@@ -27,7 +27,7 @@
  * This module has no React in it, so its behaviour is tested directly
  * (tests/class-list-session.test.ts).
  */
-import { authFetch } from '@/lib/auth-fetch'
+import { authFetch, wasNotSent } from '@/lib/auth-fetch'
 import { nameKey } from '@/lib/class-accounts'
 
 /** Pupils per request. Must not be more than the route accepts. */
@@ -215,11 +215,24 @@ function write(key: string, live: Live, next: (session: Session) => Partial<Sess
  */
 export function dropSessions(matching: (key: string) => boolean): void {
   let any = false
+  const dropped: Array<[string, Live]> = []
   for (const [key, live] of [...lives]) {
     if (!matching(key)) continue
     lives.delete(key)
     live.controller.abort()
+    dropped.push([key, live])
     any = true
+  }
+  // A dropped session may have had a new password on its way. Its request is cancelled here, but
+  // the server may already have acted. In this person's sessions that live on, a slip kept aside
+  // for that pupil can no longer be trusted, so it is thrown away, never put back.
+  for (const [key, live] of dropped) {
+    for (const userId of live.session.replacingFor) {
+      for (const [otherKey, other] of sessionsOfPerson(key)) {
+        if (!other.session.onHold.some((held) => held.slip.userId === userId)) continue
+        write(otherKey, other, (session) => ({ onHold: session.onHold.filter((held) => held.slip.userId !== userId) }))
+      }
+    }
   }
   if (any) notify()
 }
@@ -306,7 +319,9 @@ async function run(key: string, cohortId: string, live: Live): Promise<{ created
         }),
         signal: live.controller.signal,
       })
-    } catch {
+    } catch (cause) {
+      // Nothing left this computer: this request made nobody.
+      if (wasNotSent(cause)) for (const sentKey of firstSent) live.sent.delete(sentKey)
       stop('The connection dropped.')
       break
     }
@@ -623,21 +638,18 @@ function passwordKnown(key: string, userId: string): void {
 
 /**
  * The attempt a replacement is sent under. The server gives one attempt one
- * password, however often it is asked. When an attempt's answer is lost, the
- * request may still be running on the server and may set its password later.
- * So for ten minutes after that (far longer than a request can run: the
- * password route allows itself one minute), every
- * replacement this person asks for that pupil goes out under the SAME attempt:
- * whichever request lands last, the password is the one on the slip.
+ * password, however often it is asked, and lets only one attempt at a time be
+ * in hand for a pupil.
+ *
+ * When an attempt's answer is lost, the request may still be running on the
+ * server. So that attempt is kept, and the next replacement this person asks
+ * for that pupil goes out under the SAME attempt: whichever of the two lands
+ * last, the password is the one on the slip. Once an answer has arrived the
+ * attempt is forgotten: the next replacement is a new one, with a new password
+ * (the server makes it wait if the old one could still be running).
  */
-const ATTEMPT_KEPT_MS = 10 * 60_000
-const attempts = new Map<string, { attempt: string; until: number }>()
-function attemptFor(person: string, userId: string): string {
-  const kept = attempts.get(`${person}:${userId}`)
-  return kept && Date.now() < kept.until ? kept.attempt : globalThis.crypto.randomUUID()
-}
-const keepAttempt = (person: string, userId: string, attempt: string) =>
-  attempts.set(`${person}:${userId}`, { attempt, until: Date.now() + ATTEMPT_KEPT_MS })
+const unsureAttempts = new Map<string, string>()
+const attemptFor = (person: string, userId: string) => unsureAttempts.get(`${person}:${userId}`) ?? globalThis.crypto.randomUUID()
 
 /**
  * Give pupils a new password, one after another, through the checked password
@@ -704,7 +716,7 @@ export async function replacePasswords(
       /** No clear answer: the password may have changed, now or when the request finishes on the server. */
       const unsure = () => {
         changed.add(pupil.userId)
-        keepAttempt(person, pupil.userId, attempt)
+        unsureAttempts.set(`${person}:${pupil.userId}`, attempt)
         passwordMayHaveChanged(key, pupil)
       }
       for (;;) {
@@ -716,9 +728,10 @@ export async function replacePasswords(
             body: JSON.stringify({ attempt }),
             signal: live.controller.signal,
           })
-        } catch {
-          // Sent, and no answer: the password may have been changed.
-          if (isLive(key, live)) unsure()
+        } catch (cause) {
+          // Sent, and no answer: the password may have been changed. (If nothing left this
+          // computer, it was not, and the old slip comes back.)
+          if (isLive(key, live) && !wasNotSent(cause)) unsure()
           failure = 'Could not set a new password'
           break
         }
@@ -739,6 +752,7 @@ export async function replacePasswords(
         }
         const slip: Slip = { name: pupil.name, signInName: json.sign_in_name, password: json.password, userId: pupil.userId }
         changed.add(pupil.userId)
+        unsureAttempts.delete(`${person}:${pupil.userId}`)
         write(key, live, (session) => ({
           ...withSlips(session, [slip]),
           results: pupil.resultKey ? session.results.filter((row) => row.key !== pupil.resultKey) : session.results,

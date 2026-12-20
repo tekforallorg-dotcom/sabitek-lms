@@ -218,6 +218,8 @@ create table public.class_accounts (
   name_key text not null,
   created_by uuid references public.users (id) on delete set null,
   created_at timestamptz not null default now(),
+  password_attempt uuid,
+  password_attempt_at timestamptz,
   constraint class_accounts_import_key_unique unique (institution_id, import_key)
 );
 
@@ -227,6 +229,8 @@ comment on column public.class_accounts.import_key is
   'Chosen by the browser for one pupil in one upload. Sending the same key again finds this account instead of making another.';
 comment on column public.class_accounts.name_key is
   'The pupil''s name as uploaded, lower-cased and tidied, used to spot the same pupil being added twice.';
+comment on column public.class_accounts.password_attempt is
+  'The attempt at a new password that is in hand for this pupil. See begin_class_password_attempt.';
 
 create index class_accounts_cohort_name_idx on public.class_accounts (cohort_id, name_key);
 create index class_accounts_created_by_idx on public.class_accounts (created_by);
@@ -303,6 +307,12 @@ begin
     return 'same_key';
   end if;
 
+  -- An account belongs to one pupil. One that already has a class record was
+  -- enrolled by another request, under that request's key.
+  if exists (select 1 from class_accounts ca where ca.user_id = p_user_id) then
+    return 'taken';
+  end if;
+
   if not coalesce(p_allow_same_name, false) and exists (
     select 1 from class_accounts ca
      where ca.cohort_id = p_cohort_id and ca.name_key = p_name_key
@@ -342,6 +352,10 @@ exception
     get stacked diagnostics v_constraint = constraint_name;
     if v_constraint = 'class_accounts_import_key_unique' then
       return 'same_key';
+    end if;
+    -- Two requests enrolling the same account at once, in two cohorts.
+    if v_constraint = 'class_accounts_pkey' then
+      return 'taken';
     end if;
     raise;
 end;
@@ -385,6 +399,59 @@ $function$;
 
 revoke execute on function public.remove_unenrolled_class_account(uuid) from public, anon, authenticated;
 grant execute on function public.remove_unenrolled_class_account(uuid) to service_role;
+
+-- One attempt at a new password is in hand for a pupil at a time.
+--
+-- The server sets a pupil's password through the sign-in service, outside any
+-- database transaction, so two requests for one pupil could land in either
+-- order, and the slip a teacher holds could carry a password a slower request
+-- has since replaced. This function orders them.
+--
+-- Returns 0 when this attempt now holds the pupil: either nothing was in hand,
+-- or what was in hand is older than the window (it can no longer be running),
+-- or it IS this attempt (the page asking again after a lost answer; the server
+-- gives one attempt one password, so both set the same one). Otherwise it
+-- returns the seconds left before another attempt may start, and changes
+-- nothing. Returns -1 when the account has no class record.
+create function public.begin_class_password_attempt(p_user_id uuid, p_attempt uuid, p_window_seconds integer)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_attempt uuid;
+  v_at timestamptz;
+  v_until timestamptz;
+begin
+  -- Hold the pupil's record: two calls for one pupil go one after the other.
+  select ca.password_attempt, ca.password_attempt_at
+    into v_attempt, v_at
+    from class_accounts ca
+   where ca.user_id = p_user_id
+     for update;
+
+  if not found then
+    return -1;
+  end if;
+
+  if v_attempt is not null and v_attempt <> p_attempt and v_at is not null then
+    v_until := v_at + make_interval(secs => greatest(p_window_seconds, 0));
+    if v_until > clock_timestamp() then
+      return greatest(1, ceil(extract(epoch from (v_until - clock_timestamp())))::integer);
+    end if;
+  end if;
+
+  update class_accounts
+     set password_attempt = p_attempt,
+         password_attempt_at = clock_timestamp()
+   where user_id = p_user_id;
+  return 0;
+end;
+$function$;
+
+revoke execute on function public.begin_class_password_attempt(uuid, uuid, integer) from public, anon, authenticated;
+grant execute on function public.begin_class_password_attempt(uuid, uuid, integer) to service_role;
 
 create function public.account_id_for_email(p_email text)
  returns uuid

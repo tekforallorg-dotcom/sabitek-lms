@@ -10,12 +10,16 @@ interface Call {
   body: { pupils: Array<{ first_name: string; last_name: string; key: string }>; allow_same_name?: boolean } | null
   signal: AbortSignal | undefined
   respond: (status: number, body: unknown, headers?: Record<string, string>) => void
+  /** The request went out and no answer came back. */
   fail: () => void
+  /** The request never left this computer (the session could not be read). */
+  failBeforeSending: () => void
 }
 
 const server = vi.hoisted(() => ({ calls: [] as Call[], ignoreCancel: false }))
 
 vi.mock('@/lib/auth-fetch', () => ({
+  wasNotSent: (error: unknown) => (error as { notSent?: boolean } | null)?.notSent === true,
   authFetch: (url: string, init: RequestInit = {}) =>
     new Promise<Response>((resolve, reject) => {
       const call: Call = {
@@ -25,6 +29,7 @@ vi.mock('@/lib/auth-fetch', () => ({
         respond: (status, body, headers = {}) =>
           resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })),
         fail: () => reject(new TypeError('Failed to fetch')),
+        failBeforeSending: () => reject(Object.assign(new Error('session not read'), { notSent: true })),
       }
       // A cancelled request never delivers an answer, as in a browser. (Switched off in one test, to
       // show that an answer which arrives anyway is still thrown away.)
@@ -378,12 +383,17 @@ describe('importing a class list', () => {
     expect(attemptOf(sixth)).toBe(attemptOf(brokeCall))
     sixth.respond(200, { sign_in_name: 'pupil.number1@gss-wuse', password: 'new-1' })
     expect(await again).toEqual({ made: 2, failure: null })
-    // A third press soon after is still that attempt: the slow first request could yet land.
+    // Now that an answer has arrived, the next replacement is a NEW attempt with a new password: a
+    // teacher replacing a password that got out must not be handed the same one. (If the first request
+    // could still be running, the server makes this one wait: it refuses with how long.)
     const third = replacePasswords(key, COHORT, [pupil])
     const seventh = await nextCall(7)
-    expect(attemptOf(seventh)).toBe(attemptOf(lostCall))
-    seventh.respond(200, { sign_in_name: 'pupil.number0@gss-wuse', password: 'new-0' })
-    await third
+    expect(attemptOf(seventh)).not.toBe(attemptOf(lostCall))
+    seventh.respond(409, { error: 'A new password for this pupil was asked for a moment ago. Try again in 70 seconds.' })
+    expect(await third).toEqual({ made: 0, failure: 'A new password for this pupil was asked for a moment ago. Try again in 70 seconds.' })
+    // Refused outright, so nothing changed: the slip is back, with the password that still works.
+    expect(sessionOf(key).slips.map((slip) => slip.password).sort()).toEqual(['new-0', 'new-1'])
+    expect(sessionOf(key).passwordUnknown).toEqual([])
     session = sessionOf(key)
     expect(session.passwordUnknown).toEqual([])
     // One slip each, with the password the server gave.
@@ -713,6 +723,56 @@ describe('slips belong to the person who made them', () => {
     // And nothing of the colleague's touches this teacher's slips.
     expect(sessionOf(english).slips.map((slip) => slip.password)).toEqual(['from-english-again'])
     expect(sessionOf(colleague).slips.map((slip) => slip.password)).toEqual(['from-colleague'])
+  })
+
+  it('a request that never left the computer changed nothing: the slip comes back, and the pupil was not sent', async () => {
+    const key = sessionKey(someone(), COHORT)
+    const done = startImport(key, COHORT, rows(1))
+    const first = await nextCall(1)
+    first.respond(201, created(first))
+    await done
+    const before = sessionOf(key).slips
+
+    // The sign-in service did not answer while the token was being renewed: nothing was sent.
+    const replace = replacePasswords(key, COHORT, [{ userId: 'id-Pupil-key-0', name: 'Pupil Number0' }])
+    ;(await nextCall(2)).failBeforeSending()
+    expect(await replace).toEqual({ made: 0, failure: 'Could not set a new password' })
+    expect(sessionOf(key).slips).toEqual(before)
+    expect(sessionOf(key).passwordUnknown).toEqual([])
+
+    // The same for an import: a pupil whose request never went out is "not added", not "may exist".
+    const more = startImport(key, COHORT, rows(1, 'Later'))
+    ;(await nextCall(3)).failBeforeSending()
+    await more
+    setAsideWaiting(key)
+    expect(sessionOf(key).results.find((row) => row.key === 'Later-key-0')!.status).toBe('failed')
+  })
+
+  it('a session dropped while a new password is on its way does not leave an old slip to come back elsewhere', async () => {
+    const person = someone()
+    const maths = sessionKey(person, 'cohort-maths')
+    const english = sessionKey(person, 'cohort-english')
+    const amina = { userId: 'pupil-a', name: 'Amina Bello' }
+    // A slip for her in maths.
+    const inMaths = replacePasswords(maths, 'cohort-maths', [amina])
+    ;(await nextCall(1)).respond(200, { sign_in_name: 'amina.bello@gss-wuse', password: 'from-maths' })
+    await inMaths
+
+    // A replacement from english is on its way (the maths slip is kept aside) when english is dropped
+    // (the server said this person may no longer see that class). The request may have gone through.
+    const inEnglish = replacePasswords(english, 'cohort-english', [amina])
+    await nextCall(2)
+    expect(sessionOf(maths).onHold).toHaveLength(1)
+    dropSessions((existing) => existing === english)
+    await inEnglish
+    expect(sessionOf(maths).onHold).toEqual([])
+    expect(sessionOf(maths).slips).toEqual([])
+
+    // A later replacement that is refused has nothing stale to put back.
+    const refused = replacePasswords(maths, 'cohort-maths', [amina])
+    ;(await nextCall(3)).respond(403, { error: 'No' })
+    await refused
+    expect(sessionOf(maths).slips).toEqual([])
   })
 
   it('a lost answer in one cohort is settled by a new password from another, under the same attempt', async () => {
