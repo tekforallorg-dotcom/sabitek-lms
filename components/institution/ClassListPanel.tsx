@@ -387,8 +387,9 @@ export default function ClassListPanel({
           </p>
           <p>
             Carrying on is safe. A pupil whose account was made just before it stopped is not made twice, and their
-            password is not changed: you will be offered a new password for them, because the first one did not reach
-            this page. If you stop here instead, these pupils stay listed below, and you can send them again later.
+            password is not changed. The first one did not reach this page, so you will be offered a new password for
+            them, unless their slip is already on this page. If you stop here instead, these pupils stay listed below,
+            and you can send them again later.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" onClick={() => void report(startImport(key, cohortId, []))} className={`${primaryBtn} px-4`}>
@@ -591,7 +592,8 @@ export default function ClassListPanel({
           </p>
           <p>
             Check again to find out. A pupil who was made is not made twice, and you will be offered a new password for
-            them. If you leave this page first, look in the class below: a pupil listed there has an account, and
+            them, unless their slip is already on this page. If you leave this page first, look in the class below: a
+            pupil listed there has an account, and
             &quot;New password&quot; gives them one.
           </p>
           <Button type="button" size="sm" className={`${primaryBtn} px-4`} onClick={() => sendAgain(unanswered, false)}>
@@ -702,7 +704,8 @@ export default function ClassListPanel({
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800 space-y-3">
           <p>
             {madeEarlier.length} {madeEarlier.length === 1 ? 'pupil already has' : 'pupils already have'} an account
-            from an earlier attempt, so no second one was made: {madeEarlier.map(nameOf).join(', ')}.
+            from an earlier attempt, so no second one was made:{' '}
+            {madeEarlier.map((row) => `${nameOf(row)}${row.sign_in_name ? ` (${row.sign_in_name})` : ''}`).join(', ')}.
           </p>
           <p>
             This page has no password for {madeEarlier.length === 1 ? 'them' : 'them'}, and a password is never shown
