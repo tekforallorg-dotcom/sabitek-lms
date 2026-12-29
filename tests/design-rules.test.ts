@@ -12,21 +12,31 @@ import { describe, expect, it } from 'vitest'
 const ROOT = join(__dirname, '..')
 const posix = (p: string) => p.split(sep).join('/')
 
-function sourceFiles(dir: string, out: string[] = []): string[] {
+function sourceFiles(dir: string, out: string[] = [], kind = /\.tsx?$/): string[] {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name)
-    if (statSync(full).isDirectory()) sourceFiles(full, out)
-    else if (/\.tsx?$/.test(name)) out.push(full)
+    if (statSync(full).isDirectory()) sourceFiles(full, out, kind)
+    else if (kind.test(name)) out.push(full)
   }
   return out
 }
 
-const load = (dirs: string[]) =>
+const load = (dirs: string[], kind?: RegExp) =>
   dirs
-    .flatMap((dir) => sourceFiles(join(ROOT, dir)))
+    .flatMap((dir) => sourceFiles(join(ROOT, dir), [], kind))
     .map((full) => ({ path: posix(relative(ROOT, full)), lines: readFileSync(full, 'utf8').split('\n') }))
 
+/**
+ * Files drawn to the new rules ("The shell" in docs/design-rules.md). The
+ * questions page moved into the shell with its old content, so it stays with
+ * the old rules until it is redrawn.
+ */
+const SHELL_DIRS = ['components/shell/', 'components/instructor-home/', 'app/instructor/(shell)/']
+const inShell = (path: string) =>
+  SHELL_DIRS.some((dir) => path.startsWith(dir)) && path !== 'app/instructor/(shell)/questions/page.tsx'
+
 const FILES = load(['app', 'components'])
+  .filter((file) => !inShell(file.path))
   // Social preview images and the emails sent by server routes are documents,
   // not interface.
   .filter((file) => !file.path.endsWith('opengraph-image.tsx') && !file.path.startsWith('app/api/'))
@@ -164,5 +174,85 @@ describe('design rules', () => {
 
   it('8. uses icons, not emojis', () => {
     expect(offenders(/[\u{1F300}-\u{1FAFF}]|[✅❌✨⭐]/u, { skipFile: isSabiQuiz })).toEqual([])
+  })
+})
+
+describe('design rules: the shell', () => {
+  const TOKENS = 'components/shell/tokens.module.css'
+  const CODE = load(['app', 'components']).filter((file) => inShell(file.path))
+  const STYLES = load(['app', 'components'], /\.css$/).filter((file) => inShell(file.path))
+  const withoutTokens = STYLES.filter((file) => file.path !== TOKENS)
+  const css = (pattern: RegExp, files = STYLES) => offenders(pattern, { files })
+  const code = (pattern: RegExp) => offenders(pattern, { files: CODE })
+
+  it('has files to check', () => {
+    expect(CODE.length).toBeGreaterThan(15)
+    expect(STYLES.map((file) => file.path)).toContain(TOKENS)
+  })
+
+  it('writes colours only in the tokens file, and only the agreed ones', () => {
+    const colour = /#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(/
+    expect(css(colour, withoutTokens)).toEqual([])
+    expect(code(colour)).toEqual([])
+    const tokens = STYLES.find((file) => file.path === TOKENS)!.lines.join('\n')
+    expect([...new Set(tokens.match(/#[0-9a-f]{6}\b/g))].sort()).toEqual(
+      [
+        '#ffffff', '#f6f6ef', '#ebf2ef', '#132c30', '#4c6060', '#dc2626', '#9f2130',
+        '#006553', '#854a00', '#b96a00', '#1550aa', '#738482', '#d4dad6',
+      ].sort()
+    )
+  })
+
+  it('uses its own style sheets, not Tailwind classes', () => {
+    expect(code(/className="/)).toEqual([])
+  })
+
+  it('keeps red for the main button and the opening', () => {
+    const reds = STYLES.flatMap((file) => {
+      let selector = ''
+      return file.lines.flatMap((line) => {
+        if (/\{\s*$/.test(line)) selector = line.replace('{', '').trim()
+        return /var\(--red\)/.test(line) ? [selector] : []
+      })
+    })
+    expect(reds.sort()).toEqual(['.opening path', '.primary'])
+  })
+
+  it('has no gradient, no blur, and one shadow, for layers', () => {
+    expect(css(/gradient\(|backdrop-filter|filter:|blur\(/)).toEqual([])
+    const shadows = css(/box-shadow:.*/).filter((found) => !/var\(--layer-shadow\)|inset 3px 0 0/.test(found))
+    expect(shadows).toEqual([])
+  })
+
+  it('sets upright type of 13px or more, in 400, 600 and 700', () => {
+    expect(css(/font-style:\s*italic|text-transform:\s*uppercase/)).toEqual([])
+    expect(css(/font-weight:\s*(?!400|600|700)\S+/)).toEqual([])
+    const small = STYLES.flatMap((file) =>
+      file.lines.flatMap((line) => {
+        const size = line.match(/font-size:\s*([\d.]+)(rem|px)/)
+        return size && Number(size[1]) * (size[2] === 'rem' ? 16 : 1) < 13 ? [`${file.path} ${line.trim()}`] : []
+      })
+    )
+    expect(small).toEqual([])
+  })
+
+  it('moves only transform and opacity', () => {
+    expect(css(/transition:\s*(?!transform|opacity)\S+/)).toEqual([])
+    for (const file of STYLES) {
+      for (const frames of file.lines.join('\n').matchAll(/@keyframes[^{]*\{([\s\S]*?)\n\}/g)) {
+        const properties = [...frames[1].matchAll(/^\s+([a-z-]+):/gm)].map((match) => match[1])
+        expect(properties.filter((name) => name !== 'opacity' && name !== 'transform')).toEqual([])
+      }
+    }
+  })
+
+  it('draws no symbols but its own eight', () => {
+    expect(code(/lucide-react|[\u{1F300}-\u{1FAFF}]/u)).toEqual([])
+    const icons = CODE.find((file) => file.path.endsWith('icons.tsx'))!.lines.join('\n')
+    expect(icons.match(/^ {2}(\w+): 'M/gm)).toHaveLength(8)
+  })
+
+  it('writes plain British English without dashes', () => {
+    expect(code(/[\u2013\u2014]/)).toEqual([])
   })
 })
