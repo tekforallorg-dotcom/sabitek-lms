@@ -5,6 +5,7 @@ import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
 import { isPlace, placeFigures } from '@/lib/cohorts/places'
+import { readAll } from '@/lib/read-all'
 
 
 interface RouteParams {
@@ -71,23 +72,24 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.forbidden('Not authorized to view this cohort')
     }
 
-    // Fetch members separately with explicit foreign key hint
-    const { data: members, error: membersError } = await supabaseAdmin
-      .from('cohort_members')
-      .select(`
-        id,
-        user_id,
-        status,
-        sponsorship,
-        progress_pct,
-        joined_at,
-        completed_at
-      `)
-      .eq('cohort_id', id)
-
-    if (membersError) {
+    // Every member, however many: the figures below are counted from these.
+    const members = await readAll(() =>
+      supabaseAdmin
+        .from('cohort_members')
+        .select(`
+          id,
+          user_id,
+          status,
+          sponsorship,
+          progress_pct,
+          joined_at,
+          completed_at
+        `)
+        .eq('cohort_id', id)
+    ).catch((membersError) => {
       console.error('Members fetch error:', membersError)
-    }
+      return null
+    })
 
     // progress_pct is a column nothing writes; fill it from real course progress.
     // Null when that could not be read: not the same as 0%.
