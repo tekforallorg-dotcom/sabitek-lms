@@ -129,6 +129,14 @@ describe('the organisation report', () => {
       expect(await certificates([earned], [rejoined])).toBe(1)
     })
 
+    it('not one earned while still waiting for a place: applied 1 September, earned the 10th, joined the 20th', async () => {
+      const earned = certificate({ course_id: COURSE.a, issued_at: '2026-09-10T09:00:00+00:00' })
+      const waited = { created_at: '2026-09-01T09:00:00+00:00', joined_at: '2026-09-20T09:00:00+00:00' }
+      expect(await certificates([earned], [member(COHORT.a, { ...waited, applied_at: waited.created_at })])).toBe(0)
+      expect(await certificates([earned], [member(COHORT.a, { ...waited, invited_at: waited.created_at })])).toBe(0)
+      expect(await certificates([earned], [member(COHORT.a, waited)])).toBe(1)
+    })
+
     it('not one issued before they joined, but one issued at that moment', async () => {
       expect(await certificates([certificate({ course_id: COURSE.a, issued_at: '2026-09-30T09:00:00+00:00' })])).toBe(0)
       expect(await certificates([certificate({ course_id: COURSE.a, issued_at: '2026-10-01T09:00:00+00:00' })])).toBe(1)
@@ -378,6 +386,11 @@ describe('the cohort routes', () => {
     expect(progress(body.cohort_members)).toEqual(missing)
     expect(body.stats).toMatchObject({ member_count: 2, average_progress: null })
     expect(progress((await list()).members)).toEqual(missing)
+  })
+
+  it('are missing, not zero, when the members themselves could not be read', async () => {
+    fake.failing.add('cohort_members')
+    expect((await overview()).stats).toMatchObject({ completed_count: null, average_progress: null })
   })
 
   it('count a learner the nightly job marked as finished, who is still active', async () => {

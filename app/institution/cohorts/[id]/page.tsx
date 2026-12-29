@@ -67,7 +67,7 @@ interface Cohort {
     institution_id: string
   }
   /** Over the whole cohort; the member list below is one page of it. */
-  stats?: { completed_count: number; average_progress: number | null }
+  stats?: { completed_count: number | null; average_progress: number | null }
 }
 
 interface CohortMember {
@@ -675,7 +675,7 @@ function CohortDetailPageContent() {
     const header = 'Name,Email,Status,Progress (%),Date\n'
     const csv = header + rows.map((r) =>
       `"${r.name}","${r.email}","${r.status}",${r.progress},"${r.joined ? new Date(r.joined).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}"`
-    ).join('\n') + (matching.some((m) => m.progress_pct === null) ? `\n"${PROGRESS_MISSING}"` : '')
+    ).join('\n')
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)

@@ -15,6 +15,9 @@ export interface CohortPlace {
   joined_at: string | null
   /** When the row was made. It stays when a learner leaves and rejoins. */
   created_at: string | null
+  /** Set when the row began as an application or an invitation, before any place. */
+  applied_at: string | null
+  invited_at: string | null
 }
 
 type PlaceState = Pick<CohortPlace, 'status' | 'completed_at'>
@@ -54,12 +57,14 @@ export interface EarnedCertificate {
  * program, and it was issued neither before their start there nor before the
  * course was added to the program. Each counts once.
  *
- * Their start is the earliest sign of the place: rejoining writes a new
- * `joined_at` over the first one, but the row keeps its `created_at`.
+ * Rejoining writes a new `joined_at` over the first one, but the row keeps its
+ * `created_at`. For someone who joined directly, the row was made as they
+ * joined, so that is their start. For someone who applied or was invited, the
+ * row is older than their place, so only `joined_at` can be trusted.
  */
 export function countCohortCertificates(
   certificates: EarnedCertificate[],
-  members: Pick<CohortPlace, 'user_id' | 'cohort_id' | 'joined_at' | 'created_at'>[],
+  members: Pick<CohortPlace, 'user_id' | 'cohort_id' | 'joined_at' | 'created_at' | 'applied_at' | 'invited_at'>[],
   organisation: {
     programOfCohort: Map<string, string>
     /** Program, then course, then when the course was added to it. */
@@ -70,7 +75,11 @@ export function countCohortCertificates(
   for (const m of members) {
     if (!m.joined_at) continue
     const list = joins.get(m.user_id) ?? []
-    const since = Math.min(Date.parse(m.joined_at), Date.parse(m.created_at ?? m.joined_at))
+    const joinedDirectly = !m.applied_at && !m.invited_at
+    const since = Math.min(
+      Date.parse(m.joined_at),
+      Date.parse((joinedDirectly && m.created_at) || m.joined_at)
+    )
     list.push({ program: organisation.programOfCohort.get(m.cohort_id), since })
     joins.set(m.user_id, list)
   }

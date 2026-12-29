@@ -52,7 +52,7 @@ export async function GET(
       (batch) =>
         supabaseAdmin
           .from('cohort_members')
-          .select('id, cohort_id, user_id, status, progress_pct, joined_at, created_at, completed_at, last_activity_at')
+          .select('id, cohort_id, user_id, status, progress_pct, joined_at, created_at, applied_at, invited_at, completed_at, last_activity_at')
           .in('cohort_id', batch)
     )
 
