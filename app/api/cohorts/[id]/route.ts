@@ -139,11 +139,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     const stats = {
       member_count: membersWithUsers.length,
       active_count: membersWithUsers.filter((m: any) => m.status === 'active').length,
-      completed_count: placeFigures(membersWithUsers).completed,
+      // Null when the members could not be read: not the same as none.
+      completed_count: membersError ? null : placeFigures(membersWithUsers).completed,
       pending_count: membersWithUsers.filter((m: any) => 
         ['pending_approval', 'invited'].includes(m.status)
       ).length,
-      average_progress: !memberProgress
+      average_progress: !memberProgress || membersError
         ? null
         : places.length > 0
           ? places.reduce((sum: number, m: any) => sum + (m.progress_pct || 0), 0) / places.length
