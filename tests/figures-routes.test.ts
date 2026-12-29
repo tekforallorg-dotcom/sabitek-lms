@@ -285,7 +285,8 @@ describe('the admin routes', () => {
       fake.afterRead = null
       fake.tables.course_enrollments = enrolments(1500).slice(10)
     }
-    expect(await counted()).toBeGreaterThanOrEqual(1490)
+    // Read once each: the ten before they went, and all that are still there.
+    expect(await counted()).toBe(1500)
   })
 
   it('stats: still answers a dashboard opened before this release', async () => {
