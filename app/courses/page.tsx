@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { Input } from '@/components/ui/input'
@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
 import Image from 'next/image'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import { catalogueFilters } from '@/lib/courses/course-options'
 import { BookOpen, User, Search, Filter, ArrowRight, Play } from 'lucide-react'
 
 interface Course {
@@ -122,8 +123,10 @@ export default function CoursesPage() {
     setFilteredCourses(filtered)
   }, [searchTerm, selectedCategory, selectedLevel, courses])
 
-  const categories = ['all', 'programming', 'design', 'business', 'marketing', 'languages']
-  const levels = ['all', 'beginner', 'intermediate', 'advanced']
+  const { categories, levels } = useMemo(
+    () => catalogueFilters(courses, { category: selectedCategory, level: selectedLevel }),
+    [courses, selectedCategory, selectedLevel]
+  )
 
   const getDifficultyChip = (level: string) => {
     switch (level) {
@@ -184,9 +187,10 @@ export default function CoursesPage() {
                 onChange={(e) => setSelectedCategory(e.target.value)}
                 className="w-full h-11 pl-10 pr-3 border border-gray-200 rounded-full focus:outline-none focus:ring-2 focus:ring-red-400/30 focus:border-red-300 bg-gray-50 text-sm cursor-pointer"
               >
+                <option value="all">All Categories</option>
                 {categories.map(cat => (
                   <option key={cat} value={cat}>
-                    {cat === 'all' ? 'All Categories' : cat.charAt(0).toUpperCase() + cat.slice(1)}
+                    {cat}
                   </option>
                 ))}
               </select>
@@ -199,9 +203,10 @@ export default function CoursesPage() {
                 onChange={(e) => setSelectedLevel(e.target.value)}
                 className="w-full h-11 px-4 border border-gray-200 rounded-full focus:outline-none focus:ring-2 focus:ring-red-400/30 focus:border-red-300 bg-gray-50 text-sm cursor-pointer"
               >
+                <option value="all">Any Level</option>
                 {levels.map(level => (
-                  <option key={level} value={level}>
-                    {level === 'all' ? 'All Levels' : level.charAt(0).toUpperCase() + level.slice(1)}
+                  <option key={level.value} value={level.value}>
+                    {level.label}
                   </option>
                 ))}
               </select>
