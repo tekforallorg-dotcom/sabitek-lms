@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import QrStudio from '@/components/qr/QrStudio'
 import { supabase } from '@/lib/supabase'
+import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
 import { Button } from '@/components/ui/button'
 import {
   Link2,
@@ -91,16 +92,19 @@ export default function InviteLearnersPanel({
         setError('Your session has expired. Please reload the page.')
         return
       }
-      const res = await fetch(
-        `/api/cohorts/${cohortId}/invites?status=ACTIVE&limit=50`,
-        { headers: { Authorization: `Bearer ${session.access_token}` } }
-      )
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        throw new Error(data.error || 'Failed to load invites')
-      }
-      const json = await res.json()
-      const list: Invite[] = json.data?.invites || json.invites || []
+      const list = await everyPage<Invite>(async (page) => {
+        const res = await fetch(
+          `/api/cohorts/${cohortId}/invites?status=ACTIVE&limit=${MOST_PER_PAGE}&page=${page}`,
+          { headers: { Authorization: `Bearer ${session.access_token}` } }
+        )
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}))
+          throw new Error(data.error || 'Failed to load invites')
+        }
+        const json = await res.json()
+        const answer = json.data || json
+        return { rows: answer.invites, total: answer.total }
+      })
       setInvites(list)
       // Auto-select first usable invite for QR tab so it's ready immediately
       const firstUsable = list.find((i) => i.is_usable)

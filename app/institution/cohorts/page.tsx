@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
+import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
@@ -264,20 +265,21 @@ export default function CohortsPage() {
 
       setInstitution(membership.institution)
 
-      const params = new URLSearchParams()
+      const params = new URLSearchParams({ limit: String(MOST_PER_PAGE) })
       if (search) params.set('search', search)
       if (statusFilter) params.set('status', statusFilter)
 
-      const cohortsRes = await fetch(`/api/cohorts?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-
-      if (cohortsRes.ok) {
+      setCohorts(await everyPage<Cohort>(async (page) => {
+        params.set('page', String(page))
+        const cohortsRes = await fetch(`/api/cohorts?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        })
+        if (!cohortsRes.ok) throw new Error('Failed to load cohorts')
         const cohortsData = await cohortsRes.json()
         // Handle both { data: { cohorts: [...] } } and { cohorts: [...] } formats
         const data = cohortsData.data || cohortsData
-        setCohorts(data.cohorts || [])
-      }
+        return { rows: data.cohorts || [], total: data.total || 0 }
+      }))
     } catch (err) {
       console.error('Error fetching cohorts:', err)
       setError(err instanceof Error ? err.message : 'Failed to load cohorts')

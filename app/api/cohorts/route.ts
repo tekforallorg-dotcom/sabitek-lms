@@ -107,6 +107,7 @@ export async function GET(request: NextRequest) {
 
     const { data: cohorts, error, count } = await cohortQuery
       .order('created_at', { ascending: false })
+      .order('id')
       .range(offset, offset + limit - 1)
 
     if (error) {

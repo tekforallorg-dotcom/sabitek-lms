@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -73,29 +74,22 @@ function CreateCohortForm() {
       }
 
       // Try API first
-      const res = await fetch('/api/programs', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
+      const allPrograms = await everyPage<Program>(async (page) => {
+        const res = await fetch(`/api/programs?limit=${MOST_PER_PAGE}&page=${page}`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        })
+        if (!res.ok) throw new Error(`API error: ${res.status}`)
+        const result = await res.json()
+        const answer = result.data || result
+        return { rows: answer.programs, total: answer.total }
+      }).catch((err: unknown) => {
+        console.error('Programs could not be loaded:', err)
+        return null
       })
 
-      if (res.ok) {
-        const result = await res.json()
-        console.log('Programs API response:', result)
-
-        // Handle different response formats
-        let programsList: Program[] = []
-
-        if (result.data?.programs) {
-          programsList = result.data.programs
-        } else if (result.data && Array.isArray(result.data)) {
-          programsList = result.data
-        } else if (result.programs) {
-          programsList = result.programs
-        } else if (Array.isArray(result)) {
-          programsList = result
-        }
-
+      if (allPrograms) {
         // Filter to only active/draft programs
-        programsList = programsList.filter(p => p.status !== 'archived')
+        const programsList = allPrograms.filter(p => p.status !== 'archived')
 
         setPrograms(programsList)
 
@@ -105,7 +99,6 @@ function CreateCohortForm() {
           setProgramId(programsList[0].id)
         }
       } else {
-        console.error('API error:', res.status)
         // Fallback: fetch directly from Supabase
         await fetchProgramsDirect(session.user.id)
       }
