@@ -16,19 +16,18 @@ export { memberKey, programProgress }
 
 /**
  * Progress for every (cohort, member) pair given, keyed by `memberKey`.
- * Never fails: when progress cannot be read the map is empty, so a page that
- * lists learners still opens. Not for figures: use `readCohortMemberProgress`,
- * or a failed query is reported as 0%.
+ * Null when progress could not be read: a page that lists learners still
+ * opens, and must show that progress is missing, not 0%.
  */
 export async function loadCohortMemberProgress(
   cohorts: { id: string; program_id: string | null }[],
   members: { cohort_id: string; user_id: string | null }[]
-): Promise<Map<string, number>> {
+): Promise<Map<string, number> | null> {
   try {
     return await readCohortMemberProgress(cohorts, members)
   } catch (error) {
     console.error('Cohort progress could not be read:', error)
-    return new Map()
+    return null
   }
 }
 

@@ -4,6 +4,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
+import { isPlace, placeFigures } from '@/lib/cohorts/places'
 
 
 interface RouteParams {
@@ -79,7 +80,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         status,
         sponsorship,
         progress_pct,
-        joined_at
+        joined_at,
+        completed_at
       `)
       .eq('cohort_id', id)
 
@@ -88,12 +90,13 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     // progress_pct is a column nothing writes; fill it from real course progress.
+    // Null when that could not be read: not the same as 0%.
     const memberProgress = await loadCohortMemberProgress(
       [{ id, program_id: cohort.program_id }],
       (members || []).map((m) => ({ cohort_id: id, user_id: m.user_id }))
     )
     for (const m of members || []) {
-      m.progress_pct = memberProgress.get(memberKey(id, m.user_id)) ?? 0
+      m.progress_pct = memberProgress ? memberProgress.get(memberKey(id, m.user_id)) ?? 0 : null
     }
 
     // Fetch user details for members
@@ -131,17 +134,20 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    // Calculate stats
+    // Calculate stats. Completed and average progress as in the organisation's report.
+    const places = membersWithUsers.filter(isPlace)
     const stats = {
       member_count: membersWithUsers.length,
       active_count: membersWithUsers.filter((m: any) => m.status === 'active').length,
-      completed_count: membersWithUsers.filter((m: any) => m.status === 'completed').length,
+      completed_count: placeFigures(membersWithUsers).completed,
       pending_count: membersWithUsers.filter((m: any) => 
         ['pending_approval', 'invited'].includes(m.status)
       ).length,
-      average_progress: membersWithUsers.length > 0
-        ? membersWithUsers.reduce((sum: number, m: any) => sum + (m.progress_pct || 0), 0) / membersWithUsers.length
-        : 0,
+      average_progress: !memberProgress
+        ? null
+        : places.length > 0
+          ? places.reduce((sum: number, m: any) => sum + (m.progress_pct || 0), 0) / places.length
+          : 0,
     }
 
     return apiSuccess({

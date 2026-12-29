@@ -11,6 +11,8 @@ import { GET as reports } from '@/app/api/institutions/[id]/reports/route'
 import { GET as analytics } from '@/app/api/admin/analytics/route'
 import { GET as stats } from '@/app/api/admin/stats/route'
 import { GET as metrics } from '@/app/api/admin/metrics/route'
+import { GET as cohort } from '@/app/api/cohorts/[id]/route'
+import { GET as cohortMembers } from '@/app/api/cohorts/[id]/members/route'
 import { GET as program } from '@/app/api/programs/[id]/route'
 import { middleware } from '@/middleware'
 
@@ -38,6 +40,7 @@ describe('the organisation report', () => {
     cohort_id,
     user_id: PUPIL,
     status: 'active',
+    created_at: '2026-10-01T09:00:00+00:00',
     joined_at: '2026-10-01T09:00:00+00:00',
     completed_at: null,
     ...more,
@@ -66,8 +69,8 @@ describe('the organisation report', () => {
         { id: COHORT.b, program_id: PROGRAM.b, name: 'B1', status: 'active' },
       ],
       program_courses: [
-        { id: uuid(51), program_id: PROGRAM.a, course_id: COURSE.a },
-        { id: uuid(52), program_id: PROGRAM.b, course_id: COURSE.b },
+        { id: uuid(51), program_id: PROGRAM.a, course_id: COURSE.a, added_at: '2026-09-01T09:00:00+00:00' },
+        { id: uuid(52), program_id: PROGRAM.b, course_id: COURSE.b, added_at: '2026-09-01T09:00:00+00:00' },
       ],
       courses: [{ id: COURSE.own, institution_id: SCHOOL, title: 'Own', status: 'published' }],
       cohort_members: [member(COHORT.a)],
@@ -86,22 +89,44 @@ describe('the organisation report', () => {
   }
 
   describe('certificates', () => {
-    it('counts the learner’s own program, its courses, and the organisation’s courses', async () => {
+    it('counts the learner’s own program and its courses', async () => {
       expect(
         await certificates([
           certificate({ course_id: COURSE.a }),
-          certificate({ course_id: COURSE.own }),
           certificate({ program_id: PROGRAM.a }),
         ])
-      ).toBe(3)
+      ).toBe(2)
     })
 
     it('not a course that only another program of the organisation uses, nor that program', async () => {
       expect(await certificates([certificate({ course_id: COURSE.b }), certificate({ program_id: PROGRAM.b })])).toBe(0)
     })
 
-    it('not a course the organisation has nothing to do with', async () => {
+    it('not a course outside their program, the organisation’s own included', async () => {
       expect(await certificates([certificate({ course_id: COURSE.elsewhere })])).toBe(0)
+      expect(await certificates([certificate({ course_id: COURSE.own })])).toBe(0)
+    })
+
+    it('not one issued before the course was added to the program', async () => {
+      const added = async (added_at: string | null) => {
+        school({
+          certificates: [certificate({ course_id: COURSE.a })],
+          program_courses: [{ id: uuid(51), program_id: PROGRAM.a, course_id: COURSE.a, added_at }],
+        })
+        return (await report()).totals.certificates
+      }
+      expect(await added('2026-12-01T09:00:00+00:00')).toBe(0)
+      expect(await added('2026-10-20T09:00:00+00:00')).toBe(1)
+      expect(await added(null)).toBe(1)
+    })
+
+    it('one earned before leaving and rejoining: joined September, earned October, back in November', async () => {
+      const rejoined = member(COHORT.a, {
+        created_at: '2026-09-05T09:00:00+00:00',
+        joined_at: '2026-11-20T09:00:00+00:00',
+      })
+      const earned = certificate({ course_id: COURSE.a, issued_at: '2026-10-10T09:00:00+00:00' })
+      expect(await certificates([earned], [rejoined])).toBe(1)
     })
 
     it('not one issued before they joined, but one issued at that moment', async () => {
@@ -109,8 +134,8 @@ describe('the organisation report', () => {
       expect(await certificates([certificate({ course_id: COURSE.a, issued_at: '2026-10-01T09:00:00+00:00' })])).toBe(1)
     })
 
-    it('not one held by someone who never got into a cohort, even for an own course', async () => {
-      const rows = [certificate({ course_id: COURSE.a }), certificate({ course_id: COURSE.own })]
+    it('not one held by someone who never got into a cohort', async () => {
+      const rows = [certificate({ course_id: COURSE.a })]
       expect(await certificates(rows, [member(COHORT.a, { status: 'invited', joined_at: null })])).toBe(0)
       expect(await certificates(rows, [])).toBe(0)
     })
@@ -119,11 +144,11 @@ describe('the organisation report', () => {
       expect(await certificates([certificate({ course_id: COURSE.a })], [member(COHORT.a, { status: 'removed' })])).toBe(1)
     })
 
-    it('once, for a learner in two cohorts it fits, and never a revoked one', async () => {
+    it('once, for a learner with two places it fits, and never a revoked one', async () => {
       expect(
         await certificates(
-          [certificate({ course_id: COURSE.own }), certificate({ course_id: COURSE.own, revoked_at: daysAgo(1) })],
-          [member(COHORT.a), member(COHORT.b)]
+          [certificate({ course_id: COURSE.a }), certificate({ course_id: COURSE.a, revoked_at: daysAgo(1) })],
+          [member(COHORT.a), member(COHORT.a)]
         )
       ).toBe(1)
     })
@@ -181,7 +206,7 @@ describe('the organisation report', () => {
     school({
       programs: many.map((i) => ({ id: uuid(6000 + i), institution_id: SCHOOL, name: `P${i}`, status: 'active' })),
       cohorts: many.map((i) => ({ id: uuid(7000 + i), program_id: uuid(6000 + i), name: `C${i}`, status: 'active' })),
-      program_courses: many.map((i) => ({ id: uuid(8000 + i), program_id: uuid(6000 + i), course_id: uuid(9000 + i) })),
+      program_courses: many.map((i) => ({ id: uuid(8000 + i), program_id: uuid(6000 + i), course_id: uuid(9000 + i), added_at: null })),
       courses: many.map((i) => ({ id: uuid(9000 + i), institution_id: SCHOOL, title: `K${i}`, status: 'published' })),
       cohort_members: many.map((i) => member(uuid(7000 + i), { user_id: pupils[i] })),
       certificates: many.map((i) => certificate({ user_id: pupils[i], course_id: uuid(9000 + i) })),
@@ -301,6 +326,68 @@ describe('the admin routes', () => {
     for (const key of ['totalUsers', 'totalEnrollments', 'totalCertificates']) {
       expect(typeof body[key].value).toBe('number')
     }
+  })
+})
+
+describe('the cohort routes', () => {
+  const COHORT = uuid(5)
+  const params = { params: Promise.resolve({ id: COHORT }) }
+  const learner = (n: number, more: FakeRow = {}): FakeRow => ({
+    id: uuid(100 + n),
+    cohort_id: COHORT,
+    user_id: uuid(200 + n),
+    status: 'active',
+    joined_at: daysAgo(30),
+    completed_at: null,
+    ...more,
+  })
+  const overview = async () => (await cohort(ask(`/api/cohorts/${COHORT}`), params)).json()
+  const list = async () => (await cohortMembers(ask(`/api/cohorts/${COHORT}/members`), params)).json()
+
+  beforeEach(() => {
+    const row = { id: uuid(6), institution_id: uuid(7) }
+    fake.userId = uuid(1)
+    fake.tables = {
+      cohorts: [{ id: COHORT, program_id: row.id, program: row }],
+      programs: [row],
+      institution_members: [{ id: uuid(8), institution_id: uuid(7), user_id: uuid(1), role: 'institution_admin', status: 'active' }],
+      program_courses: [{ id: uuid(9), program_id: row.id, course_id: uuid(10) }],
+      cohort_members: [learner(1), learner(2)],
+      course_enrollments: [{ id: uuid(11), user_id: uuid(201), course_id: uuid(10), progress_percentage: 80 }],
+      users: [
+        { id: uuid(201), full_name: 'A', email: 'a@example.com' },
+        { id: uuid(202), full_name: 'B', email: 'b@example.com' },
+      ],
+    }
+  })
+  const progress = (members: { id: string; progress_pct: number | null }[]) =>
+    Object.fromEntries(members.map((m) => [m.id, m.progress_pct]))
+
+  it('show real progress, a learner who has not started as 0', async () => {
+    const expected = { [uuid(101)]: 80, [uuid(102)]: 0 }
+    const body = await overview()
+    expect(progress(body.cohort_members)).toEqual(expected)
+    expect(body.stats.average_progress).toBe(40)
+    expect(progress((await list()).members)).toEqual(expected)
+  })
+
+  it.each(['course_enrollments', 'program_courses'])('still open, without progress, when %s cannot be read', async (table) => {
+    fake.failing.add(table)
+    const missing = { [uuid(101)]: null, [uuid(102)]: null }
+    const body = await overview()
+    expect(progress(body.cohort_members)).toEqual(missing)
+    expect(body.stats).toMatchObject({ member_count: 2, average_progress: null })
+    expect(progress((await list()).members)).toEqual(missing)
+  })
+
+  it('count a learner the nightly job marked as finished, who is still active', async () => {
+    fake.tables.cohort_members = [
+      learner(1, { completed_at: daysAgo(1) }),
+      learner(2),
+      learner(3, { status: 'completed' }),
+      learner(4, { status: 'removed', completed_at: daysAgo(1) }),
+    ]
+    expect((await overview()).stats.completed_count).toBe(2)
   })
 })
 

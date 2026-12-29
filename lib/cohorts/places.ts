@@ -11,8 +11,10 @@ export interface CohortPlace {
   cohort_id: string
   status: string
   completed_at: string | null
-  /** Set when the learner got in; empty for people only invited or waiting for approval. */
+  /** Set when the learner got in, again on rejoining; empty for people only invited or waiting. */
   joined_at: string | null
+  /** When the row was made. It stays when a learner leaves and rejoins. */
+  created_at: string | null
 }
 
 type PlaceState = Pick<CohortPlace, 'status' | 'completed_at'>
@@ -48,24 +50,28 @@ export interface EarnedCertificate {
  * How many certificates the organisation's cohort learners earned with it.
  *
  * A certificate counts when its holder has, or had, a place in one of the
- * organisation's cohorts, the certificate is for that cohort's program, for a
- * course in that program or for a course the organisation owns, and it was
- * issued on or after the day they joined that cohort. Each counts once.
+ * organisation's cohorts, it is for that cohort's program or a course in that
+ * program, and it was issued neither before their start there nor before the
+ * course was added to the program. Each counts once.
+ *
+ * Their start is the earliest sign of the place: rejoining writes a new
+ * `joined_at` over the first one, but the row keeps its `created_at`.
  */
 export function countCohortCertificates(
   certificates: EarnedCertificate[],
-  members: Pick<CohortPlace, 'user_id' | 'cohort_id' | 'joined_at'>[],
+  members: Pick<CohortPlace, 'user_id' | 'cohort_id' | 'joined_at' | 'created_at'>[],
   organisation: {
     programOfCohort: Map<string, string>
-    coursesOfProgram: Map<string, Set<string>>
-    ownCourses: Set<string>
+    /** Program, then course, then when the course was added to it. */
+    coursesOfProgram: Map<string, Map<string, string | null>>
   }
 ): number {
   const joins = new Map<string, { program: string | undefined; since: number }[]>()
   for (const m of members) {
     if (!m.joined_at) continue
     const list = joins.get(m.user_id) ?? []
-    list.push({ program: organisation.programOfCohort.get(m.cohort_id), since: Date.parse(m.joined_at) })
+    const since = Math.min(Date.parse(m.joined_at), Date.parse(m.created_at ?? m.joined_at))
+    list.push({ program: organisation.programOfCohort.get(m.cohort_id), since })
     joins.set(m.user_id, list)
   }
 
@@ -73,13 +79,11 @@ export function countCohortCertificates(
   for (const c of certificates) {
     const issued = Date.parse(c.issued_at)
     const earnedHere = (joins.get(c.user_id) ?? []).some(({ program, since }) => {
-      if (issued < since) return false
-      if (c.program_id && c.program_id === program) return true
-      if (!c.course_id) return false
-      return (
-        organisation.ownCourses.has(c.course_id) ||
-        (!!program && !!organisation.coursesOfProgram.get(program)?.has(c.course_id))
-      )
+      if (!program || issued < since) return false
+      if (c.program_id === program) return true
+      const added = c.course_id ? organisation.coursesOfProgram.get(program)?.get(c.course_id) : undefined
+      if (added === undefined) return false
+      return added === null || issued >= Date.parse(added)
     })
     if (earnedHere) counted.add(c.id)
   }

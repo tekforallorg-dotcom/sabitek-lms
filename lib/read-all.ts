@@ -33,8 +33,10 @@ interface Pageable {
  *
  * Each page starts after the last id seen, not at a row number, so rows added
  * or deleted meanwhile never make another row count twice or go missing. Only
- * an empty page ends it. `query` is called once per page, must select `id` (a
- * uuid) and must not set its own order or limit.
+ * an empty page ends it. Rows added during the read may or may not be in it, so
+ * a figure read while people are enrolling can be off by those who enrolled then.
+ * `query` is called once per page, must select `id` (a uuid) and must not set
+ * its own order or limit.
  */
 export async function readAll<Row extends { id: string }>(
   query: () => Pageable & PromiseLike<PageAnswer<Row>>

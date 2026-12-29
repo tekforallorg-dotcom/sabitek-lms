@@ -115,17 +115,13 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     // progress_pct is a column nothing writes; fill it from real course progress.
-    const { data: cohortRow } = await supabaseAdmin
-      .from('cohorts')
-      .select('program_id')
-      .eq('id', cohortId)
-      .maybeSingle()
+    // Null when that could not be read: not the same as 0%.
     const memberProgress = await loadCohortMemberProgress(
-      [{ id: cohortId, program_id: cohortRow?.program_id ?? null }],
+      [{ id: cohortId, program_id: cohort.program_id }],
       (members || []).map((m) => ({ cohort_id: cohortId, user_id: m.user_id }))
     )
     for (const m of members || []) {
-      m.progress_pct = memberProgress.get(memberKey(cohortId, m.user_id)) ?? 0
+      m.progress_pct = memberProgress ? memberProgress.get(memberKey(cohortId, m.user_id)) ?? 0 : null
     }
 
     // Fetch user details separately

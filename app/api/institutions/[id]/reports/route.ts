@@ -43,7 +43,7 @@ export async function GET(
           .in('program_id', batch)
       ),
       readAllIn(programIds, (batch) =>
-        supabaseAdmin.from('program_courses').select('id, program_id, course_id').in('program_id', batch)
+        supabaseAdmin.from('program_courses').select('id, program_id, course_id, added_at').in('program_id', batch)
       ),
     ])
 
@@ -52,7 +52,7 @@ export async function GET(
       (batch) =>
         supabaseAdmin
           .from('cohort_members')
-          .select('id, cohort_id, user_id, status, progress_pct, joined_at, completed_at, last_activity_at')
+          .select('id, cohort_id, user_id, status, progress_pct, joined_at, created_at, completed_at, last_activity_at')
           .in('cohort_id', batch)
     )
 
@@ -66,9 +66,10 @@ export async function GET(
           .is('revoked_at', null)
     )
 
-    const coursesOfProgram = new Map<string, Set<string>>()
+    const coursesOfProgram = new Map<string, Map<string, string | null>>()
     for (const pc of programCourses) {
-      coursesOfProgram.set(pc.program_id, (coursesOfProgram.get(pc.program_id) ?? new Set()).add(pc.course_id))
+      const added = coursesOfProgram.get(pc.program_id) ?? new Map<string, string | null>()
+      coursesOfProgram.set(pc.program_id, added.set(pc.course_id, pc.added_at))
     }
 
     // progress_pct is a column nothing writes; fill it from real course progress.
@@ -132,7 +133,6 @@ export async function GET(
         certificates: countCohortCertificates(certificates, cohortMembers, {
           programOfCohort: new Map(cohorts.map((c) => [c.id, c.program_id])),
           coursesOfProgram,
-          ownCourses: new Set(courses.map((c) => c.id)),
         }),
         avg_progress:
           places.length > 0
