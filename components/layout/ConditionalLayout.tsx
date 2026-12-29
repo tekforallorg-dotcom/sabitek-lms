@@ -4,8 +4,11 @@ import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import { isShellRoute } from '@/lib/shell-routes'
 import { sabiBotRequests, sabiBotRequestsOnServer, subscribeToSabiBot } from '@/lib/sabibot-control'
-import Header from '@/components/layout/header'
-import Footer from '@/components/layout/footer'
+
+// Drawn by the server as before; their code is a file of its own so that the
+// pages in the shell, which have neither, do not download it.
+const Header = dynamic(() => import('@/components/layout/header'))
+const Footer = dynamic(() => import('@/components/layout/footer'))
 
 // The chat button sits on every page but nobody needs it to read the page.
 // Loading it after the page is interactive keeps the chat panel, its Markdown
