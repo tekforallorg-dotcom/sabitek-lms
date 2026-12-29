@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { instructorSteps } from '@/lib/onboarding/instructor-steps'
 
 interface Step {
   key: string
@@ -101,43 +102,13 @@ export async function GET(request: NextRequest) {
           quizCount = count ?? 0
         }
       }
-      steps = [
-        {
-          key: 'create_course',
-          label: 'Create your first course',
-          description: 'Title, description, cover - 5 minutes',
-          href: '/instructor/courses/create',
-          done: (myCourses || []).length > 0,
-        },
-        {
-          key: 'add_lessons',
-          label: 'Add your lessons',
-          description: 'Text, video, or slides',
-          href: '/instructor',
-          done: (lessonsRes.count ?? 0) > 0,
-        },
-        {
-          key: 'add_quiz',
-          label: 'Add a quiz',
-          description: 'Checkpoints keep learners honest',
-          href: '/instructor',
-          done: quizCount > 0,
-        },
-        {
-          key: 'publish',
-          label: 'Publish your course',
-          description: 'Go live when you are ready',
-          href: '/instructor',
-          done: (myCourses || []).some((c) => c.status === 'published'),
-        },
-        {
-          key: 'first_learner',
-          label: 'Get your first learner',
-          description: 'Share your course or join a cohort program',
-          href: '/instructor',
-          done: (enrollRes.count ?? 0) > 0,
-        },
-      ]
+      steps = instructorSteps({
+        courses: courseIds.length,
+        lessons: lessonsRes.count ?? 0,
+        quizzes: quizCount,
+        published: (myCourses || []).filter((c) => c.status === 'published').length,
+        learners: enrollRes.count ?? 0,
+      })
     } else if (persona === 'institution') {
       const { data: membership } = await supabaseAdmin
         .from('institution_members')
