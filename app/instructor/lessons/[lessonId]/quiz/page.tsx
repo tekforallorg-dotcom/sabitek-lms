@@ -247,7 +247,7 @@ export default function QuizPage({ params }: PageProps) {
     <div className="min-h-screen bg-gray-50">
       <div className="container mx-auto px-4 py-8 sm:py-10 max-w-4xl">
         <button
-          onClick={() => router.push('/instructor')}
+          onClick={() => router.push('/instructor/courses')}
           className="flex items-center gap-2 text-gray-500 hover:text-red-600 transition-colors mb-6"
         >
           <ArrowLeft className="w-4 h-4" />
@@ -448,7 +448,7 @@ export default function QuizPage({ params }: PageProps) {
           </Button>
           <Button
             variant="outline"
-            onClick={() => router.push('/instructor')}
+            onClick={() => router.push('/instructor/courses')}
             className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
           >
             Cancel
