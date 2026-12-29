@@ -1,35 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { supabase } from '@/lib/supabase'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { countPerDay, percentOf } from '@/lib/admin/figures'
 import { readAll, readCount } from '@/lib/read-all'
 
 export async function GET(request: NextRequest) {
   try {
-    // Verify admin authentication
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Verify user is super admin
-    const { data: adminProfile, error: profileError } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', user.id)
-      .single()
-
-    if (profileError || !adminProfile?.is_super_admin) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     // Parse query parameters
     const searchParams = request.nextUrl.searchParams
@@ -67,69 +45,61 @@ export async function GET(request: NextRequest) {
         .neq('status', 'soft_deleted'),
 
       // Users who joined in the period
-      readAll((from, to) =>
+      readAll(() =>
         supabaseAdmin
           .from('users')
-          .select('created_at')
+          .select('id, created_at')
           .neq('status', 'soft_deleted')
           .gte('created_at', startDate.toISOString())
-          .order('id')
-          .range(from, to)
       ),
 
       // Enrollments made in the period
-      readAll((from, to) =>
+      readAll(() =>
         supabaseAdmin
           .from('course_enrollments')
-          .select('enrolled_at, completed_at')
+          .select('id, enrolled_at, completed_at')
           .gte('enrolled_at', startDate.toISOString())
-          .order('id')
-          .range(from, to)
       ),
 
       // Certificates issued in the period
-      readAll((from, to) =>
+      readAll(() =>
         supabaseAdmin
           .from('certificates')
-          .select('issued_at, grade_percentage')
+          .select('id, issued_at, grade_percentage')
           .gte('issued_at', startDate.toISOString())
-          .order('id')
-          .range(from, to)
       ),
 
-      // Enrollments in the last 30 days, for the active user figures
-      readAll((from, to) =>
+      // Enrollments in the last 30 days, for the active user figures. The same
+      // accounts as the total they are set against: not the soft deleted ones.
+      readAll(() =>
         supabaseAdmin
           .from('course_enrollments')
-          .select('user_id, enrolled_at')
+          .select('id, user_id, enrolled_at, users!inner(status)')
+          .neq('users.status', 'soft_deleted')
           .gte('enrolled_at', thirtyDaysAgo.toISOString())
-          .order('id')
-          .range(from, to)
       ),
 
       // Lessons completed in the last 30 days, for the active user figures
-      readAll((from, to) =>
+      readAll(() =>
         supabaseAdmin
           .from('user_progress')
-          .select('user_id, completed_at')
+          .select('id, user_id, completed_at, users!inner(status)')
+          .neq('users.status', 'soft_deleted')
           .gte('completed_at', thirtyDaysAgo.toISOString())
-          .order('id')
-          .range(from, to)
       ),
 
       // Enrollments per course (all time)
-      readAll((from, to) =>
+      readAll(() =>
         supabaseAdmin
           .from('course_enrollments')
           .select(`
+            id,
             course_id,
             courses!inner (
               title,
               thumbnail_url
             )
           `)
-          .order('id')
-          .range(from, to)
       ),
     ])
 

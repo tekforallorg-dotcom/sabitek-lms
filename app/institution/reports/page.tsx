@@ -27,8 +27,12 @@ interface Totals {
   courses: number
   published_courses: number
   team_members: number
+  /** People with a cohort place, each counted once. */
   active_learners: number
+  /** Learners in cohorts; someone in two cohorts has two places. */
+  places: number
   completions: number
+  completion_rate: number | null
   avg_progress: number
 }
 
@@ -117,9 +121,11 @@ export default function InstitutionReportsPage() {
     if (!canExport || !totals) return
 
     const totalsRows: [string, string | number][] = [
-      ['Active learners', totals.active_learners],
+      ['Learners in cohorts', totals.active_learners],
       ['Average progress (%)', totals.avg_progress],
-      ['Completions', totals.completions],
+      ['Cohort places', totals.places],
+      ['Cohort places completed', totals.completions],
+      ['Cohort places completed (%)', totals.completion_rate ?? ''],
       ['Published courses', totals.published_courses],
       ['Programs', totals.programs],
       ['Cohorts', totals.cohorts],
@@ -133,7 +139,7 @@ export default function InstitutionReportsPage() {
     }
     lines.push('')
     lines.push(
-      'Cohort,Program,Status,Start date,End date,Active learners,Avg progress (%),Completed,At risk'
+      'Cohort,Program,Status,Start date,End date,Learners,Avg progress (%),Completed,At risk'
     )
     for (const c of sortedCohorts) {
       lines.push(
@@ -174,9 +180,9 @@ export default function InstitutionReportsPage() {
 
   const primaryKpis: { label: string; value: string | number; icon: LucideIcon }[] = totals
     ? [
-        { label: 'Active learners', value: totals.active_learners, icon: Users },
+        { label: 'Learners in cohorts', value: totals.active_learners, icon: Users },
         { label: 'Avg progress', value: `${totals.avg_progress}%`, icon: TrendingUp },
-        { label: 'Completions', value: totals.completions, icon: GraduationCap },
+        { label: 'Cohort places completed', value: totals.completions, icon: GraduationCap },
         { label: 'Published courses', value: totals.published_courses, icon: BookOpen },
       ]
     : []

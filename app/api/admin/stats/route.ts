@@ -1,35 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { supabase } from '@/lib/supabase'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { growthPercent } from '@/lib/admin/figures'
 import { readCount } from '@/lib/read-all'
 
 export async function GET(request: NextRequest) {
   try {
-    // Verify admin authentication
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Verify user is super admin
-    const { data: adminProfile, error: profileError } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', user.id)
-      .single()
-
-    if (profileError || !adminProfile?.is_super_admin) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
 
@@ -89,6 +67,7 @@ export async function GET(request: NextRequest) {
       value,
       added,
       change: growthPercent(value, added),
+      trend: added > 0 ? 'up' : undefined,
     })
 
     return NextResponse.json({
@@ -96,6 +75,12 @@ export async function GET(request: NextRequest) {
       publishedCourses: { value: publishedCourses, total: totalCourses },
       totalEnrollments: total(totalEnrollments, newEnrollments),
       totalCertificates: total(totalCertificates, newCertificates),
+
+      // Read by the dashboard as it was before this release: one left open
+      // across the deploy asks here on Refresh and breaks without them. Remove
+      // in the next release. `mau` came from a column nothing writes.
+      mau: { value: null },
+      activeCourses: { value: publishedCourses, total: totalCourses },
     })
 
   } catch (error) {

@@ -1,16 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { countPerDay, growthPercent, percentOf } from '@/lib/admin/figures'
-import {
-  NO_FIGURE,
-  completionRate,
-  countCertificates,
-  institutionStats,
-  type InstitutionTotals,
-} from '@/lib/institutions/dashboard-stats'
-import { PAGE_SIZE, readAll, readCount } from '@/lib/read-all'
+import { signInPath } from '@/lib/post-auth-redirect'
+import { NO_FIGURE, institutionStats, type InstitutionTotals } from '@/lib/institutions/dashboard-stats'
+import { ID_BATCH, inBatches, readAll, readCount } from '@/lib/read-all'
 import { updateProgramSchema } from '@/lib/validations/program'
 
-const words = { program_plural: 'Curricula', learner_plural: 'Students' }
+const words = { program_plural: 'Curricula', learner_plural: 'Students', cohort: 'Class', cohort_plural: 'Classes' }
 const TYPES = ['school', 'ngo', 'government', 'training_center', 'company', 'other']
 
 describe('organisation dashboard figures', () => {
@@ -48,49 +43,13 @@ describe('organisation dashboard figures', () => {
     expect(byKey).toEqual({ learners: '0', programs: '0', completion: NO_FIGURE, certificates: '0' })
   })
 
-  it('uses the organisation’s own words', () => {
+  it('says what each figure counts, in the organisation’s own words', () => {
     expect(institutionStats('school', totals, words).map((s) => s.label)).toEqual([
-      'Active Students',
+      'Students in Classes',
       'Curricula',
-      'Completion Rate',
-      'Certificates Issued',
+      'Class Places Completed',
+      'Certificates Earned in Classes',
     ])
-  })
-})
-
-describe('where the completion rate and the certificate count come from', () => {
-  const place = (user_id: string, status: string, completed_at: string | null = null) => ({
-    user_id,
-    status,
-    completed_at,
-  })
-
-  it('counts learners who finished, and leaves out people who never joined or left', () => {
-    expect(
-      completionRate([
-        place('a', 'active', '2026-12-01'),
-        place('b', 'active'),
-        place('c', 'completed'),
-        place('d', 'active'),
-        place('e', 'invited'),
-        place('f', 'removed', '2026-12-01'),
-      ])
-    ).toBe(50)
-    expect(completionRate([place('e', 'invited')])).toBeNull()
-  })
-
-  it('never passes 100 when one person finished two cohorts', () => {
-    expect(completionRate([place('a', 'active', '2026-12-01'), place('a', 'active', '2026-12-02')])).toBe(100)
-  })
-
-  it('does not claim certificates other people earned in a shared course', () => {
-    const own = [{ id: 'c1' }, { id: 'c2' }]
-    const shared = [
-      { id: 'c3', user_id: 'a' },
-      { id: 'c4', user_id: 'stranger' },
-      { id: 'c5', user_id: 'invited-only' },
-    ]
-    expect(countCertificates(own, shared, [place('a', 'active'), place('invited-only', 'invited')])).toBe(3)
   })
 })
 
@@ -123,15 +82,59 @@ describe('admin figures', () => {
 })
 
 describe('reading rows to count them', () => {
-  const table = (size: number) => (from: number, to: number) =>
-    Promise.resolve({ data: Array.from({ length: size }, (_, i) => i).slice(from, to + 1), error: null })
+  type Row = { id: string }
+  const id = (n: number) => `a${String(n).padStart(6, '0')}`
+  /** A query over `rows` that hands over at most `cap` at a time, whatever is asked for. */
+  const table = (rows: () => Row[], cap: number) => () => {
+    let after = ''
+    const query = {
+      gt: (_: string, value: unknown) => ((after = value as string), query),
+      order: () => query,
+      limit: () => query,
+      then: (resolve: (a: { data: Row[]; error: null }) => unknown) =>
+        Promise.resolve({ data: rows().filter((r) => r.id > after).slice(0, cap), error: null }).then(resolve),
+    }
+    return query as unknown as Parameters<typeof readAll<Row>>[0] extends () => infer Q ? Q : never
+  }
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: id(i) }))
 
-  it.each([0, 3, PAGE_SIZE, PAGE_SIZE * 2 + 7])('reads all %i rows', async (size) => {
-    expect(await readAll(table(size))).toHaveLength(size)
+  it.each([0, 1, 7, 8, 100])('reads all %i rows when the database hands over 7 at a time', async (size) => {
+    expect(await readAll(table(() => rows(size), 7))).toHaveLength(size)
   })
 
-  it('fails instead of counting a failed query as 0', async () => {
-    await expect(readAll(() => Promise.resolve({ data: null, error: { message: 'down' } }))).rejects.toThrow('down')
+  it('neither repeats nor skips when rows come and go between pages', async () => {
+    let current = rows(20)
+    const query = table(() => {
+      const now = current
+      current = [{ id: id(0) + 'new' }, ...current.slice(3)]
+      return now
+    }, 5)
+    const read = (await readAll(query)).map((r) => r.id)
+    expect(new Set(read).size).toBe(read.length)
+    expect(read).toEqual(expect.arrayContaining(rows(20).slice(12).map((r) => r.id)))
+  })
+
+  it('fails when a page does not move on, instead of reading forever', async () => {
+    const stuck = () => {
+      const query = {
+        gt: () => query,
+        order: () => query,
+        limit: () => query,
+        then: (resolve: (a: unknown) => unknown) => Promise.resolve({ data: rows(3), error: null }).then(resolve),
+      }
+      return query as never
+    }
+    await expect(readAll(stuck)).rejects.toThrow('did not move')
+  })
+
+  it('cuts a list of ids into batches, without repeats', () => {
+    const batches = inBatches([...rows(250), ...rows(10)].map((r) => r.id))
+    expect(batches.flat()).toEqual(rows(250).map((r) => r.id))
+    expect(Math.max(...batches.map((b) => b.length))).toBe(ID_BATCH)
+    expect(inBatches([])).toEqual([])
+  })
+
+  it('fails instead of counting a failed count as 0', () => {
     expect(() => readCount({ count: null, error: { message: 'down' } })).toThrow('down')
     expect(() => readCount({ count: null, error: null })).toThrow()
     expect(readCount({ count: 0, error: null })).toBe(0)
@@ -143,4 +146,17 @@ describe('editing a program’s name and description', () => {
     const edit = { name: 'Digital skills', description: null }
     expect(updateProgramSchema.parse(edit)).toEqual(edit)
   })
+})
+
+describe('the way back in the sign-in address', () => {
+  it('is kept for a path on this site', () => {
+    expect(signInPath('/admin/users?a=1&b=2')).toBe('/auth/login?redirect=%2Fadmin%2Fusers%3Fa%3D1%26b%3D2')
+  })
+
+  it.each(['//evil.example', '/\\evil', '/\\evil.example', 'https:evil.example', 'https://evil.example', 'evil', '/auth/login', ''])(
+    'is dropped for %s',
+    (value) => {
+      expect(signInPath(value)).toBe('/auth/login')
+    }
+  )
 })

@@ -6,10 +6,12 @@
 
 export interface InstitutionTotals {
   programs: number
+  /** People with a place in a cohort, each counted once. */
   active_learners: number
   team_members: number
+  /** See countCohortCertificates in lib/cohorts/places.ts. */
   certificates: number
-  /** Percent of cohort learners who finished; null when there are no learners yet. */
+  /** Percent of cohort places completed; null when there are none. */
   completion_rate: number | null
 }
 
@@ -31,7 +33,7 @@ export const NO_FIGURE = '—'
 export function institutionStats(
   type: string,
   totals: InstitutionTotals | null,
-  words: { program_plural: string; learner_plural: string }
+  words: { program_plural: string; learner_plural: string; cohort: string; cohort_plural: string }
 ): InstitutionStat[] {
   const count = (value: number | undefined) => (value === undefined ? NO_FIGURE : value.toLocaleString('en'))
   const rate = totals?.completion_rate
@@ -39,9 +41,9 @@ export function institutionStats(
   const all: Record<InstitutionStatKey, Omit<InstitutionStat, 'key'>> = {
     members: { label: 'Team Members', value: count(totals?.team_members) },
     programs: { label: words.program_plural, value: count(totals?.programs) },
-    learners: { label: `Active ${words.learner_plural}`, value: count(totals?.active_learners) },
-    completion: { label: 'Completion Rate', value: rate === null || rate === undefined ? NO_FIGURE : `${rate}%` },
-    certificates: { label: 'Certificates Issued', value: count(totals?.certificates) },
+    learners: { label: `${words.learner_plural} in ${words.cohort_plural}`, value: count(totals?.active_learners) },
+    completion: { label: `${words.cohort} Places Completed`, value: rate === null || rate === undefined ? NO_FIGURE : `${rate}%` },
+    certificates: { label: `Certificates Earned in ${words.cohort_plural}`, value: count(totals?.certificates) },
   }
 
   const keys: InstitutionStatKey[] =
@@ -50,38 +52,4 @@ export function institutionStats(
       : ['learners', 'programs', 'completion', 'certificates']
 
   return keys.map((key) => ({ key, ...all[key] }))
-}
-
-interface CohortPlace {
-  user_id: string
-  status: string
-  completed_at: string | null
-}
-
-const isLearner = (m: CohortPlace) => m.status === 'active' || m.status === 'completed'
-
-/**
- * Percent of cohort places whose learner finished the program. Null when no
- * learner has joined a cohort yet. Counts places, not people: someone in two
- * cohorts can finish one and not the other.
- */
-export function completionRate(members: CohortPlace[]): number | null {
-  const learners = members.filter(isLearner)
-  if (learners.length === 0) return null
-  const finished = learners.filter((m) => m.status === 'completed' || m.completed_at)
-  return Math.round((finished.length / learners.length) * 100)
-}
-
-/**
- * How many certificates the institution's training has produced: every one for
- * its own courses and programs, and those its cohort learners earned in the
- * shared catalogue courses its programs use (which other people take too).
- */
-export function countCertificates(
-  own: { id: string }[],
-  shared: { id: string; user_id: string }[],
-  members: CohortPlace[]
-): number {
-  const learners = new Set(members.filter(isLearner).map((m) => m.user_id))
-  return new Set([...own, ...shared.filter((c) => learners.has(c.user_id))].map((c) => c.id)).size
 }

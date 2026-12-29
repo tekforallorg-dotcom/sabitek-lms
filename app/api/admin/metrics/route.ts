@@ -1,22 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin, supabaseAdminUntyped } from '@/lib/supabase-admin'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { estimateCostUsd } from '@/lib/ai'
 import { readAll, readCount } from '@/lib/read-all'
 
 /** Platform cockpit numbers for super admins, incl. estimated AI spend. */
 export async function GET(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization') || ''
-    const token = authHeader.replace(/^Bearer\s+/i, '')
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const { data: userData } = await supabaseAdmin.auth.getUser(token)
-    if (!userData?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const { data: me } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', userData.user.id)
-      .single()
-    if (!me?.is_super_admin) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     const monthStart = new Date()
     monthStart.setDate(1)
@@ -40,13 +32,11 @@ export async function GET(request: NextRequest) {
         count('course_enrollments'),
         count('certificates'),
         count('cohorts'),
-        readAll((from, to) =>
+        readAll(() =>
           supabaseAdmin
             .from('ai_usage')
-            .select('model, input_tokens, cache_read_tokens, output_tokens')
+            .select('id, model, input_tokens, cache_read_tokens, output_tokens')
             .gte('created_at', monthStart.toISOString())
-            .order('id')
-            .range(from, to)
         ),
       ])
 

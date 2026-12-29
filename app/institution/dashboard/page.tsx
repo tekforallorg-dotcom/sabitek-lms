@@ -393,6 +393,8 @@ export default function InstitutionDashboardPage() {
   }[institution.status] || { color: 'bg-gray-50 text-gray-500 border border-gray-100', icon: Clock, label: institution.status }
 
   const StatusIcon = statusBadge.icon
+  // Facilitators and instructors have nothing in the main column: no column.
+  const hasMainColumn = institution.status === 'approved' && canSeeFigures(userRole)
   const stats = institutionStats(institution.type, totals, t).map((stat) => ({ ...stat, icon: STAT_ICONS[stat.key] }))
   const quickActions = getVerticalActions(t, institution.type)
   const activeInvites = invites.filter((i) => i.status === 'active')
@@ -520,10 +522,10 @@ export default function InstitutionDashboardPage() {
         )}
 
         {/* Two-column body: work on the left, guidance on the right */}
-        <div className="grid lg:grid-cols-[minmax(0,1fr)_330px] gap-6 items-start">
+        <div className={`grid gap-6 items-start ${hasMainColumn ? 'lg:grid-cols-[minmax(0,1fr)_330px]' : ''}`}>
+          {hasMainColumn && (
           <div className="space-y-6 min-w-0">
             {/* KPI band: one card, four measures */}
-            {institution.status === 'approved' && canSeeFigures(userRole) && (
               <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200">
                 <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
                 <div className="grid grid-cols-2 lg:grid-cols-4">
@@ -550,10 +552,8 @@ export default function InstitutionDashboardPage() {
                   </p>
                 )}
               </div>
-            )}
 
             {/* Team Members + Pending Invites */}
-            {institution.status === 'approved' && (userRole === 'institution_admin' || userRole === 'program_manager') && (
           <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 p-6">
             <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
             <div className="flex items-center justify-between mb-6">
@@ -663,8 +663,8 @@ export default function InstitutionDashboardPage() {
               </div>
             )}
           </div>
-        )}
           </div>
+          )}
 
           {/* Right rail: onboarding guidance + reporting context */}
           <aside className="space-y-6">
