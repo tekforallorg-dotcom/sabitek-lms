@@ -7,6 +7,7 @@ import {
   DIFFICULTY_VALUES,
   catalogueFilters,
   categoryOptions,
+  matchesSearch,
 } from '@/lib/courses/course-options'
 
 const read = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
@@ -42,40 +43,61 @@ describe('course categories and levels', () => {
 })
 
 describe('catalogue filters', () => {
+  const course = (title: string, category: string | null, difficulty_level: string | null) => ({
+    title,
+    description: `Learn ${title}`,
+    category,
+    difficulty_level,
+  })
   const courses = [
-    { category: 'Artificial Intelligence', difficulty_level: 'beginner' },
-    { category: 'Technology', difficulty_level: 'beginner' },
-    { category: 'Technology & IT', difficulty_level: 'expert' },
-    { category: 'Digital Marketing', difficulty_level: 'all-levels' },
-    { category: 'Digital Marketing', difficulty_level: 'beginner' },
-    { category: null, difficulty_level: null },
+    course('Prompting', 'Artificial Intelligence', 'beginner'),
+    course('Python', 'Technology', 'beginner'),
+    course('Networks', 'Technology & IT', 'expert'),
+    course('Photo ads', 'Digital Marketing', 'all-levels'),
+    course('Search ads', 'Digital Marketing', 'beginner'),
+    course('Untitled', null, null),
   ]
-  const all = { category: 'all', level: 'all' }
+  const none = { search: '', category: 'all', level: 'all' }
 
   it('offers the categories and levels the courses have, once each', () => {
-    const { categories, levels } = catalogueFilters(courses, all)
+    const { categories, levels } = catalogueFilters(courses, none)
     expect(categories).toEqual(['Artificial Intelligence', 'Digital Marketing', 'Technology', 'Technology & IT'])
     expect(levels.map((l) => l.value)).toEqual(['beginner', 'expert', 'all-levels'])
   })
 
   it('offers nothing when there are no courses', () => {
-    expect(catalogueFilters([], all)).toEqual({ categories: [], levels: [] })
+    expect(catalogueFilters([], none)).toEqual({ categories: [], levels: [] })
   })
 
-  it('has no choice that comes back empty, whichever filter is set first', () => {
+  it('offers only what the search finds', () => {
+    const { categories, levels } = catalogueFilters(courses, { ...none, search: 'PYTHON' })
+    expect(categories).toEqual(['Technology'])
+    expect(levels.map((l) => l.value)).toEqual(['beginner'])
+  })
+
+  it('keeps showing the choice that is on when a new search leaves it empty', () => {
+    const { categories } = catalogueFilters(courses, { search: 'python', category: 'Digital Marketing', level: 'all' })
+    expect(categories).toEqual(['Digital Marketing', 'Technology'])
+  })
+
+  it.each(['', 'ads', 'learn', 'net'])('has no choice that comes back empty, searching for "%s"', (search) => {
     const found = (category: string, level: string) =>
       courses.filter(
-        (c) => (category === 'all' || c.category === category) && (level === 'all' || c.difficulty_level === level)
+        (c) =>
+          matchesSearch(c, search) &&
+          (category === 'all' || c.category === category) &&
+          (level === 'all' || c.difficulty_level === level)
       ).length
-    const start = catalogueFilters(courses, all)
+    const start = catalogueFilters(courses, { ...none, search })
+    expect(start.categories.length).toBeGreaterThan(0)
     for (const category of start.categories) {
       expect(found(category, 'all')).toBeGreaterThan(0)
-      const next = catalogueFilters(courses, { category, level: 'all' })
-      expect(next.categories).toEqual(start.categories)
-      for (const level of next.levels) expect(found(category, level.value)).toBeGreaterThan(0)
+      for (const level of catalogueFilters(courses, { ...none, search, category }).levels) {
+        expect(found(category, level.value)).toBeGreaterThan(0)
+      }
     }
     for (const level of start.levels) {
-      for (const category of catalogueFilters(courses, { category: 'all', level: level.value }).categories) {
+      for (const category of catalogueFilters(courses, { ...none, search, level: level.value }).categories) {
         expect(found(category, level.value)).toBeGreaterThan(0)
       }
     }

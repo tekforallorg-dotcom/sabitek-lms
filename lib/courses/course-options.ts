@@ -68,22 +68,36 @@ export function categoryOptions(saved: string | null | undefined): string[] {
 }
 
 interface FilterableCourse {
+  title: string
+  description?: string | null
   category?: string | null
   difficulty_level?: string | null
 }
 
+/** Does the course have the search term in its title or description? */
+export function matchesSearch(course: FilterableCourse, term: string): boolean {
+  const wanted = term.toLowerCase()
+  return (
+    course.title.toLowerCase().includes(wanted) || !!course.description?.toLowerCase().includes(wanted)
+  )
+}
+
 /**
- * What the catalogue's two filters offer: only what the loaded courses have,
- * and only what still finds a course with the other filter as it is set. So no
- * choice comes back empty. 'all' means the filter is not set.
+ * What the catalogue's two filters offer: only what still finds a course, with
+ * the search and the other filter as they are set. So no choice comes back
+ * empty. 'all' means the filter is not set. What is already chosen stays on
+ * offer even when a new search no longer finds it, so the box keeps showing
+ * the filter that is on.
  */
 export function catalogueFilters(
   courses: FilterableCourse[],
-  chosen: { category: string; level: string }
+  chosen: { search: string; category: string; level: string }
 ): { categories: string[]; levels: { value: string; label: string }[] } {
-  const categories = new Set<string>()
-  const levels = new Set<string>()
-  for (const { category, difficulty_level: level } of courses) {
+  const categories = new Set<string>(chosen.category === 'all' ? [] : [chosen.category])
+  const levels = new Set<string>(chosen.level === 'all' ? [] : [chosen.level])
+  for (const course of courses) {
+    if (!matchesSearch(course, chosen.search)) continue
+    const { category, difficulty_level: level } = course
     if (category && (chosen.level === 'all' || level === chosen.level)) categories.add(category)
     if (level && (chosen.category === 'all' || category === chosen.category)) levels.add(level)
   }

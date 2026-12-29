@@ -7,7 +7,7 @@ import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
 import Image from 'next/image'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
-import { catalogueFilters } from '@/lib/courses/course-options'
+import { catalogueFilters, matchesSearch } from '@/lib/courses/course-options'
 import { BookOpen, User, Search, Filter, ArrowRight, Play } from 'lucide-react'
 
 interface Course {
@@ -106,10 +106,7 @@ export default function CoursesPage() {
     let filtered = courses
 
     if (searchTerm) {
-      filtered = filtered.filter(course =>
-        course.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        course.description?.toLowerCase().includes(searchTerm.toLowerCase())
-      )
+      filtered = filtered.filter(course => matchesSearch(course, searchTerm))
     }
 
     if (selectedCategory !== 'all') {
@@ -124,8 +121,8 @@ export default function CoursesPage() {
   }, [searchTerm, selectedCategory, selectedLevel, courses])
 
   const { categories, levels } = useMemo(
-    () => catalogueFilters(courses, { category: selectedCategory, level: selectedLevel }),
-    [courses, selectedCategory, selectedLevel]
+    () => catalogueFilters(courses, { search: searchTerm, category: selectedCategory, level: selectedLevel }),
+    [courses, searchTerm, selectedCategory, selectedLevel]
   )
 
   const getDifficultyChip = (level: string) => {

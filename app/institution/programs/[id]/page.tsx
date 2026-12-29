@@ -82,6 +82,8 @@ interface Program {
     end_date: string | null
   }[]
   cohort_count: number
+  /** May this person change the program? Decided by the API, which checks again on save. */
+  can_manage?: boolean
 }
 
 interface AvailableCourse {
@@ -623,7 +625,7 @@ export default function ProgramDetailPage() {
               )}
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
-              {!editing && (
+              {program.can_manage && !editing && (
                 <Button className="bg-red-600 hover:bg-red-700 text-white shadow-sm gap-2" onClick={startEditing}>
                   <Edit className="w-4 h-4" />Edit Program
                 </Button>
