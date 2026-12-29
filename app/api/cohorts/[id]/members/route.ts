@@ -33,9 +33,14 @@ const MEMBER_COLUMNS = `
   user:users!cohort_members_user_id_fkey!inner(id, full_name, email, avatar_url)
 ` as const
 
-/** The text as a filter value that matches it anywhere, with no character of it read as syntax. */
+/**
+ * The text as a value for `imatch`, which finds it anywhere in a column. Each
+ * character with a meaning is escaped, first for the pattern and then for the
+ * quotes around it. Not `ilike`: there the data API turns every * into a
+ * wildcard, and nothing escapes it.
+ */
 const containing = (text: string) =>
-  `"%${text.replace(/[\\%_]/g, '\\$&').replace(/[\\"]/g, '\\$&')}%"`
+  `"${text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&').replace(/[\\"]/g, '\\$&')}"`
 
 /**
  * GET /api/cohorts/[id]/members
@@ -119,7 +124,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       }
       if (search?.trim()) {
         const text = containing(search.trim())
-        rows = rows.or(`full_name.ilike.${text},email.ilike.${text}`, { referencedTable: 'user' })
+        rows = rows.or(`full_name.imatch.${text},email.imatch.${text}`, { referencedTable: 'user' })
       }
       return rows
     }

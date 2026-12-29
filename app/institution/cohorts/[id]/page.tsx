@@ -192,12 +192,13 @@ function CohortDetailPageContent() {
   const initialTab = searchParams.get('tab') || 'overview'
 
   const [cohort, setCohort] = useState<Cohort | null>(null)
-  /** One page of the members who match; its counts are over the whole cohort. */
-  const [memberList, setMemberList] = useState<MemberListAnswer<CohortMember> | null>(null)
-  const [memberListState, setMemberListState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  /** The last list that came, and the question it answers. */
+  const [answered, setAnswered] = useState<{ question: string; list: MemberListAnswer<CohortMember> } | null>(null)
+  const [failedQuestion, setFailedQuestion] = useState<string | null>(null)
   const [memberPage, setMemberPage] = useState(1)
   const [memberReload, setMemberReload] = useState(0)
-  const [pendingMembers, setPendingMembers] = useState<CohortMember[]>([])
+  const [fetchedPending, setFetchedPending] = useState<CohortMember[] | null>(null)
+  const [pendingFailed, setPendingFailed] = useState(false)
   const [exporting, setExporting] = useState(false)
   const memberTableRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(true)
@@ -216,6 +217,7 @@ function CohortDetailPageContent() {
   // ── Invite Learners panel state ──
   const [invites, setInvites] = useState<CohortInvite[]>([])
   const [invitesLoading, setInvitesLoading] = useState(false)
+  const [invitesFailed, setInvitesFailed] = useState(false)
   const [inviteTab, setInviteTab] = useState<'link' | 'qr' | 'csv'>('link')
   const [generating, setGenerating] = useState(false)
   const [generateError, setGenerateError] = useState<string | null>(null)
@@ -305,26 +307,34 @@ function CohortDetailPageContent() {
   /** Ask for the page on screen again, after something in the cohort changed. */
   const fetchMembers = () => setMemberReload((n) => n + 1)
 
+  const memberAsk = { page: memberPage, limit: MEMBERS_PER_PAGE, status: statusFilter, search: searchedFor }
+  const memberQuestion = (page: number) => `${memberReload} ${memberListPath(cohortId, { ...memberAsk, page })}`
+  const question = memberQuestion(memberPage)
+  const memberList = answered?.list ?? null
+  const memberListState =
+    answered?.question === question ? 'ready' : failedQuestion === question ? 'failed' : 'loading'
+
   useEffect(() => {
-    if (!user || !cohortId) return
+    if (!user || !cohortId || answered?.question === question) return
     // An answer that a later question has overtaken is dropped.
     let overtaken = false
-    setMemberListState('loading')
-    loadMembers({ page: memberPage, limit: MEMBERS_PER_PAGE, status: statusFilter, search: searchedFor })
-      .then((answer) => {
+    setFailedQuestion(null)
+    loadMembers(memberAsk)
+      .then((list) => {
         if (overtaken) return
-        setMemberList(answer)
-        setMemberPage(answer.pagination.page)
-        setMemberListState('ready')
+        // A page that is gone is answered with the last one: that is then the
+        // page on screen, and its question has been answered.
+        setAnswered({ question: memberQuestion(list.pagination.page), list })
+        setMemberPage(list.pagination.page)
       })
       .catch((error: unknown) => {
         if (overtaken) return
         console.error('Error fetching members:', error)
-        setMemberListState('failed')
+        setFailedQuestion(question)
       })
     return () => { overtaken = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, cohortId, memberPage, statusFilter, searchedFor, memberReload])
+  }, [user, cohortId, question])
 
   useEffect(() => {
     const search = memberSearch.trim()
@@ -343,15 +353,29 @@ function CohortDetailPageContent() {
     memberTableRef.current?.scrollIntoView({ block: 'start' })
   }
 
-  // The first few people waiting for approval, for the overview: they can be
-  // on any page of the list.
-  useEffect(() => {
-    if (activeTab !== 'overview' || !memberList?.counts.pending_approval) return
+  // The first few people waiting for approval, for the overview. They are in
+  // the list when it holds the whole class, and asked for when it does not.
+  const holdsEveryone = !!memberList && memberList.members.length === memberList.counts.all
+  const pendingMembers = holdsEveryone
+    ? memberList.members.filter((m) => m.status === 'pending_approval').slice(0, 5)
+    : fetchedPending
+
+  const fetchPending = () => {
     let overtaken = false
+    setPendingFailed(false)
     loadMembers({ page: 1, limit: 5, status: 'pending_approval', search: '' })
-      .then((answer) => { if (!overtaken) setPendingMembers(answer.members) })
-      .catch((error: unknown) => console.error('Error fetching pending members:', error))
+      .then((answer) => { if (!overtaken) setFetchedPending(answer.members) })
+      .catch((error: unknown) => {
+        if (overtaken) return
+        console.error('Error fetching pending members:', error)
+        setPendingFailed(true)
+      })
     return () => { overtaken = true }
+  }
+
+  useEffect(() => {
+    if (activeTab !== 'overview' || holdsEveryone || !memberList?.counts.pending_approval) return
+    return fetchPending()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, memberList])
 
@@ -469,12 +493,13 @@ function CohortDetailPageContent() {
         return { rows: answer.invites, total: answer.total }
       })
       setInvites(list)
+      setInvitesFailed(false)
       if (list.length > 0 && !selectedQrInviteId) {
         setSelectedQrInviteId(list[0].id)
       }
     } catch (err) {
       console.error('Error fetching invites:', err)
-      setInvites([])
+      setInvitesFailed(true)
     } finally {
       setInvitesLoading(false)
     }
@@ -952,7 +977,14 @@ function CohortDetailPageContent() {
                     <span className="bg-red-100 text-red-700 text-xs px-2 py-1 rounded-full font-medium">{pendingCount}</span>
                   </h3>
                   <div className="space-y-3">
-                    {pendingMembers.map((member) => (
+                    {!holdsEveryone && pendingFailed ? (
+                      <div role="alert" className="text-sm text-gray-500">
+                        <p className="mb-3">The people waiting could not be loaded.</p>
+                        <Button variant="outline" size="sm" onClick={fetchPending} className={secondaryBtn}>Try again</Button>
+                      </div>
+                    ) : !pendingMembers ? (
+                      <SabiLoader text="Loading..." size="sm" />
+                    ) : pendingMembers.map((member) => (
                       <div key={member.id} className="flex items-center justify-between py-2">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center flex-shrink-0">
@@ -1010,7 +1042,7 @@ function CohortDetailPageContent() {
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
                 {filteredMembers.length > 0 && (
-                  <Button variant="outline" onClick={handleExportCSV} disabled={exporting} className={secondaryBtn}>
+                  <Button variant="outline" onClick={handleExportCSV} disabled={exporting || memberListState !== 'ready' || memberSearch.trim() !== searchedFor} className={secondaryBtn}>
                     {exporting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}Export CSV
                   </Button>
                 )}
@@ -1211,6 +1243,13 @@ function CohortDetailPageContent() {
                 </div>
               </div>
 
+              {invitesFailed && !invitesLoading && (inviteTab === 'link' || inviteTab === 'qr') && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 px-5 pt-5 sm:px-6 text-sm text-gray-600">
+                  <span>The invite links could not be loaded{invites.length > 0 ? '. These may be out of date.' : '.'}</span>
+                  <Button variant="outline" size="sm" onClick={fetchInvites} className={secondaryBtn}>Try again</Button>
+                </div>
+              )}
+
               {/* ── LINK SUB-TAB ── */}
               {inviteTab === 'link' && (
                 <div className="p-5 sm:p-6 space-y-5">
@@ -1235,7 +1274,7 @@ function CohortDetailPageContent() {
                     </div>
                     {invitesLoading ? (
                       <SabiLoader text="Loading invites..." size="sm" />
-                    ) : invites.length === 0 ? (
+                    ) : invites.length === 0 && invitesFailed ? null : invites.length === 0 ? (
                       <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-8 text-center">
                         <Link2 className="w-8 h-8 text-red-300 mx-auto mb-2" />
                         <p className="text-sm text-gray-600 font-medium">No active invite links yet</p>
@@ -1288,7 +1327,7 @@ function CohortDetailPageContent() {
                 <div className="p-5 sm:p-6">
                   {invitesLoading ? (
                     <SabiLoader text="Loading invites..." size="sm" />
-                  ) : invites.length === 0 ? (
+                  ) : invites.length === 0 && invitesFailed ? null : invites.length === 0 ? (
                     <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-10 text-center">
                       <QrCode className="w-10 h-10 text-red-300 mx-auto mb-3" />
                       <p className="text-sm text-gray-600 font-medium">No invite link to display</p>

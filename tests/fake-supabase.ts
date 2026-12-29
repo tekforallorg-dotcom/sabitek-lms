@@ -67,16 +67,20 @@ function condition(part: string, prefix: string): (row: FakeRow) => boolean {
     const checks = parts(all[1]).map((p) => condition(p, prefix))
     return (row) => checks.every((check) => check(row))
   }
-  const [, column, operator, given] = part.match(/^(\w+)\.(eq|ilike|not\.is)\.([^]*)$/) ?? []
+  const [, column, operator, given] = part.match(/^(\w+)\.(eq|ilike|imatch|not\.is)\.([^]*)$/) ?? []
   if (!column) throw new Error(`"failed to parse logic tree (${part})"`)
   const value = given.startsWith('"') ? given.slice(1, -1).replace(/\\([^])/g, '$1') : given
   if (operator === 'not.is' && value === 'null') return (row) => valueOf(row, prefix + column) !== null
   if (operator === 'eq') return (row) => valueOf(row, prefix + column) === value
-  // LIKE: % is anything, _ is one character, a backslash makes the next one plain.
-  const pattern = value.replace(/\\([^])|([^])/g, (_, plain, c) =>
+  const matches = (pattern: string) => (row: FakeRow) =>
+    new RegExp(pattern, 'i').test(String(valueOf(row, prefix + column) ?? ''))
+  if (operator === 'imatch') return matches(value)
+  // LIKE: % is anything, _ is one character, a backslash makes the next one
+  // plain. The data API turns every * into % first, after a backslash too.
+  const pattern = value.replaceAll('*', '%').replace(/\\([^])|([^])/g, (_, plain, c) =>
     c === '%' ? '[^]*' : c === '_' ? '[^]' : (plain ?? c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   )
-  return (row) => new RegExp(`^${pattern}$`, 'i').test(String(valueOf(row, prefix + column) ?? ''))
+  return matches(`^${pattern}$`)
 }
 
 /** Counts the answers, so that rows an order leaves equal do not always come in the same one. */

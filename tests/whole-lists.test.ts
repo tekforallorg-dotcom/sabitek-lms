@@ -120,9 +120,14 @@ describe('a class list', () => {
   })
 
   it('a search is taken as it is typed, whatever is in it', async () => {
-    const names = ['Bello, Amina', 'Ann (Annie) Obi', '100% Ade', 'a_b', 'back\\slash', 'the "Boss"']
+    const names = [
+      'Bello, Amina', 'Ann (Annie) Obi', '100% Ade', 'a_b', 'back\\slash', 'the "Boss"',
+      'Star *', 'J. Obi', 'a+b', 'why?', '^up', '$5', '[x]', '{y}', 'p|q', "O'Brien-Eze: a.k.a. #1 & co",
+    ]
     classOf(132, (i) => (names[i - 1] ? { user: { full_name: names[i - 1] } } : {}))
-    const wanted = [['Bello, A', 1], ['(annie)', 2], ['%', 3], ['_', 4], ['\\', 5], ['"boss"', 6]] as const
+    const wanted = [['Bello, A', 1], ['(annie)', 2], ['%', 3], ['_', 4], ['\\', 5], ['"boss"', 6],
+      ['*', 7], ['j.', 8], ['+', 9], ['?', 10], ['^', 11], ['$', 12], ['[', 13], ['}', 14], ['|', 15],
+      ["o'brien-eze: a.k.a. #1 & co", 16]] as const
     for (const [search, n] of wanted) {
       expect((await list({ search })).members.map((m) => m.id), search).toEqual([memberId(n)])
     }
@@ -221,8 +226,30 @@ describe('the members file', () => {
     )
   })
 
+  const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: String(from + i) }))
+
+  it('is not made when someone is approved while it is read', async () => {
+    classOf(102, () => ({ member: { status: 'pending_approval' } }))
+    const reading = everyPage(async (page) => {
+      const answer = await list({ status: 'pending_approval', page, limit: MOST_PER_PAGE })
+      // Pupil 101 moves to the page already read, and pupil 1 is on it still.
+      if (page === 1) fake.tables.cohort_members.find((m) => m.id === memberId(1))!.status = 'active'
+      return { rows: answer.members, total: answer.pagination.total }
+    })
+    await expect(reading).rejects.toThrow('changed')
+  })
+
+  it('is not made when the total changes, a row comes twice, or a page is not the size it should be', async () => {
+    const read = (...pages: { rows: { id: string }[]; total: number }[]) => everyPage(async (page) => pages[page - 1])
+    await expect(read({ rows: rows(0, 100), total: 132 }, { rows: rows(100, 33), total: 133 })).rejects.toThrow('changed')
+    await expect(read({ rows: rows(0, 100), total: 132 }, { rows: rows(99, 32), total: 132 })).rejects.toThrow('changed')
+    await expect(read({ rows: rows(0, 100), total: 132 }, { rows: rows(100, 33), total: 132 })).rejects.toThrow('changed')
+    await expect(read({ rows: rows(0, 46), total: 45 })).rejects.toThrow('changed')
+    expect(await read({ rows: rows(0, 100), total: 132 }, { rows: rows(100, 32), total: 132 })).toHaveLength(132)
+    expect(await read({ rows: [], total: 0 })).toEqual([])
+  })
+
   it('is not made when a page fails, or when someone went missing between pages', async () => {
-    const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: String(from + i) }))
     await expect(
       everyPage(async (page) => {
         if (page === 2) throw new Error('down')
@@ -243,6 +270,19 @@ describe('other lists', () => {
     fake.maxRows = 100
     const { stats } = await (await cohort(ask(`/api/cohorts/${CLASS}`), params)).json()
     expect(stats).toMatchObject({ member_count: 230, completed_count: 30 })
+  })
+
+  it('a learner who does not work there gets their own row, and the figures of the class', async () => {
+    classOf(45, (i) => ({ member: { status: i <= 5 ? 'completed' : 'active' } }))
+    const answer = async () => (await cohort(ask(`/api/cohorts/${CLASS}`), params)).json()
+    const forStaff = await answer()
+    expect(forStaff.cohort_members).toHaveLength(45)
+
+    fake.userId = uuid(5007)
+    const forLearner = await answer()
+    expect(forLearner.cohort_members.map((m: Member) => [m.id, m.user.full_name])).toEqual([[memberId(7), 'Pupil 007']])
+    expect(forLearner.stats).toEqual(forStaff.stats)
+    expect(forLearner.stats).toMatchObject({ member_count: 45, completed_count: 5 })
   })
 
   it('every cohort and every program, made at the same moment or not', async () => {
