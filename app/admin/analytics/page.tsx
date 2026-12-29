@@ -10,15 +10,11 @@ import {
   Calendar,
   BarChart3,
   RefreshCw,
-  DollarSign,
-  Clock,
   Target,
   Zap
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import {
-  LineChart,
-  Line,
   BarChart,
   Bar,
   AreaChart,
@@ -32,11 +28,10 @@ import {
   Tooltip,
   ResponsiveContainer,
   Legend,
-  ComposedChart,
-  RadialBarChart,
-  RadialBar
+  ComposedChart
 } from 'recharts'
 import { format } from 'date-fns'
+import { percentOf } from '@/lib/admin/figures'
 
 interface AnalyticsData {
   dateRange: {
@@ -45,7 +40,7 @@ interface AnalyticsData {
     days: number
   }
   userGrowth: Array<{ date: string; count: number; newUsers: number }>
-  enrollmentTrend: Array<{ date: string; count: number; active: number }>
+  enrollmentTrend: Array<{ date: string; count: number }>
   certificateTrend: Array<{ date: string; count: number }>
   popularCourses: Array<{
     id: string
@@ -60,16 +55,19 @@ interface AnalyticsData {
       wau: number
       mau: number
     }
-    completionRate: number
-    averageGrade: number
-    totalEnrollments: number
-    totalCertificates: number
-    avgTimePerCourse: number
-    totalRevenue: number
+    coursesWithEnrollments: number
+    // The rest covers the chosen period. Null: nothing to work it out from.
+    newUsers: number
+    newEnrollments: number
+    completionRate: number | null
+    certificatesIssued: number
+    averageGrade: number | null
   }
 }
 
 const COLORS = ['#dc2626', '#f87171', '#fca5a5', '#b91c1c', '#ef4444', '#fecaca', '#991b1b', '#fee2e2']
+
+const showPercent = (value: number | null) => (value === null ? '—' : `${value}%`)
 
 export default function AnalyticsPage() {
   const { loading: authLoading, userProfile } = useAdminAuth()
@@ -77,7 +75,6 @@ export default function AnalyticsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [dateRange, setDateRange] = useState('30')
-  const [compareMode, setCompareMode] = useState(false)
 
   useEffect(() => {
     if (!authLoading && userProfile) {
@@ -108,22 +105,7 @@ export default function AnalyticsPage() {
 
       const data = await response.json()
 
-      // Enhance data with computed metrics
-      const enhancedData = {
-        ...data,
-        enrollmentTrend: data.enrollmentTrend?.map((item: any) => ({
-          ...item,
-          active: Math.floor(item.count * 0.7) // Simulating active enrollments
-        })) || [],
-        metrics: {
-          ...data.metrics,
-          mau: data.metrics?.activeUsers?.mau || data.metrics?.activeUsers?.wau * 2 || 0,
-          avgTimePerCourse: 45, // Minutes - would come from real data
-          totalRevenue: data.metrics?.totalCertificates * 50 || 0 // Simulated revenue
-        }
-      }
-
-      setAnalytics(enhancedData)
+      setAnalytics(data)
     } catch (err) {
       console.error('Error fetching analytics:', err)
       setError('Failed to load analytics')
@@ -147,11 +129,15 @@ export default function AnalyticsPage() {
   const getEngagementData = () => {
     if (!analytics) return []
     return [
-      { name: 'Daily Active', value: analytics.metrics.activeUsers.dau, fill: '#dc2626' },
-      { name: 'Weekly Active', value: analytics.metrics.activeUsers.wau, fill: '#f87171' },
-      { name: 'Monthly Active', value: analytics.metrics.activeUsers.mau, fill: '#fca5a5' },
+      { name: '24 hours', value: analytics.metrics.activeUsers.dau, fill: '#dc2626' },
+      { name: '7 days', value: analytics.metrics.activeUsers.wau, fill: '#f87171' },
+      { name: '30 days', value: analytics.metrics.activeUsers.mau, fill: '#fca5a5' },
     ]
   }
+
+  // The period the figures on screen cover, which is not the chosen one while
+  // new figures load or when they fail to.
+  const period = `in the last ${analytics?.dateRange.days ?? dateRange} days`
 
   if (authLoading) {
     return (
@@ -161,8 +147,8 @@ export default function AnalyticsPage() {
           <div className="h-8 w-72 bg-gray-50 rounded-lg"></div>
           <div className="h-3 w-96 max-w-full bg-gray-50 rounded-lg"></div>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
             <div key={i} className="bg-white rounded-xl border border-gray-200 p-6 animate-pulse">
               <div className="w-12 h-12 bg-gray-50 rounded-xl mb-4"></div>
               <div className="h-4 bg-gray-50 rounded-lg w-24 mb-2"></div>
@@ -203,16 +189,6 @@ export default function AnalyticsPage() {
             <option value="365">Last year</option>
           </select>
           <button
-            onClick={() => setCompareMode(!compareMode)}
-            className={`px-4 py-2 rounded-full text-sm font-medium transition-colors ${
-              compareMode
-                ? 'bg-red-50 text-red-600 ring-1 ring-gray-200'
-                : 'bg-white border border-gray-200 hover:border-gray-200 hover:bg-white text-gray-500 hover:text-gray-800 shadow-sm'
-            }`}
-          >
-            Compare
-          </button>
-          <button
             onClick={fetchAnalytics}
             disabled={loading}
             className="relative overflow-hidden flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
@@ -230,8 +206,8 @@ export default function AnalyticsPage() {
       )}
 
       {loading && !analytics ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 bg-gray-50 rounded-xl">
-          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 bg-gray-50 rounded-xl">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
             <div key={i} className="bg-white rounded-xl border border-gray-200 p-6 animate-pulse">
               <div className="w-12 h-12 bg-gray-50 rounded-xl mb-4"></div>
               <div className="h-4 bg-gray-50 rounded-lg w-24 mb-2"></div>
@@ -241,8 +217,8 @@ export default function AnalyticsPage() {
         </div>
       ) : analytics ? (
         <>
-          {/* Enhanced Key Metrics - 8 Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Key Metrics */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {/* Total Users */}
             <div className="bg-white rounded-xl border border-gray-200 p-6 transition-all">
               <div className="flex items-center justify-between mb-3">
@@ -255,9 +231,9 @@ export default function AnalyticsPage() {
               <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.totalUsers}</p>
               <div className="mt-3 flex items-center gap-2">
                 <span className="px-2 py-1 bg-green-50 text-green-700 rounded-full text-xs font-medium">
-                  +{analytics.userGrowth[analytics.userGrowth.length - 1]?.newUsers || 0}
+                  +{analytics.metrics.newUsers}
                 </span>
-                <span className="text-xs text-gray-500">new this period</span>
+                <span className="text-xs text-gray-500">{period}</span>
               </div>
             </div>
 
@@ -269,18 +245,19 @@ export default function AnalyticsPage() {
                 </div>
                 <Zap className="w-5 h-5 text-red-300" />
               </div>
-              <p className="text-sm text-gray-500 font-medium">Daily Active</p>
+              <p className="text-sm text-gray-500 font-medium">Active in the Last 24 Hours</p>
               <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.activeUsers.dau}</p>
               <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
                 <div className="bg-red-50 border border-gray-200 rounded-lg px-2 py-1">
-                  <span className="text-gray-500">WAU:</span>
+                  <span className="text-gray-500">7 days:</span>
                   <span className="font-medium tabular-nums text-gray-900 ml-1">{analytics.metrics.activeUsers.wau}</span>
                 </div>
                 <div className="bg-red-50 border border-gray-200 rounded-lg px-2 py-1">
-                  <span className="text-gray-500">MAU:</span>
+                  <span className="text-gray-500">30 days:</span>
                   <span className="font-medium tabular-nums text-gray-900 ml-1">{analytics.metrics.activeUsers.mau}</span>
                 </div>
               </div>
+              <p className="text-xs text-gray-500 mt-2">Enrolled in a course or finished a lesson</p>
             </div>
 
             {/* Total Enrollments */}
@@ -291,10 +268,10 @@ export default function AnalyticsPage() {
                 </div>
                 <TrendingUp className="w-5 h-5 text-red-300" />
               </div>
-              <p className="text-sm text-gray-500 font-medium">Enrollments</p>
-              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.totalEnrollments}</p>
+              <p className="text-sm text-gray-500 font-medium">New Enrollments</p>
+              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.newEnrollments}</p>
               <p className="text-xs text-gray-500 mt-3">
-                Across all courses
+                Across all courses, {period}
               </p>
             </div>
 
@@ -306,10 +283,10 @@ export default function AnalyticsPage() {
                 </div>
                 <Target className="w-5 h-5 text-red-300" />
               </div>
-              <p className="text-sm text-gray-500 font-medium">Certificates</p>
-              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.totalCertificates}</p>
+              <p className="text-sm text-gray-500 font-medium">Certificates Issued</p>
+              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.certificatesIssued}</p>
               <p className="text-xs text-gray-500 mt-3">
-                Avg Grade: <span className="font-medium tabular-nums text-gray-900">{analytics.metrics.averageGrade}%</span>
+                {`Issued ${period}`} · Avg grade: <span className="font-medium tabular-nums text-gray-900">{showPercent(analytics.metrics.averageGrade)}</span>
               </p>
             </div>
 
@@ -322,55 +299,27 @@ export default function AnalyticsPage() {
                 <TrendingUp className="w-5 h-5 text-red-300" />
               </div>
               <p className="text-sm text-gray-500 font-medium">Completion Rate</p>
-              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.completionRate}%</p>
+              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{showPercent(analytics.metrics.completionRate)}</p>
               <div className="mt-3 w-full bg-red-100 rounded-full h-2">
                 <div
                   className="bg-red-600 h-2 rounded-full transition-all"
-                  style={{ width: `${analytics.metrics.completionRate}%` }}
+                  style={{ width: `${analytics.metrics.completionRate ?? 0}%` }}
                 />
               </div>
+              <p className="text-xs text-gray-500 mt-2">Of enrollments made {period}</p>
             </div>
 
-            {/* Avg Time */}
-            <div className="bg-white rounded-xl border border-gray-200 p-6 transition-all">
-              <div className="flex items-center justify-between mb-3">
-                <div className="w-12 h-12 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center">
-                  <Clock className="w-6 h-6 text-red-500" />
-                </div>
-              </div>
-              <p className="text-sm text-gray-500 font-medium">Avg Time/Course</p>
-              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.avgTimePerCourse}<span className="text-lg">min</span></p>
-              <p className="text-xs text-gray-500 mt-3">
-                Per learner session
-              </p>
-            </div>
-
-            {/* Revenue */}
-            <div className="bg-white rounded-xl border border-gray-200 p-6 transition-all">
-              <div className="flex items-center justify-between mb-3">
-                <div className="w-12 h-12 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center">
-                  <DollarSign className="w-6 h-6 text-red-500" />
-                </div>
-                <TrendingUp className="w-5 h-5 text-red-300" />
-              </div>
-              <p className="text-sm text-gray-500 font-medium">Revenue</p>
-              <p className="text-3xl font-medium tabular-nums text-green-600 mt-1">₦{analytics.metrics.totalRevenue.toLocaleString()}</p>
-              <p className="text-xs text-gray-500 mt-3">
-                From certifications
-              </p>
-            </div>
-
-            {/* Active Courses */}
+            {/* Courses with Enrollments */}
             <div className="bg-white rounded-xl border border-gray-200 p-6 transition-all">
               <div className="flex items-center justify-between mb-3">
                 <div className="w-12 h-12 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center">
                   <BookOpen className="w-6 h-6 text-red-500" />
                 </div>
               </div>
-              <p className="text-sm text-gray-500 font-medium">Active Courses</p>
-              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.popularCourses.length}</p>
+              <p className="text-sm text-gray-500 font-medium">Courses with Enrollments</p>
+              <p className="text-3xl font-medium tabular-nums text-gray-900 mt-1">{analytics.metrics.coursesWithEnrollments}</p>
               <p className="text-xs text-gray-500 mt-3">
-                With enrollments
+                All time
               </p>
             </div>
           </div>
@@ -426,34 +375,28 @@ export default function AnalyticsPage() {
               </ResponsiveContainer>
             </div>
 
-            {/* Engagement Metrics - Pie Chart */}
+            {/* Active Users */}
             <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 p-6">
               <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
               <div className="flex items-center justify-between mb-6">
                 <div>
-                  <h2 className="text-lg font-medium tracking-tight text-gray-900">Engagement</h2>
-                  <p className="text-sm text-gray-500 mt-1">Active user breakdown</p>
+                  <h2 className="text-lg font-medium tracking-tight text-gray-900">Active Users</h2>
+                  <p className="text-sm text-gray-500 mt-1">Enrolled or finished a lesson in the last…</p>
                 </div>
                 <Activity className="w-5 h-5 text-red-300" />
               </div>
               <ResponsiveContainer width="100%" height={280}>
-                <PieChart>
-                  <Pie
-                    data={getEngagementData()}
-                    cx="50%"
-                    cy="50%"
-                    labelLine={false}
-                    label={({ name, value }) => `${name}: ${value}`}
-                    outerRadius={90}
-                    fill="#dc2626"
-                    dataKey="value"
-                  >
-                    {getEngagementData().map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.fill} />
-                    ))}
-                  </Pie>
+                <BarChart data={getEngagementData()}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#fee2e2" />
+                  <XAxis dataKey="name" stroke="#6b7280" style={{ fontSize: '12px' }} />
+                  <YAxis allowDecimals={false} stroke="#6b7280" style={{ fontSize: '12px' }} />
                   <Tooltip />
-                </PieChart>
+                  <Bar dataKey="value" name="Active users" radius={[8, 8, 0, 0]}>
+                    {getEngagementData().map((entry) => (
+                      <Cell key={entry.name} fill={entry.fill} />
+                    ))}
+                  </Bar>
+                </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
@@ -465,8 +408,8 @@ export default function AnalyticsPage() {
               <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
               <div className="flex items-center justify-between mb-6">
                 <div>
-                  <h2 className="text-lg font-medium tracking-tight text-gray-900">Enrollment Activity</h2>
-                  <p className="text-sm text-gray-500 mt-1">Total vs Active enrollments</p>
+                  <h2 className="text-lg font-medium tracking-tight text-gray-900">New Enrollments</h2>
+                  <p className="text-sm text-gray-500 mt-1">Enrollments made each day</p>
                 </div>
                 <BookOpen className="w-5 h-5 text-red-300" />
               </div>
@@ -496,15 +439,7 @@ export default function AnalyticsPage() {
                     stroke="#dc2626"
                     fillOpacity={0.15}
                     fill="#dc2626"
-                    name="Total Enrollments"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="active"
-                    stroke="#fca5a5"
-                    fillOpacity={0.15}
-                    fill="#fca5a5"
-                    name="Active"
+                    name="Enrollments"
                   />
                 </AreaChart>
               </ResponsiveContainer>
@@ -516,7 +451,7 @@ export default function AnalyticsPage() {
               <div className="flex items-center justify-between mb-6">
                 <div>
                   <h2 className="text-lg font-medium tracking-tight text-gray-900">Certificate Issuance</h2>
-                  <p className="text-sm text-gray-500 mt-1">Certificates issued over time</p>
+                  <p className="text-sm text-gray-500 mt-1">Certificates issued each day</p>
                 </div>
                 <Award className="w-5 h-5 text-red-300" />
               </div>
@@ -558,8 +493,8 @@ export default function AnalyticsPage() {
                 <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
                 <div className="flex items-center justify-between mb-6">
                   <div>
-                    <h2 className="text-lg font-medium tracking-tight text-gray-900">Top Performing Courses</h2>
-                    <p className="text-sm text-gray-500 mt-1">Ranked by enrollment count</p>
+                    <h2 className="text-lg font-medium tracking-tight text-gray-900">Most Enrolled Courses</h2>
+                    <p className="text-sm text-gray-500 mt-1">Ranked by enrollments, all time</p>
                   </div>
                   <BookOpen className="w-5 h-5 text-red-300" />
                 </div>
@@ -613,7 +548,7 @@ export default function AnalyticsPage() {
                 <div className="flex items-center justify-between mb-6">
                   <div>
                     <h2 className="text-lg font-medium tracking-tight text-gray-900">Distribution</h2>
-                    <p className="text-sm text-gray-500 mt-1">By enrollment</p>
+                    <p className="text-sm text-gray-500 mt-1">Enrollments among the top 5 courses, all time</p>
                   </div>
                 </div>
                 <ResponsiveContainer width="100%" height={320}>
@@ -647,78 +582,28 @@ export default function AnalyticsPage() {
             </div>
           )}
 
-          {/* System Health Indicators */}
+          {/* Rates */}
           <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 p-6">
             <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
-            <h2 className="text-lg font-medium tracking-tight text-gray-900 mb-6">Platform Health Metrics</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-gray-700">Avg Questions/Material</span>
-                  <span className="text-lg font-medium tabular-nums text-gray-900">
-                    {analytics.metrics.totalEnrollments > 0
-                      ? Math.round(analytics.metrics.totalCertificates / analytics.metrics.totalEnrollments * 100)
-                      : 0}
-                  </span>
+            <h2 className="text-lg font-medium tracking-tight text-gray-900 mb-6">Share of All Users</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {[
+                { label: 'Active in the last 30 days', value: percentOf(analytics.metrics.activeUsers.mau, analytics.metrics.totalUsers) },
+                { label: `Joined ${period}`, value: percentOf(analytics.metrics.newUsers, analytics.metrics.totalUsers) },
+              ].map((rate) => (
+                <div key={rate.label} className="space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm font-medium text-gray-700">{rate.label}</span>
+                    <span className="text-lg font-medium tabular-nums text-gray-900">{showPercent(rate.value)}</span>
+                  </div>
+                  <div className="w-full bg-red-100 rounded-full h-3">
+                    <div
+                      className="bg-red-600 h-3 rounded-full transition-all"
+                      style={{ width: `${rate.value ?? 0}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="w-full bg-red-100 rounded-full h-3">
-                  <div
-                    className="bg-red-600 h-3 rounded-full transition-all"
-                    style={{ width: '75%' }}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-gray-700">User Engagement</span>
-                  <span className="text-lg font-medium tabular-nums text-gray-900">
-                    {Math.round((analytics.metrics.activeUsers.dau / analytics.metrics.totalUsers) * 100)}%
-                  </span>
-                </div>
-                <div className="w-full bg-red-100 rounded-full h-3">
-                  <div
-                    className="bg-red-600 h-3 rounded-full transition-all"
-                    style={{
-                      width: `${Math.round((analytics.metrics.activeUsers.dau / analytics.metrics.totalUsers) * 100)}%`
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-gray-700">Certificate Rate</span>
-                  <span className="text-lg font-medium tabular-nums text-gray-900">
-                    {Math.round((analytics.metrics.totalCertificates / analytics.metrics.totalEnrollments) * 100)}%
-                  </span>
-                </div>
-                <div className="w-full bg-red-100 rounded-full h-3">
-                  <div
-                    className="bg-red-600 h-3 rounded-full transition-all"
-                    style={{
-                      width: `${Math.round((analytics.metrics.totalCertificates / analytics.metrics.totalEnrollments) * 100)}%`
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-gray-700">Platform Growth</span>
-                  <span className="text-lg font-medium tabular-nums text-gray-900">
-                    {analytics.userGrowth.length > 0
-                      ? Math.round((analytics.userGrowth[analytics.userGrowth.length - 1]?.newUsers / analytics.metrics.totalUsers) * 100)
-                      : 0}%
-                  </span>
-                </div>
-                <div className="w-full bg-red-100 rounded-full h-3">
-                  <div
-                    className="bg-red-600 h-3 rounded-full transition-all"
-                    style={{ width: '68%' }}
-                  />
-                </div>
-              </div>
+              ))}
             </div>
           </div>
         </>

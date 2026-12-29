@@ -21,12 +21,24 @@ import Link from 'next/link'
 import SabiLoader from '@/components/ui/SabiLoader'
 
 interface Stats {
-  totalUsers: { value: number; change: number; trend: 'up' | 'down' }
-  mau: { value: number; change: number; trend: 'up' | 'down' }
-  activeCourses: { value: number; total: number; change: number; trend: 'up' | 'down' }
-  totalEnrollments: { value: number; change: number; trend: 'up' | 'down' }
-  totalCertificates: { value: number; change: number; trend: 'up' | 'down' }
+  totalUsers: GrowingTotal
+  publishedCourses: { value: number; total: number }
+  totalEnrollments: GrowingTotal
+  totalCertificates: GrowingTotal
 }
+
+/** A total, what was added in the last 30 days, and the growth in percent (null: started from nothing). */
+interface GrowingTotal {
+  value: number
+  added: number
+  change: number | null
+}
+
+const growthProps = ({ added, change }: GrowingTotal) => ({
+  change: change ?? undefined,
+  trend: added > 0 ? ('up' as const) : undefined,
+  subtitle: `${added.toLocaleString()} new in the last 30 days`,
+})
 
 interface Metrics {
   totals: {
@@ -190,7 +202,7 @@ export default function AdminDashboard() {
               { label: 'Total users', value: metrics.totals.users, icon: Users, from: 'bg-red-600', to: 'bg-red-600' },
               { label: 'Learners', value: metrics.totals.learners, icon: GraduationCap, from: 'bg-green-600', to: 'bg-green-600' },
               { label: 'Instructors', value: metrics.totals.instructors, icon: Presentation, from: 'bg-red-600', to: 'bg-red-600' },
-              { label: 'Institutions', value: metrics.totals.institutions, icon: Building2, from: 'bg-amber-600', to: 'bg-amber-600' },
+              { label: 'Approved institutions', value: metrics.totals.institutions, icon: Building2, from: 'bg-amber-600', to: 'bg-amber-600' },
               { label: 'Published courses', value: metrics.totals.published_courses, icon: BookOpen, from: 'bg-red-600', to: 'bg-red-600' },
               { label: 'Enrollments', value: metrics.totals.enrollments, icon: TrendingUp, from: 'bg-red-600', to: 'bg-red-600' },
               { label: 'Certificates', value: metrics.totals.certificates, icon: Award, from: 'bg-amber-600', to: 'bg-amber-600' },
@@ -276,28 +288,23 @@ export default function AdminDashboard() {
           <StatCard
             label="Total Users"
             value={stats.totalUsers.value.toLocaleString()}
-            change={stats.totalUsers.change}
-            trend={stats.totalUsers.trend}
+            {...growthProps(stats.totalUsers)}
             icon={Users}
             bgColor="bg-red-50 border border-gray-200"
             iconColor="text-red-500"
-            subtitle={`${stats.mau.value} active (30 days)`}
           />
           <StatCard
-            label="Active Courses"
-            value={stats.activeCourses.value.toLocaleString()}
-            change={stats.activeCourses.change}
-            trend={stats.activeCourses.trend}
+            label="Published Courses"
+            value={stats.publishedCourses.value.toLocaleString()}
             icon={BookOpen}
             bgColor="bg-red-50 border border-gray-200"
             iconColor="text-red-500"
-            subtitle={`${stats.activeCourses.total} total courses`}
+            subtitle={`${stats.publishedCourses.total} total courses`}
           />
           <StatCard
             label="Certificates Issued"
             value={stats.totalCertificates.value.toLocaleString()}
-            change={stats.totalCertificates.change}
-            trend={stats.totalCertificates.trend}
+            {...growthProps(stats.totalCertificates)}
             icon={Award}
             bgColor="bg-red-50 border border-gray-200"
             iconColor="text-red-500"
@@ -305,8 +312,7 @@ export default function AdminDashboard() {
           <StatCard
             label="Total Enrollments"
             value={stats.totalEnrollments.value.toLocaleString()}
-            change={stats.totalEnrollments.change}
-            trend={stats.totalEnrollments.trend}
+            {...growthProps(stats.totalEnrollments)}
             icon={TrendingUp}
             bgColor="bg-red-50 border border-gray-200"
             iconColor="text-red-500"
@@ -343,25 +349,6 @@ export default function AdminDashboard() {
         <div className="md:col-span-2 bg-white rounded-xl border border-gray-200 p-6">
           <h3 className="font-medium tracking-tight text-gray-900 mb-4">Recent Activity</h3>
           <ActivityFeed activities={activity} loading={loading} />
-        </div>
-      </div>
-
-      {/* System Status */}
-      <div className="bg-white rounded-xl border border-gray-200 p-6">
-        <h3 className="font-medium tracking-tight text-gray-900 mb-4">System Status</h3>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="flex items-center justify-between p-3 bg-gray-50 border border-gray-200 rounded-xl">
-            <span className="text-sm text-gray-600">Database</span>
-            <span className="px-3 py-1 bg-green-50 text-green-700 border border-green-100 text-xs font-medium rounded-full">Healthy</span>
-          </div>
-          <div className="flex items-center justify-between p-3 bg-gray-50 border border-gray-200 rounded-xl">
-            <span className="text-sm text-gray-600">Authentication</span>
-            <span className="px-3 py-1 bg-green-50 text-green-700 border border-green-100 text-xs font-medium rounded-full">Active</span>
-          </div>
-          <div className="flex items-center justify-between p-3 bg-gray-50 border border-gray-200 rounded-xl">
-            <span className="text-sm text-gray-600">API</span>
-            <span className="px-3 py-1 bg-green-50 text-green-700 border border-green-100 text-xs font-medium rounded-full">Online</span>
-          </div>
         </div>
       </div>
     </div>
