@@ -48,7 +48,7 @@ export default function QuestionsAdminPage() {
       const { data: { user } } = await supabase.auth.getUser()
 
       if (!user) {
-        router.push('/login')
+        router.push('/auth/login?redirect=/admin/sabiquiz/questions')
         return
       }
 

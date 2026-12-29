@@ -8,6 +8,8 @@ import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { toast } from '@/components/ui/toast'
 import {
   BookOpen,
   Plus,
@@ -291,6 +293,10 @@ export default function ProgramDetailPage() {
   const [showAddCourseModal, setShowAddCourseModal] = useState(false)
   const [openCourseMenu, setOpenCourseMenu] = useState<string | null>(null)
   const [removingCourse, setRemovingCourse] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [details, setDetails] = useState({ name: '', description: '' })
+  const [savingDetails, setSavingDetails] = useState(false)
+  const [detailsError, setDetailsError] = useState('')
 
   const fetchProgram = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -382,6 +388,49 @@ export default function ProgramDetailPage() {
       }
     } catch (err) {
       console.error('Error fetching program courses:', err)
+    }
+  }
+
+  const startEditing = () => {
+    if (!program) return
+    setDetails({ name: program.name, description: program.description || '' })
+    setDetailsError('')
+    setEditing(true)
+  }
+
+  const saveDetails = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingDetails(true)
+    setDetailsError('')
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) {
+        router.push(`/auth/login?redirect=/institution/programs/${programId}`)
+        return
+      }
+
+      const name = details.name.trim()
+      const description = details.description.trim() || null
+      const res = await fetch(`/api/programs/${programId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ name, description }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.error || 'Failed to save the program')
+      }
+
+      setProgram((shown) => (shown ? { ...shown, name, description } : shown))
+      setEditing(false)
+      toast.success('Program updated')
+    } catch (err) {
+      setDetailsError(err instanceof Error ? err.message : 'Failed to save the program')
+    } finally {
+      setSavingDetails(false)
     }
   }
 
@@ -519,11 +568,50 @@ export default function ProgramDetailPage() {
                   </span>
                 )}
               </div>
-              <h1 className="text-2xl sm:text-3xl font-medium text-gray-900 mb-2 tracking-tight">{program.name}</h1>
-              {(program.short_description || program.description) && (
-                <p className="text-gray-600 max-w-2xl text-sm sm:text-base leading-relaxed">
-                  {program.short_description || program.description}
-                </p>
+              {editing ? (
+                <form onSubmit={saveDetails} className="max-w-2xl space-y-4 bg-white border border-gray-200 rounded-xl p-5">
+                  {detailsError && (
+                    <p role="alert" className="text-sm text-red-700">{detailsError}</p>
+                  )}
+                  <div>
+                    <label htmlFor="program-name" className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+                    <Input
+                      id="program-name"
+                      required
+                      minLength={2}
+                      maxLength={200}
+                      value={details.name}
+                      onChange={(e) => setDetails({ ...details, name: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="program-description" className="block text-sm font-medium text-gray-700 mb-1">Description</label>
+                    <Textarea
+                      id="program-description"
+                      rows={5}
+                      maxLength={5000}
+                      value={details.description}
+                      onChange={(e) => setDetails({ ...details, description: e.target.value })}
+                    />
+                  </div>
+                  <div className="flex gap-3">
+                    <Button type="submit" size="sm" className="bg-red-600 hover:bg-red-700 text-white" disabled={savingDetails}>
+                      {savingDetails ? 'Saving...' : 'Save'}
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setEditing(false)} disabled={savingDetails}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <h1 className="text-2xl sm:text-3xl font-medium text-gray-900 mb-2 tracking-tight">{program.name}</h1>
+                  {(program.short_description || program.description) && (
+                    <p className="text-gray-600 max-w-2xl text-sm sm:text-base leading-relaxed">
+                      {program.short_description || program.description}
+                    </p>
+                  )}
+                </>
               )}
               {(program.start_date || program.end_date) && (
                 <div className="flex items-center gap-2 mt-3">
@@ -535,11 +623,11 @@ export default function ProgramDetailPage() {
               )}
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
-              <Link href={`/institution/programs/${programId}/edit`}>
-                <Button className="bg-red-600 hover:bg-red-700 text-white shadow-sm gap-2">
+              {!editing && (
+                <Button className="bg-red-600 hover:bg-red-700 text-white shadow-sm gap-2" onClick={startEditing}>
                   <Edit className="w-4 h-4" />Edit Program
                 </Button>
-              </Link>
+              )}
             </div>
           </div>
         </div>

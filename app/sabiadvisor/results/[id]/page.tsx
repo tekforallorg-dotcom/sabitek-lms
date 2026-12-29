@@ -94,7 +94,7 @@ export default function ResultsPage({ params }: { params: Promise<{ id: string }
     if (!authLoading && user) {
       fetchResult()
     } else if (!authLoading && !user) {
-      router.push('/login')
+      router.push(`/auth/login?redirect=/sabiadvisor/results/${id}`)
     }
   }, [authLoading, user, id])
 
