@@ -4,7 +4,9 @@ import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
-import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import PageWait from '@/components/shell/PageWait'
+import shell from '@/components/shell/shell.module.css'
+import { homeStore } from '@/lib/instructor-home/client'
 import { MessageCircleQuestion, Send } from 'lucide-react'
 
 interface InstructorQuestion {
@@ -102,6 +104,8 @@ export default function InstructorQuestionsPage() {
             : q
         )
       )
+      // The count in the menu and the sentence on the home page.
+      homeStore.reload()
       setDrafts((prev) => {
         const next = { ...prev }
         delete next[questionId]
@@ -116,29 +120,16 @@ export default function InstructorQuestionsPage() {
 
   if (loading || dataLoading) {
     return (
-      <SabiPageLoader text="Loading questions..." />
+      <PageWait title="Questions" text="Opening questions" />
     )
   }
 
   const visible = questions.filter((q) => (filter === 'unanswered' ? !q.answer : true))
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <section className="relative overflow-hidden border-b border-gray-200">
-        <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9">
-          <p className="text-xs font-medium uppercase tracking-[0.2em] text-red-600 mb-2">
-            Questions
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-medium tracking-tight text-gray-900 mb-1">
-            Learner{' '}
-            <span className="font-serif italic text-red-600">
-              questions
-            </span>
-          </h1>
-          <p className="text-sm text-gray-500">
-            Answer once - every learner in the lesson benefits.
-          </p>
+    <div className={shell.page}>
+      <h1 className={shell.h1}>Questions</h1>
+      <p className={shell.support}>Answer once, and every learner in the lesson can read it.</p>
 
           {/* Filter pills */}
           <div className="flex items-center gap-2 p-1 bg-gray-50 border border-gray-200 rounded-full w-fit mt-5">
@@ -159,11 +150,9 @@ export default function InstructorQuestionsPage() {
               </button>
             ))}
           </div>
-        </div>
-      </section>
 
       {/* List */}
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-8">
+      <div className="max-w-3xl py-7 sm:py-8">
         {visible.length === 0 ? (
           <div className="text-center py-16">
             <div className="w-16 h-16 mx-auto bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center mb-4">

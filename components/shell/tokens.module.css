@@ -1,0 +1,64 @@
+/*
+ * The shell's design tokens, and the only place its colours are written.
+ * Rules: docs/design-rules.md, "The shell". Contrast is against white.
+ */
+.tokens {
+  --paper: #ffffff;
+  --margin: #f6f6ef;
+  --wash: #ebf2ef; /* the selected row or column */
+  --ink: #132c30; /* 14.7:1 */
+  --ink-2: #4c6060; /* 6.7:1 */
+  --red: #dc2626; /* the one main action, and the opening. Nothing else */
+  --red-pressed: #9f2130; /* 7.7:1, also error text */
+  --confirmed: #006553; /* 7.0:1 */
+  --attention: #854a00; /* 7.1:1, words */
+  --attention-mark: #b96a00; /* 4.2:1, marks only */
+  --focus: #1550aa; /* keyboard focus only */
+  --graphite: #738482; /* 3.9:1, meaningful thin strokes and field borders */
+  --hairline: #d4dad6; /* separators that carry no meaning by themselves */
+
+  --radius-mark: 3px;
+  --radius: 6px;
+  --radius-layer: 12px;
+  /* For a layer that really covers something. Nothing else casts a shadow. */
+  --layer-shadow: 0 10px 28px rgb(19 44 48 / 0.14);
+
+  --reveal: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --enter: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --advance: 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --inset: 40px;
+  --top: 64px;
+
+  font-family: var(--font-shell), system-ui, 'Segoe UI', Roboto, Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+  color-scheme: light;
+}
+
+@media (min-width: 1441px) {
+  .tokens {
+    --inset: 48px;
+  }
+}
+
+@media (max-width: 1279px) {
+  .tokens {
+    --inset: 28px;
+  }
+}
+
+@media (max-width: 1023px) {
+  .tokens {
+    --inset: 20px;
+    --top: 56px;
+  }
+}
+
+@media (max-width: 359px) {
+  .tokens {
+    --inset: 16px;
+  }
+}

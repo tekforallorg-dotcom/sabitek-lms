@@ -6,6 +6,7 @@ import ReactMarkdown from 'react-markdown'
 import { useAuth } from '@/hooks/useAuth'
 import { authFetch } from '@/lib/auth-fetch'
 import { supabase } from '@/lib/supabase'
+import { returnFocusFromSabiBot, takeSabiBotRequest } from '@/lib/sabibot-control'
 import LearningStats from './learning-stats'
 
 interface Message {
@@ -25,7 +26,14 @@ const LANGUAGES = [
   { value: 'igbo', label: 'Igbo', flag: '🇳🇬' },
 ]
 
-export default function SabiBot() {
+interface SabiBotProps {
+  /** Show the floating button. Off where the page has its own SabiBot button. */
+  launcher?: boolean
+  /** Goes up by one each time that button is pressed. */
+  openRequest?: number
+}
+
+export default function SabiBot({ launcher = true, openRequest = 0 }: SabiBotProps) {
   const { user } = useAuth()
   const [isOpen, setIsOpen] = useState(false)
   const [isMinimized, setIsMinimized] = useState(false)
@@ -112,6 +120,13 @@ export default function SabiBot() {
       }
     }
   }, [user?.id])
+
+  // After the effect above, which closes the panel when the person changes.
+  useEffect(() => {
+    if (!user?.id || !takeSabiBotRequest()) return
+    setIsOpen(true)
+    setIsMinimized(false)
+  }, [openRequest, user?.id])
 
   const loadUserProfile = async () => {
     if (!user?.id) return
@@ -576,7 +591,7 @@ What would you like to learn today?`
   return (
     <>
       {/* Floating Chat Button - Animated Robot Head */}
-      <button
+      {launcher && <button
         onClick={() => setIsOpen(true)}
         className={`${
           isOpen ? 'scale-0 pointer-events-none' : 'scale-100'
@@ -631,10 +646,12 @@ What would you like to learn today?`
             <span className="relative inline-flex rounded-full h-3 w-3 bg-green-500 border-2 border-white"></span>
           </span>
         </div>
-      </button>
+      </button>}
 
       {/* Chat Widget: single floating panel on every screen size */}
       <div
+        // Closed, the panel is only transparent: keep the keyboard out of it.
+        inert={!isOpen}
         className={`fixed z-50 inset-x-3 bottom-3 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-[380px] flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white transition-all duration-300 origin-bottom-right ${
  isOpen
  ? 'opacity-100 translate-y-0 scale-100'
@@ -711,6 +728,7 @@ What would you like to learn today?`
               onClick={() => {
                 setIsOpen(false)
                 setIsMinimized(false)
+                returnFocusFromSabiBot()
               }}
               className="p-2 hover:bg-white/15 rounded-lg transition-colors cursor-pointer"
               aria-label="Close"

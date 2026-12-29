@@ -1,5 +1,5 @@
-import RouteGuard from '@/components/auth/RouteGuard'
+import InstructorGuard from '@/components/auth/InstructorGuard'
 
 export default function InstructorLayout({ children }: { children: React.ReactNode }) {
-  return <RouteGuard require="instructor">{children}</RouteGuard>
+  return <InstructorGuard>{children}</InstructorGuard>
 }

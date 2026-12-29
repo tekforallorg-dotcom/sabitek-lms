@@ -1,6 +1,9 @@
 'use client'
+import { useState, useSyncExternalStore } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
+import { isShellRoute } from '@/lib/shell-routes'
+import { sabiBotRequests, sabiBotRequestsOnServer, subscribeToSabiBot } from '@/lib/sabibot-control'
 import Header from '@/components/layout/header'
 import Footer from '@/components/layout/footer'
 
@@ -16,6 +19,14 @@ export default function ConditionalLayout({ children }: { children: ReactNode })
   const isAdminRoute = pathname?.startsWith('/admin')
   const isAuthRoute = pathname?.startsWith('/auth')
   const showPublicLayout = !isAdminRoute && !isAuthRoute
+  // These pages bring their own menu and top bar, and have no public footer.
+  const inShell = isShellRoute(pathname)
+  const botRequests = useSyncExternalStore(subscribeToSabiBot, sabiBotRequests, sabiBotRequestsOnServer)
+  // In the shell a named button opens the chat, so its code loads on request.
+  // Once a page has shown it, it stays, and a conversation survives the move.
+  const wantsBot = !inShell || botRequests > 0
+  const [keepBot, setKeepBot] = useState(wantsBot)
+  if (wantsBot && !keepBot) setKeepBot(true)
 
   if (!showPublicLayout) {
     return (
@@ -27,13 +38,11 @@ export default function ConditionalLayout({ children }: { children: ReactNode })
   }
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <Header />
-      <main className="flex-grow">
-        {children}
-      </main>
-      <Footer />
-      <SabiBot />
+    <div className={inShell ? undefined : 'min-h-screen flex flex-col'}>
+      {!inShell && <Header />}
+      {inShell ? children : <main className="flex-grow">{children}</main>}
+      {!inShell && <Footer />}
+      {keepBot && <SabiBot launcher={!inShell} openRequest={botRequests} />}
       <Toaster />
     </div>
   )
