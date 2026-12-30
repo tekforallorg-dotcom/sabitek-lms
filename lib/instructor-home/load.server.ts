@@ -207,6 +207,8 @@ async function listOf(viewer: Viewer, rows: CourseRow[]): Promise<CourseList> {
           .in('lessons.course_id', ids)
           // A quiz without a question is not one to a learner.
           .neq('questions', '[]')
+          // Some are stored as text inside the json (see parseQuizQuestions).
+          .neq('questions', '"[]"')
           .then(mustCount)
       )
     ),

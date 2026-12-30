@@ -48,7 +48,7 @@ export default function Header() {
 
 
   // As the route guard has it: a school's instructor can have another platform role.
-  const isInstructor = userProfile?.role === 'instructor' || homeRoute === '/instructor'
+  const isInstructor = userProfile?.role === 'instructor' || userProfile?.is_super_admin || homeRoute === '/instructor'
 
   const handleLogout = async () => {
     try {

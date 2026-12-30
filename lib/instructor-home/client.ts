@@ -54,8 +54,8 @@ export interface HomeSnapshot {
   opening: string | null
   status: Status
   /**
-   * How many refusals there have been. A page that holds records of its own
-   * (the questions) starts again from nothing each time this goes up.
+   * Goes up at every refusal, and whenever a course leaves the list. A page that
+   * holds records of its own (the questions) starts again from nothing each time.
    */
   refusals: number
 }
@@ -71,8 +71,6 @@ const EMPTY: HomeSnapshot = {
   status: 'loading',
   refusals: 0,
 }
-/** Two parts of one page asking at the same moment ask once. Coming back to the page always asks. */
-const FRESH_MS = 2_000
 const REMEMBER = 'sabitek-instructor-course'
 
 interface Deps {
@@ -87,9 +85,17 @@ export function createHomeStore({ request, storage }: Deps) {
   // Goes up when somebody signs in or out: a refusal is acted on for as long
   // as the person it was sent to is here, and not after.
   let visit = 0
-  const list = { latest: 0, asking: false, at: 0 }
+  /**
+   * Every request takes the next number, so any two answers can be told older
+   * from newer however they arrive. Both kinds of answer bring a course list,
+   * and `listFrom` is the number of the one that is held: a list asked for
+   * before it is never used.
+   */
+  let asked = 0
+  let listFrom = 0
+  const list = { latest: 0, asking: false }
   /** `about`: the course the latest request named, or null when the server is to choose. */
-  const register = { latest: 0, asking: false, at: 0, about: null as string | null }
+  const register = { latest: 0, asking: false, about: null as string | null }
   const byCourse = new Map<string, HomeSelected>()
   const listeners = new Set<() => void>()
 
@@ -117,12 +123,16 @@ export function createHomeStore({ request, storage }: Deps) {
     }
   }
 
-  /** Not signed in any more, or the account is closed: nothing may stay. */
-  function forgetAll() {
-    list.latest++
-    register.latest++
+  /** Nothing on its way may be used, and nothing is held. */
+  function empty() {
+    listFrom = list.latest = register.latest = ++asked
     list.asking = register.asking = false
     byCourse.clear()
+  }
+
+  /** Not signed in any more, or the account is closed: nothing may stay. */
+  function forgetAll() {
+    empty()
     set({ ...EMPTY, person, refusals: snapshot.refusals, status: 'denied', listStatus: 'denied' })
   }
 
@@ -137,31 +147,35 @@ export function createHomeStore({ request, storage }: Deps) {
   function forgetCourse(courseId: string) {
     byCourse.delete(courseId)
     if (remembered() === courseId) remember(null)
-    // A list on its way was put together before this, and may still have it.
-    list.latest++
-    list.asking = false
-    // The figures over all courses had this one in them.
-    if (snapshot.courses?.some((course) => course.id === courseId)) {
-      set({ courses: snapshot.courses.filter((course) => course.id !== courseId), questions: null, setup: null })
-    }
+    // Any list asked for before this may still have it.
+    listFrom = ++asked
+    set({
+      courses: snapshot.courses?.filter((course) => course.id !== courseId) ?? null,
+      // The figures over all courses had this one in them.
+      questions: null,
+      setup: null,
+      listStatus: 'loading',
+    })
     const onItsWay = register.asking && (register.about === null || register.about === courseId)
     if (snapshot.selected?.course.id === courseId || snapshot.opening === courseId || onItsWay) {
       set({ selected: null, opening: null, status: 'loading' })
       loadRegister(null)
-    } else if (register.asking) {
-      // Another course's register: the list that comes with it is as old.
-      loadRegister(register.about)
     } else {
       loadList()
     }
   }
 
-  /** The list says which courses are theirs now. Learners of any other course are not kept. */
-  function keepOnly(courses: CourseList['courses']) {
-    const theirs = new Set(courses.map((course) => course.id))
+  const isListed = (courseId: string) => !!snapshot.courses?.some((course) => course.id === courseId)
+
+  /** The newest list says which courses are theirs. Nothing is kept about any other. */
+  function takeList(answer: CourseList, number: number) {
+    listFrom = number
+    const theirs = new Set(answer.courses.map((course) => course.id))
     for (const id of byCourse.keys()) if (!theirs.has(id)) byCourse.delete(id)
     const last = remembered()
     if (last && !theirs.has(last)) remember(null)
+    const lost = snapshot.courses?.some((course) => !theirs.has(course.id))
+    set({ ...answer, listStatus: 'ready', refusals: snapshot.refusals + (lost ? 1 : 0) })
   }
 
   function refused(refusal: Refusal, courseId: string | null) {
@@ -171,7 +185,7 @@ export function createHomeStore({ request, storage }: Deps) {
   }
 
   async function loadList(): Promise<void> {
-    const mine = ++list.latest
+    const mine = (list.latest = ++asked)
     const during = visit
     list.asking = true
     let answer: CourseList | null = null
@@ -183,24 +197,25 @@ export function createHomeStore({ request, storage }: Deps) {
     } catch {
       // Told apart below: no answer.
     }
+    if (during !== visit) return
+    if (mine === list.latest) list.asking = false
     // A refusal counts even when something newer has been asked since.
-    if (refusal && during === visit) return refused(refusal, null)
-    if (mine !== list.latest) return
-    list.asking = false
-    if (!answer) return set({ listStatus: 'failed' })
-    list.at = Date.now()
-    keepOnly(answer.courses)
-    const gone = (id?: string | null) => !!id && !answer.courses.some((course) => course.id === id)
-    if (gone(snapshot.selected?.course.id) || gone(snapshot.opening)) {
-      set({ ...answer, listStatus: 'ready', selected: null, opening: null, status: 'loading' })
+    if (refusal) return refused(refusal, null)
+    if (mine < listFrom) return
+    if (!answer) {
+      if (mine === list.latest) set({ listStatus: 'failed' })
+      return
+    }
+    takeList(answer, mine)
+    const shown = snapshot.selected?.course.id ?? snapshot.opening
+    if (shown && !isListed(shown)) {
+      set({ selected: null, opening: null, status: 'loading' })
       loadRegister(null)
-    } else {
-      set({ ...answer, listStatus: 'ready' })
     }
   }
 
   async function loadRegister(courseId: string | null): Promise<void> {
-    const mine = ++register.latest
+    const mine = (register.latest = ++asked)
     const during = visit
     register.asking = true
     register.about = courseId
@@ -213,21 +228,33 @@ export function createHomeStore({ request, storage }: Deps) {
     } catch {
       // Told apart below: no answer.
     }
+    if (during !== visit) return
     if (mine === register.latest) register.asking = false
-    if (refusal && during === visit) return refused(refusal, courseId)
+    if (refusal) return refused(refusal, courseId)
     if (mine !== register.latest) return
-    if (!answer) return set({ status: 'failed' })
-    const { selected, ...rest } = answer
-    keepOnly(rest.courses)
+    if (!answer) {
+      set({ status: 'failed' })
+      // The courses do not wait for the learners.
+      if (snapshot.listStatus !== 'ready' && !list.asking) loadList()
+      return
+    }
+    const { selected, ...newList } = answer
+    if (mine > listFrom) {
+      takeList(newList, mine)
+    } else if (selected && !isListed(selected.course.id)) {
+      // A newer list does not have this course any more.
+      set({ selected: null, opening: null, status: 'loading' })
+      return loadRegister(null)
+    }
     if (selected) byCourse.set(selected.course.id, selected)
-    register.at = list.at = Date.now()
-    // It carries a newer list than any request still on its way.
-    list.latest++
-    list.asking = false
-    set({ ...rest, listStatus: 'ready', selected, opening: null, status: 'ready' })
+    set({ selected, opening: null, status: 'ready' })
   }
 
-  /** Ask now: "Try again", or something on the page has changed. */
+  /**
+   * Ask now: a page that shows this was opened, or "Try again". What is held
+   * stays on screen meanwhile. Always asked, even if a request is on its way:
+   * that one may be from before a course was changed on another page.
+   */
   function reload(what: 'list' | 'register') {
     if (!person) return
     if (what === 'list') {
@@ -241,7 +268,7 @@ export function createHomeStore({ request, storage }: Deps) {
 
   /** Whatever is on its way was counted before the change that calls this: ask again. */
   function askAgainForWhatIsComing() {
-    register.at = 0
+    listFrom = ++asked
     if (register.asking) loadRegister(register.about)
     else if (list.asking) loadList()
   }
@@ -259,21 +286,8 @@ export function createHomeStore({ request, storage }: Deps) {
       if (userId === person) return
       person = userId
       visit++
-      list.latest++
-      register.latest++
-      list.asking = register.asking = false
-      list.at = register.at = 0
-      byCourse.clear()
+      empty()
       set({ ...EMPTY, person, refusals: snapshot.refusals })
-    },
-    /** A page that shows this was opened: get it, or a fresh copy behind what is there. */
-    need(what: 'list' | 'register') {
-      const part = what === 'list' ? list : register
-      if (part.asking) return
-      // A register on its way brings the list with it, but it can fail or be
-      // overtaken: that is only worth waiting for when there is a list already.
-      if (what === 'list' && register.asking && snapshot.courses) return
-      if (Date.now() - part.at > FRESH_MS) reload(what)
     },
     reload,
     /** Show another course: at once if it was open before, and fresh either way. */
@@ -308,7 +322,6 @@ export function createHomeStore({ request, storage }: Deps) {
      * with the register when there is one, because Home's sentence uses it.
      */
     recount() {
-      register.at = 0
       if (register.asking) loadRegister(register.about)
       else if (snapshot.selected) loadRegister(snapshot.selected.course.id)
       else loadList()

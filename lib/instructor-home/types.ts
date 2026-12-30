@@ -75,7 +75,7 @@ export interface SetupStep {
   optional?: boolean
 }
 
-/** What the menu, the search and the course list need. No learner is in it. */
+/** What the course cards and the choice of course need. No learner is in it. */
 export interface CourseList {
   courses: HomeCourse[]
   /** Unanswered questions across all of the instructor's courses; null when they could not be counted. */

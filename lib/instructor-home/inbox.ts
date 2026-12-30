@@ -100,7 +100,7 @@ export function recounted(
   if (!held) return held
   const next = withCounts(withoutAnswered(held, page, asOf, writing), page)
   const shown = next.questions.filter((question) => question.answer === null && !question.gone).length
-  return next.after === null && next.waiting > shown ? addPage(held, page) : next
+  return next.after === null && next.waiting > shown ? addPage(next, page) : next
 }
 
 export function addAnswer(

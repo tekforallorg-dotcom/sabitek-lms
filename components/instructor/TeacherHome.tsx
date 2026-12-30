@@ -26,17 +26,14 @@ export default function TeacherHome() {
   const failed = status === 'failed' && !selected
 
   useEffect(() => {
-    homeStore.need('register')
+    homeStore.reload('register')
   }, [])
-  useEffect(() => {
-    if (failed) homeStore.need('list')
-  }, [failed])
 
   const name = userProfile?.full_name?.trim().split(/\s+/)[0]
   const known = name && !name.includes('@') ? name : null
   const retry = () => homeStore.reload('register')
 
-  if (status === 'denied' || (failed && !courses && listStatus === 'failed')) {
+  if (status === 'denied' || (failed && !courses?.length && listStatus === 'failed')) {
     return (
       <div className="min-h-screen bg-gray-50">
         <div role="alert" className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -59,15 +56,16 @@ export default function TeacherHome() {
   }
 
   const loading = status === 'loading' && !selected
-  if (!courses) return <SabiPageLoader text="Opening your dashboard..." />
+  // Having no course is said only when the server has said it.
+  const none = courses?.length === 0 && listStatus === 'ready'
+  if (!courses || (courses.length === 0 && !none)) return <SabiPageLoader text="Opening your dashboard..." />
 
-  // Known to have no course, and not merely still on the way.
-  const ready = selected !== null || (status === 'ready' && courses.length === 0)
+  const ready = selected !== null || none
   const lead = ready ? plainLead(selected, questions) : null
   const nobodyYet = courses.every((course) => course.learners === 0)
   const about = selected?.course.id ?? opening
   const title = selected?.course.title ?? courses.find((course) => course.id === about)?.title ?? null
-  const showPupils = (selected?.learners.length ?? 0) > 0 || !nobodyYet
+  const showPupils = selected ? selected.learners.length > 0 || !nobodyYet : courses.length > 0
 
   const press = async () => {
     setNote(null)
@@ -108,7 +106,7 @@ export default function TeacherHome() {
             </>
           )}
         </h1>
-        {status === 'failed' && selected && (
+        {status === 'failed' && ready && (
           <div role="alert" className="mb-6 flex flex-wrap items-center gap-x-4 rounded-xl border border-gray-200 bg-white px-5 py-2 text-base text-gray-700">
             This may be out of date. We could not get the latest.
             <button

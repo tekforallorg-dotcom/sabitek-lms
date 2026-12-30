@@ -304,6 +304,14 @@ describe('what is held on the Questions page', () => {
     expect(kept?.questions.map(({ id }) => id)).toEqual(['q1', 'q2'])
   })
 
+  it('adds a new question without bringing back one answered elsewhere', () => {
+    // As reproduced in review.
+    const held = addAnswer(addPage(null, page([1, 2], null, { waiting: 2 })), 'q2', sent('Mine'))
+    const after = recounted(held, page([3], null, { waiting: 1, answered: 2 }), new Set(['q1', 'q2']))
+    expect(after).toMatchObject({ waiting: 1, answered: 2 })
+    expect(after?.questions.map(({ id }) => id)).toEqual(['q2', 'q3'])
+  })
+
   it('does not drop a question that stands after what the page covers', () => {
     const held = addPage(addPage(null, page([1, 2], 'two')), page([3, 4], null))
     const after = recounted(held, page([1, 2], 'two'), new Set(['q1', 'q2', 'q3', 'q4']))
@@ -404,7 +412,7 @@ describe('the browser’s copy', () => {
   const signIn = async (deps: ReturnType<typeof server>, storage = memory()) => {
     const store = createHomeStore({ request: deps.request, storage: () => storage })
     store.start('mariam')
-    store.need('register')
+    store.reload('register')
     await settle()
     return store
   }
@@ -417,7 +425,7 @@ describe('the browser’s copy', () => {
     const storage = memory({ 'sabitek-instructor-course': 'mariam c2' })
     const store = await signIn(deps, storage)
     store.start('bola')
-    store.need('register')
+    store.reload('register')
     await settle()
     expect(deps.asked()).toEqual(['/api/instructor/home?courseId=c2', '/api/instructor/home'])
   })
@@ -483,7 +491,7 @@ describe('the browser’s copy', () => {
     const slow = slowServer()
     const store = createHomeStore({ request: slow.request, storage: () => memory() })
     store.start('mariam')
-    store.need('register')
+    store.reload('register')
     await slow.answer('/home', reply(200, homeFor('c1')))
     store.choose('c2')
     await slow.answer('c2', reply(200, homeFor('c2')))
@@ -512,7 +520,7 @@ describe('the browser’s copy', () => {
       const slow = slowServer()
       const store = createHomeStore({ request: slow.request, storage: () => storage })
       store.start('mariam')
-      store.need('register')
+      store.reload('register')
       store.refused('course', 'c1')
       await slow.answer('/home', reply(200, homeFor('c1')))
       expect(names(store)).toEqual([])
@@ -541,7 +549,7 @@ describe('the browser’s copy', () => {
     const { store, answer } = await openBoth()
     store.choose('c1')
     store.start('bola')
-    store.need('register')
+    store.reload('register')
     await answer('c1', accountClosed())
     expect(store.getSnapshot()).toMatchObject({ person: 'bola', status: 'loading' })
   })
@@ -555,14 +563,14 @@ describe('the browser’s copy', () => {
     expect(store.getSnapshot().refusals).toBe(before + 2)
   })
 
-  it('never leaves the Courses page waiting for a register', async () => {
-    // As reproduced in review: Courses opened while the first register loads,
+  it('never leaves the courses waiting for a register', async () => {
+    // As reproduced in review: Questions opened while the first register loads,
     // which then fails.
     const slow = slowServer()
     const store = createHomeStore({ request: slow.request, storage: () => null })
     store.start('mariam')
-    store.need('register')
-    store.need('list')
+    store.reload('register')
+    store.reload('list')
     await slow.answer('/home', reply(500))
     await slow.answer('/courses', reply(200, listOnly))
     expect(store.getSnapshot()).toMatchObject({ status: 'failed', listStatus: 'ready' })
@@ -614,11 +622,58 @@ describe('the browser’s copy', () => {
     expect(names(store)).toEqual(['Learner of c2'])
   })
 
+  it('never lets an older answer overrule a newer list, in whatever order they come', async () => {
+    // As reproduced in review: c1 is given to somebody else between the first
+    // register being read and the list being read.
+    for (const order of [['/courses', '/home'], ['/home', '/courses']]) {
+      const slow = slowServer()
+      const store = createHomeStore({ request: slow.request, storage: () => null })
+      store.start('mariam')
+      store.reload('register')
+      store.reload('list')
+      for (const path of order) {
+        await slow.answer(path, reply(200, path === '/home' ? homeFor('c1') : { ...listOnly, courses: [course({ id: 'c2' })] }))
+      }
+      expect(names(store)).toEqual([])
+      expect(store.getSnapshot().courses?.map(({ id }) => id)).toEqual(['c2'])
+      // It asks for one of theirs instead, and a fault there brings nothing back.
+      await slow.answer('/home', reply(500))
+      expect(store.getSnapshot()).toMatchObject({ selected: null, status: 'failed' })
+      expect(slow.waiting).toEqual([])
+    }
+  })
+
+  it('tells the Questions page when a course has left the list', async () => {
+    const deps = server()
+    const store = await signIn(deps)
+    const before = store.getSnapshot().refusals
+    store.reload('list')
+    await settle()
+    expect(store.getSnapshot().refusals).toBe(before)
+    deps.on.list = () => reply(200, { ...listOnly, courses: [] })
+    deps.on.register = () => reply(200, { ...homeFor('c1'), courses: [], selected: null })
+    store.reload('list')
+    await settle()
+    expect(store.getSnapshot().refusals).toBe(before + 1)
+  })
+
+  it('says it does not know, not "no course", when the last course is refused and nothing else loads', async () => {
+    const deps = server()
+    deps.on.register = () => reply(200, { ...homeFor('c1'), courses: [course({ id: 'c1' })] })
+    const store = await signIn(deps)
+    deps.on.register = (id) => (id ? notTheirCourse() : reply(500))
+    deps.on.list = () => reply(500)
+    store.reload('register')
+    await settle()
+    await settle()
+    expect(store.getSnapshot()).toMatchObject({ courses: [], selected: null, status: 'failed', listStatus: 'failed' })
+  })
+
   it('sends every request as the person it is for', async () => {
     const deps = server()
     const store = await signIn(deps)
     store.start('bola')
-    store.need('register')
+    store.reload('register')
     await settle()
     expect(deps.request.mock.calls.map((call) => (call as unknown[])[1])).toEqual(['mariam', 'bola'])
   })
@@ -645,7 +700,7 @@ describe('the browser’s copy', () => {
     const deps = server()
     deps.on.register = () => reply(500)
     const store = await signIn(deps)
-    store.need('list')
+    store.reload('list')
     await settle()
     expect(store.getSnapshot()).toMatchObject({ status: 'failed', listStatus: 'ready' })
     expect(store.getSnapshot().courses).toHaveLength(2)
@@ -658,20 +713,22 @@ describe('the browser’s copy', () => {
       storage: () => null,
     })
     store.start('mariam')
-    store.need('register')
+    store.reload('register')
     store.start(null)
     finish(reply(200, homeFor('c1')))
     await settle()
     expect(store.getSnapshot()).toMatchObject({ person: null, selected: null, courses: null })
   })
 
-  it('shows a course opened before at once, and does not ask twice in a row', async () => {
+  it('shows a course opened before at once, and asks again behind it', async () => {
     const deps = server()
     const storage = memory()
     const store = await signIn(deps, storage)
-    store.need('register')
-    store.need('list')
-    expect(deps.request).toHaveBeenCalledTimes(1)
+    // Coming back to a page always asks: a course may have been published meanwhile.
+    store.reload('register')
+    expect(names(store)).toEqual(['Learner of c1'])
+    expect(deps.request).toHaveBeenCalledTimes(2)
+    await settle()
     store.choose('c2')
     expect(store.getSnapshot()).toMatchObject({ opening: 'c2', selected: null })
     await settle()

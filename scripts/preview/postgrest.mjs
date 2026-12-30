@@ -77,7 +77,7 @@ function filter(text) {
   const passes = {
     eq: (value) => String(value) === arg,
     // A json column is compared as json.
-    neq: (value) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value)) !== arg,
+    neq: (value) => (value !== null && /^[[{"]/.test(arg) ? JSON.stringify(value) : String(value)) !== arg,
     is: (value) => (arg === 'null' ? value == null : String(value) === arg),
     in: (value) => list.has(String(value)),
     gt: (value) => value != null && String(value) > arg,

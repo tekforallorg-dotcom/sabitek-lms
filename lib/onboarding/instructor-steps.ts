@@ -44,7 +44,7 @@ export function instructorSteps(facts: {
     {
       key: 'first_learner',
       label: 'Get your first learner',
-      description: 'Share the course link',
+      description: 'Invite them when your course is ready',
       href: '/instructor',
       done: facts.learners > 0,
     },

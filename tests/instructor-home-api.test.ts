@@ -298,9 +298,11 @@ describe('the getting-started steps', () => {
       ((await ask(list, people.empty.id)).body as CourseList).setup?.find(({ key }) => key === 'add_quiz')
     expect(await step()).toMatchObject({ done: true, optional: true })
     const kept = quizzes.map((quiz) => quiz.questions)
-    quizzes.forEach((quiz) => Object.assign(quiz, { questions: [] }))
     try {
-      expect((await step())?.done).toBe(false)
+      for (const nothing of [[], '[]']) {
+        quizzes.forEach((quiz) => Object.assign(quiz, { questions: nothing }))
+        expect((await step())?.done).toBe(false)
+      }
     } finally {
       quizzes.forEach((quiz, n) => Object.assign(quiz, { questions: kept[n] }))
     }

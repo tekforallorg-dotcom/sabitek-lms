@@ -43,7 +43,7 @@ export default function Questions() {
   const answered = params.get('show') === 'answered'
 
   useEffect(() => {
-    homeStore.need('list')
+    homeStore.reload('list')
   }, [])
 
   const show = useCallback(
@@ -92,24 +92,29 @@ export default function Questions() {
           </select>
         </label>
       )}
-      {listStatus === 'failed' && !courses && (
+      {listStatus === 'failed' && (
         <p role="alert" className="mb-6 text-base text-gray-700">
-          We could not load the names of your courses.{' '}
+          We could not load your list of courses.{' '}
           <button type="button" className={textButton} onClick={() => homeStore.reload('list')}>
             Try again
           </button>
         </p>
       )}
       {/* Another person, course or list is another inbox, and so is the same one
-          after a refusal of any kind: nothing carries over. */}
-      <List
-        key={`${user?.id} ${courseId} ${answered} ${refusals}`}
-        courseId={courseId}
-        severalCourses={!courses || options.length > 2}
-        answered={answered}
-        onAnswered={(next) => show({ course: courseId, answered: next })}
-        onRefused={() => show({ course: null, answered })}
-      />
+          after a refusal of any kind, or once a course is no longer theirs:
+          nothing carries over. It waits for the courses, so that a course that
+          goes away while it is read is noticed. */}
+      {!courses && listStatus === 'loading' ? (
+        <Opening />
+      ) : (
+        <List
+          key={`${user?.id} ${courseId} ${answered} ${refusals} ${courses !== null}`}
+          courseId={courseId}
+          answered={answered}
+          onAnswered={(next) => show({ course: courseId, answered: next })}
+          onRefused={() => show({ course: null, answered })}
+        />
+      )}
     </Page>
   )
 }
@@ -122,15 +127,22 @@ function Page({ children }: { children: React.ReactNode }) {
   )
 }
 
+function Opening() {
+  return (
+    <>
+      <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">Questions</h1>
+      <SabiLoader text="Opening questions..." className="py-16" />
+    </>
+  )
+}
+
 function List({
   courseId,
-  severalCourses,
   answered,
   onAnswered,
   onRefused,
 }: {
   courseId: string | null
-  severalCourses: boolean
   answered: boolean
   onAnswered: (answered: boolean) => void
   onRefused: () => void
@@ -146,15 +158,27 @@ function List({
     refused.current = onRefused
   }, [onRefused])
 
+  // An answer that comes after this inbox has gone (another person, course or
+  // page) changes nothing and asks for nothing.
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
+
   const load = useCallback(
     async (after: string | null) => {
       const countsHold = onTheWay.mark()
       try {
         const page = await fetchInbox(courseId, answered, after)
+        if (!here.current) return
         const counts = countsHold()
         setInbox((held) => addPage(after ? held : null, page, counts))
         setState('ready')
       } catch (error) {
+        if (!here.current) return
         const problem = error instanceof RequestError ? error : null
         // This course is not theirs, or not there: the page shows what is.
         if (courseId && problem && (problem.refusal === 'course' || [400, 404].includes(problem.status))) {
@@ -188,15 +212,10 @@ function List({
         </div>
       )
     }
-    return (
-      <>
-        <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">Questions</h1>
-        <SabiLoader text="Opening questions..." className="py-16" />
-      </>
-    )
+    return <Opening />
   }
 
-  const waiting = inbox.questions.filter((question) => !question.answer)
+  const waiting = inbox.questions.filter((question) => !question.answer && !question.gone)
   const open = chosen === undefined ? waiting[0]?.id : chosen
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
@@ -217,6 +236,7 @@ function List({
     onTheWay.sending()
     const result = await sendAnswer(id, course.id, text)
     onTheWay.settled()
+    if (!here.current) return result
     // Refused: this list is on its way out (see the key above).
     if (result.kind === 'refused') return result
     if (result.kind !== 'failed') {
@@ -257,10 +277,13 @@ function List({
             <li key={question.id}>
               <Question
                 question={question}
-                showCourse={!courseId && severalCourses}
+                showCourse={!courseId}
                 open={question.id === open}
                 onOpen={(value) => setChosen(value ? question.id : null)}
                 onSend={(text) => send(question, text)}
+                onDiscard={() =>
+                  setInbox((held) => held && { ...held, questions: held.questions.filter(({ id }) => id !== question.id) })
+                }
               />
             </li>
           ))}
@@ -294,10 +317,9 @@ function heading(inbox: HeldInbox, oldest: string | null): { title: string; supp
           : 'Everything your learners have asked has an answer.',
     }
   }
-  const shared = 'Your answer is shown to everyone in the lesson.'
   return {
     title: inbox.waiting === 1 ? '1 question to answer.' : `${inbox.waiting} questions to answer.`,
-    support: oldest ? `The first was asked ${onDate(oldest)}. ${shared}` : shared,
+    support: oldest ? `The first was asked ${onDate(oldest)}.` : 'Choose “To answer” to see them.',
   }
 }
 
@@ -319,12 +341,14 @@ function Question({
   open,
   onOpen,
   onSend,
+  onDiscard,
 }: {
   question: HeldQuestion
   showCourse: boolean
   open: boolean
   onOpen: (open: boolean) => void
   onSend: (text: string) => Promise<AnswerResult>
+  onDiscard: () => void
 }) {
   const { user } = useAuth()
   const { id, name, answer, answeredAt, outcome } = question
@@ -386,10 +410,30 @@ function Question({
           <div className="mt-4 space-y-2 whitespace-pre-wrap rounded-xl bg-gray-50 p-4 text-base text-gray-900">
             <p>{answer}</p>
             {outcome ? (
-              <Outcome outcome={outcome} />
+              <>
+                <Outcome outcome={outcome} />
+                {outcome === 'too-late' && text.trim() && <Kept text={text} />}
+              </>
             ) : (
               <p className="text-base text-gray-600">Answered{answeredAt ? ` ${onDate(answeredAt)}` : ''}</p>
             )}
+          </div>
+        ) : question.gone ? (
+          <div className="mt-4 space-y-2 rounded-xl bg-gray-50 p-4 text-base text-gray-900">
+            <p className="font-medium text-amber-700">
+              This question has been answered or removed somewhere else.
+            </p>
+            <Kept text={text} />
+            <button
+              type="button"
+              className={textButton}
+              onClick={() => {
+                drafts.delete(draftKey)
+                onDiscard()
+              }}
+            >
+              Remove it from this list
+            </button>
           </div>
         ) : open ? (
           <form className="mt-4" onSubmit={send}>
@@ -439,6 +483,16 @@ function Question({
         )}
       </div>
     </article>
+  )
+}
+
+/** What somebody wrote and did not get to send: theirs to copy. */
+function Kept({ text }: { text: string }) {
+  return (
+    <>
+      <p className="text-gray-600">You wrote this. You can copy it:</p>
+      <p className="whitespace-pre-wrap">{text}</p>
+    </>
   )
 }
 

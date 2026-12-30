@@ -114,7 +114,7 @@ export function plainLead(selected: HomeSelected | null, waiting: number | null 
     return course.school
       ? lead({
           title: 'Your course is ready.',
-          support: `Your ${words.many} join ${named} with their class link. Ask your school for it.`,
+          support: `Ask your school how your ${words.many} will join ${named}.`,
           button: 'Open the course',
           action: 'course',
           picture: 'invite',
