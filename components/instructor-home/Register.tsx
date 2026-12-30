@@ -1,19 +1,20 @@
 'use client'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import shell from '@/components/shell/shell.module.css'
 import { plainDate } from '@/lib/instructor-home/dates'
-import { columnGap } from '@/lib/instructor-home/picture'
+import { columnGap, type Span } from '@/lib/instructor-home/picture'
 import { matches } from '@/lib/instructor-home/search'
 import {
   FILTERS,
+  groupName,
   isRetrying,
   nextStep,
   stateInWords,
   type CourseSurvey,
-  type RegisterFilter,
 } from '@/lib/instructor-home/states'
 import type { HomeLearner, HomeSelected, LessonState } from '@/lib/instructor-home/types'
 import type { View } from './Home'
+import LessonWindow, { type Window } from './LessonWindow'
 import type { Measure } from './measure'
 import css from './home.module.css'
 
@@ -27,6 +28,7 @@ interface Props {
   rows: HomeLearner[]
   survey: CourseSurvey
   size: Measure
+  window: Window
   view: View
   openLearner: string | null
   heading: React.RefObject<HTMLHeadingElement | null>
@@ -37,7 +39,7 @@ interface Props {
 
 /** The course register: every learner by name, a mark for each lesson, and what comes next. */
 export default function Register(props: Props) {
-  const { selected, rows, survey, size, view, openLearner, heading, onView, onLearner, onResults } = props
+  const { selected, rows, survey, size, window, view, openLearner, heading, onView, onLearner, onResults } = props
   const { lessons, words } = selected
   const { lesson, filter, query, page } = view
 
@@ -61,16 +63,11 @@ export default function Register(props: Props) {
 
   // Shorter words on a phone, so the whole line of filters fits across it.
   const label = (long: string, short: string) => (size.narrow ? short : long)
-  const filters: [RegisterFilter, string, number][] =
-    lesson < 0
-      ? []
-      : [
-          ['all', 'All', rows.length],
-          ['done', label('Completed', 'Done'), survey.done[lesson]],
-          ['retry', 'Try again', survey.retry[lesson]],
-          ['ready', 'Ready', survey.ready[lesson]],
-          ['earlier', label('Earlier lessons', 'Earlier'), survey.earlier[lesson]],
-        ]
+  const groups = (['all', 'past', 'retry', 'next', 'earlier'] as const).map((group) => ({
+    group,
+    name: groupName(group, lesson, size.narrow),
+    people: group === 'all' ? rows.length : (survey[group][lesson] ?? 0),
+  }))
 
   return (
     <section className={css.register} aria-labelledby="register-title">
@@ -83,20 +80,20 @@ export default function Register(props: Props) {
             Results for lesson {lesson + 1}
           </button>
         )}
-        {filters.length > 0 && rows.length > 1 && (
+        {lesson >= 0 && rows.length > 1 && (
           <div className={css.filters} role="group" aria-label={`Show by lesson ${lesson + 1}`}>
-            {!size.narrow && <span className={css.filterLead}>At lesson {lesson + 1}:</span>}
-            {filters
-              .filter(([key, , n]) => key === 'all' || n > 0)
-              .map(([key, text, n]) => (
+            {!size.narrow && <span className={css.filterLead}>At lesson {lesson + 1}</span>}
+            {groups
+              .filter(({ group, people }) => group === 'all' || people > 0)
+              .map(({ group, name, people }) => (
                 <button
-                  key={key}
+                  key={group}
                   type="button"
-                  aria-pressed={filter === key || (filter === 'waiting' && (key === 'retry' || key === 'ready'))}
-                  onClick={() => onView({ filter: key, page: 0 })}
+                  aria-pressed={filter === group || (filter === 'waiting' && (group === 'retry' || group === 'next'))}
+                  onClick={() => onView({ filter: group, page: 0 })}
                 >
                   <span>
-                    {text} {n}
+                    {name}: {people}
                   </span>
                 </button>
               ))}
@@ -111,7 +108,7 @@ export default function Register(props: Props) {
             <Mark state="d" /> {label('Completed', 'Done')}
           </span>
           <span>
-            <Mark state="o" /> {label('Ready to begin', 'Ready')}
+            <Mark state="o" /> {label('Next lesson', 'Next')}
           </span>
           <span>
             <Mark state="r" /> {label('Needs another try', 'Try again')}
@@ -142,13 +139,20 @@ export default function Register(props: Props) {
           </button>
         </p>
       ) : size.narrow ? (
-        <NarrowTable rows={shown} lessons={lessons} words={words} lesson={lesson} onLearner={onLearner} />
+        <NarrowTable
+          rows={shown}
+          lessons={lessons}
+          words={words}
+          span={window.span}
+          lesson={lesson}
+          onLearner={onLearner}
+        />
       ) : (
         <WideTable
-          key={size.windows.map(({ to }) => to).join()}
           rows={shown}
           selected={selected}
           size={size}
+          window={window}
           lesson={lesson}
           openLearner={openLearner}
           onLearner={onLearner}
@@ -187,6 +191,7 @@ function WideTable({
   rows,
   selected,
   size,
+  window,
   lesson,
   openLearner,
   onLearner,
@@ -195,55 +200,22 @@ function WideTable({
   rows: HomeLearner[]
   selected: HomeSelected
   size: Measure
+  window: Window
   lesson: number
   openLearner: string | null
   onLearner: (id: string) => void
   onResults: (lesson: number) => void
 }) {
   const { lessons, words, course } = selected
-  const { windows, column } = size
-  const windowOf = (i: number) => Math.max(0, windows.findIndex(({ from, to }) => i >= from && i < to))
-
-  // The window follows the lesson being looked at, until it is turned by hand.
-  const [turned, setTurned] = useState<{ for: number; window: number } | null>(null)
-  const index = Math.min(turned?.for === lesson ? turned.window : windowOf(lesson), Math.max(0, windows.length - 1))
-  const { from, to } = windows[index] ?? { from: 0, to: 0 }
+  const { column } = size
+  const { from, to } = window.span
   const columns = lessons.slice(from, to)
-  const names = [...new Set(columns.map((item) => item.module ?? 'Lessons outside a module'))]
   const gap = columnGap(column)
 
   return (
     <>
-      {windows.length > 1 && (
-        <div className={css.window}>
-          <p>
-            <span className={shell.strong}>
-              Lessons {from + 1} to {to}
-            </span>{' '}
-            <span className={shell.quiet}>
-              of {lessons.length} · {names.length > 2 ? `${names[0]} to ${names[names.length - 1]}` : names.join(', ')}
-            </span>
-          </p>
-          <div className={css.turns}>
-            <button
-              type="button"
-              className={shell.textButton}
-              disabled={index === 0}
-              onClick={() => setTurned({ for: lesson, window: index - 1 })}
-            >
-              Earlier lessons
-            </button>
-            <button
-              type="button"
-              className={shell.textButton}
-              disabled={index === windows.length - 1}
-              onClick={() => setTurned({ for: lesson, window: index + 1 })}
-            >
-              Later lessons
-            </button>
-          </div>
-        </div>
-      )}
+      {/* When the shape is in windows as well, the control stands over the shape. */}
+      {!size.shapeInWindows && <LessonWindow lessons={lessons} window={window} />}
       <table className={css.table}>
         <caption className={shell.srOnly}>
           {course.title}: where each {words.one} is, lesson by lesson
@@ -316,12 +288,15 @@ function NarrowTable({
   rows,
   lessons,
   words,
+  span,
   lesson,
   onLearner,
 }: {
   rows: HomeLearner[]
   lessons: HomeSelected['lessons']
   words: HomeSelected['words']
+  /** The lessons on the line: all of them, or the window the shape shows. */
+  span: Span
   lesson: number
   onLearner: (id: string) => void
 }) {
@@ -349,10 +324,10 @@ function NarrowTable({
             <tr>
               <td colSpan={2}>
                 <span className={css.line} role="img" aria-label={`${done} of ${lessons.length} lessons completed`}>
-                  {lessons.map((item, i) => (
+                  {lessons.slice(span.from, span.to).map((item, i) => (
                     <span
                       key={item.id}
-                      className={`${css.mark} ${MARK_CLASS[learner.states[i] as LessonState]} ${i === lesson ? css.lineHere : ''}`}
+                      className={`${css.mark} ${MARK_CLASS[learner.states[span.from + i] as LessonState]} ${span.from + i === lesson ? css.lineHere : ''}`}
                     />
                   ))}
                 </span>

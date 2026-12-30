@@ -9,7 +9,8 @@
  *
  *   d  done      lesson completed, and its quiz (if it has one) passed
  *   r  retry     quiz attempted, pass still required
- *   o  open      open to the learner, with something still to do
+ *   o  open      next in the course's own order, with something still to do. It
+ *                says nothing about access, which a programme can still hold back
  *   l  locked    an earlier lesson or quiz comes first
  *
  * A learner can have more than one r or o: a quiz added to a lesson they had

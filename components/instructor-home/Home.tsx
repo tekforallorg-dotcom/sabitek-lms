@@ -13,6 +13,7 @@ import { sortByName, sortByProgress, surveyCourse, type RegisterFilter } from '@
 import type { HomeCourse, HomeSelected, SetupStep } from '@/lib/instructor-home/types'
 import ClassShape from './ClassShape'
 import Detail from './Detail'
+import type { Window } from './LessonWindow'
 import Picker from './Picker'
 import RecentChanges from './RecentChanges'
 import Register from './Register'
@@ -166,6 +167,18 @@ function CourseView({
     [width, lessons]
   )
 
+  // The window follows the lesson being looked at, until it is turned by hand.
+  const [turned, setTurned] = useState<{ for: number; index: number } | null>(null)
+  const { windows } = size
+  const holding = Math.max(0, windows.findIndex(({ from, to }) => lesson >= from && lesson < to))
+  const index = Math.min(turned?.for === lesson ? turned.index : holding, Math.max(0, windows.length - 1))
+  const window: Window = {
+    span: windows[index] ?? { from: 0, to: lessons.length },
+    index,
+    count: windows.length,
+    onTurn: (to) => setTurned({ for: lesson, index: to }),
+  }
+
   return (
     <div ref={box} className={css.courseView}>
       {width > 0 && (
@@ -178,11 +191,15 @@ function CourseView({
               survey={survey}
               size={size}
               width={width}
+              window={window}
               lesson={lesson}
               filter={filter}
-              onLesson={(i) =>
-                onView({ lesson: i, filter: i === lesson && filter === 'waiting' ? 'all' : 'waiting', page: 0 })
-              }
+              onLesson={(i) => {
+                // Nobody there: the column is marked, and everyone stays listed.
+                const somebody = survey.retry[i] + survey.next[i] > 0
+                const again = i === lesson && filter === 'waiting'
+                onView({ lesson: i, filter: somebody && !again ? 'waiting' : 'all', page: 0 })
+              }}
               onLearner={(id) => open({ learner: id })}
             />
           )}
@@ -191,6 +208,7 @@ function CourseView({
             rows={byName}
             survey={survey}
             size={size}
+            window={window}
             view={view}
             openLearner={params.get('learner')}
             heading={heading}

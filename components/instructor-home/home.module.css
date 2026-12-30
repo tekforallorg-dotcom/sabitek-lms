@@ -877,6 +877,12 @@ p.course {
   color: var(--confirmed);
 }
 
+.tooLate {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--attention);
+}
+
 .reply {
   max-width: 640px;
   margin-top: 16px;

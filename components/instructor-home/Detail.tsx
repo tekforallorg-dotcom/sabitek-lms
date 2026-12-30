@@ -6,7 +6,7 @@ import { Icon } from '@/components/shell/icons'
 import shell from '@/components/shell/shell.module.css'
 import { fetchLearner, fetchLesson } from '@/lib/instructor-home/client'
 import { plainDate } from '@/lib/instructor-home/dates'
-import { nextStep, stateInWords, surveyCourse } from '@/lib/instructor-home/states'
+import { groupName, nextStep, stateInWords, surveyCourse } from '@/lib/instructor-home/states'
 import type { HomeLearner, HomeSelected, LearnerDetail, LessonDetail, LessonState } from '@/lib/instructor-home/types'
 import css from './home.module.css'
 
@@ -195,9 +195,9 @@ function Lesson({ index, selected }: { index: number; selected: HomeSelected }) 
   const [loaded, retry] = useDetail<LessonDetail>(() => fetchLesson(course.id, lesson.id))
   const survey = surveyCourse(learners, lessons.length)
   const facts: [string, number][] = [
-    ['Completed', survey.done[index]],
+    [groupName('past', index), survey.past[index]],
     ['Need another try', survey.retry[index]],
-    ['Ready to begin', survey.ready[index]],
+    ['Have it next', survey.next[index]],
     ['On earlier lessons', survey.earlier[index]],
   ]
   const results = loaded.state === 'ready' ? loaded.data : null

@@ -82,7 +82,7 @@ learners and an instructor can see where they stopped.
 | Mark | Meaning |
 |---|---|
 | Solid dark stroke | Lesson completed, and its quiz passed if it has one |
-| Open U | Ready to begin |
+| Open U | Next lesson, not completed yet |
 | Open U with an amber dot | Quiz tried, needs another try |
 | Hairline | Not open yet |
 | Red U | The one lesson the page is about |
@@ -90,6 +90,10 @@ learners and an instructor can see where they stopped.
 Which mark a learner gets is decided once, in `lib/instructor-home/states.ts`,
 from the same `lib/lesson-gating.ts` the lesson pages use. Every mark also says
 what it means in words to a screen reader, and is never colour alone.
+
+The register measures the course's own lessons, not access. No word on it says
+that a learner is ready or that a lesson is open to them: a programme can still
+keep a course closed, and only the learner's own record knows.
 
 ## The rules
 

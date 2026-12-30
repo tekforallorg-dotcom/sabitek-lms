@@ -11,7 +11,9 @@ import type { HomeLearner, LessonState } from './types'
  *
  * Order and unlocking come from lib/lesson-gating.ts, the same rules the
  * lesson pages and the database use. Nothing here decides who may open what;
- * it only names the result for the instructor.
+ * it only names the result for the instructor. It is about this course's own
+ * lessons, not about access: a programme can still keep a learner out, so the
+ * words here say what comes next and never that it is open to them.
  */
 
 export interface LearnerFacts {
@@ -69,26 +71,48 @@ export const isPast = (learner: HomeLearner, lesson: number) => place(learner) >
 /** This lesson is the learner's place. */
 export const isWaiting = (learner: HomeLearner, lesson: number) => learner.next === lesson
 export const isRetry = (learner: HomeLearner, lesson: number) => isWaiting(learner, lesson) && isRetrying(learner)
-export const isReady = (learner: HomeLearner, lesson: number) => isWaiting(learner, lesson) && !isRetrying(learner)
+export const isNext = (learner: HomeLearner, lesson: number) => isWaiting(learner, lesson) && !isRetrying(learner)
 export const isEarlier = (learner: HomeLearner, lesson: number) => place(learner) < lesson
 
-export type RegisterFilter = 'all' | 'done' | 'retry' | 'ready' | 'waiting' | 'earlier'
+export type RegisterFilter = 'all' | 'past' | 'retry' | 'next' | 'waiting' | 'earlier'
 
-/** The filters over the register. Every learner is in exactly one of done, retry, ready, earlier. */
+/** The filters over the register. Every learner is in exactly one of past, retry, next, earlier. */
 export const FILTERS: Record<RegisterFilter, (learner: HomeLearner, lesson: number) => boolean> = {
   all: () => true,
-  done: isPast,
+  past: isPast,
   retry: isRetry,
-  ready: isReady,
+  next: isNext,
   waiting: isWaiting,
   earlier: isEarlier,
 }
 
+/** What a group is called over the register and in a lesson's results. Shorter on a phone. */
+export function groupName(group: Exclude<RegisterFilter, 'waiting'>, lesson: number, short = false): string {
+  switch (group) {
+    case 'all':
+      return 'All'
+    case 'past':
+      // Not "Completed": this is where people are. Marks say what is completed.
+      return short ? `Past ${lesson + 1}` : `Past lesson ${lesson + 1}`
+    case 'retry':
+      return 'Try again'
+    case 'next':
+      return 'Next'
+    case 'earlier':
+      return short ? 'Earlier' : 'Earlier lessons'
+  }
+}
+
 export interface CourseSurvey {
-  /** Per lesson: learners past it, needing another try, ready to begin, still on an earlier lesson. */
-  done: number[]
+  /**
+   * Per lesson: learners past it, needing another try at its quiz, having it
+   * next, still on an earlier lesson. `past` is about where people are, not
+   * about marks: somebody with an older gap can have completed this lesson and
+   * be counted as on an earlier one.
+   */
+  past: number[]
   retry: number[]
-  ready: number[]
+  next: number[]
   earlier: number[]
   /** Learners who have finished every lesson. */
   finished: number
@@ -96,17 +120,17 @@ export interface CourseSurvey {
 
 export function surveyCourse(learners: HomeLearner[], lessonCount: number): CourseSurvey {
   const row = () => new Array<number>(lessonCount).fill(0)
-  const survey: CourseSurvey = { done: row(), retry: row(), ready: row(), earlier: row(), finished: 0 }
+  const survey: CourseSurvey = { past: row(), retry: row(), next: row(), earlier: row(), finished: 0 }
   for (const learner of learners) {
     if (lessonCount > 0 && learner.next < 0) survey.finished++
     for (let i = 0; i < lessonCount; i++) {
       const group = isPast(learner, i)
-        ? survey.done
+        ? survey.past
         : isEarlier(learner, i)
           ? survey.earlier
           : isRetrying(learner)
             ? survey.retry
-            : survey.ready
+            : survey.next
       group[i]++
     }
   }
@@ -154,7 +178,7 @@ export function nextStep(learner: HomeLearner): string {
 const STATE_WORDS: Record<LessonState, string> = {
   d: 'Completed',
   r: 'Needs another try at the quiz',
-  o: 'Ready to begin',
+  o: 'Next lesson, not completed yet',
   l: 'Not open yet',
 }
 
@@ -172,7 +196,9 @@ export function stateInWords(learner: HomeLearner, lesson: number): string {
  * A longer one is cut where its modules end, joining short modules together and
  * splitting a module only when it is wider than the page by itself.
  */
-export function lessonWindows(modules: (string | null)[], max: number): { from: number; to: number }[] {
+export function lessonWindows(modules: (string | null)[], most: number): { from: number; to: number }[] {
+  // Before the page has a width there is room for none: still move forward.
+  const max = Math.max(1, most)
   const total = modules.length
   if (total <= max) return total ? [{ from: 0, to: total }] : []
 

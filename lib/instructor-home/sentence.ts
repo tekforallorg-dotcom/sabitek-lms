@@ -81,7 +81,7 @@ function unshared(course: HomeSelected['course'], many: string): Pick<HomeSenten
 function courseSentence({ course, words, lessons, learners, questions }: HomeSelected): HomeSentence {
   const people = (n: number) => plural(n, words.one, words.many)
   const survey = surveyCourse(learners, lessons.length)
-  const waiting = survey.retry.map((n, i) => n + survey.ready[i])
+  const waiting = survey.retry.map((n, i) => n + survey.next[i])
   const lesson = largest(waiting)
 
   if (questions > 0) {
