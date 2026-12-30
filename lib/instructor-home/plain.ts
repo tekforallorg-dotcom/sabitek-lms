@@ -44,8 +44,8 @@ export function plainLead(selected: HomeSelected | null, waiting: number | null 
   const named = `“${course.title}”`
   const everybody = count(learners.length, words.one, words.many)
   const alone = learners.length === 1
-  // At least this course's own: they may not be in the list of all of them.
-  const questions = Math.max(waiting ?? 0, selected.questions)
+  // The figure over all courses has this one in it, and can be the newer of the two.
+  const questions = waiting ?? selected.questions
 
   if (questions > 0) {
     return lead({

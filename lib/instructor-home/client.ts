@@ -401,7 +401,14 @@ export type AnswerResult =
 
 export async function sendAnswer(questionId: string, courseId: string, answer: string): Promise<AnswerResult> {
   const visit = homeStore.visit()
-  const stillHere = () => homeStore.visit() === visit
+  const result = await postAnswer(questionId, courseId, answer, visit)
+  // Whatever came of it: an answer can be saved and word of it lost, and the
+  // dashboard may be on screen by now with figures from before.
+  if (result.kind !== 'refused' && homeStore.visit() === visit) homeStore.recount()
+  return result
+}
+
+async function postAnswer(questionId: string, courseId: string, answer: string, visit: number): Promise<AnswerResult> {
   try {
     const res = await fetchAs(homeStore.getSnapshot().person, '/api/instructor/answer-question', {
       method: 'POST',
@@ -409,13 +416,11 @@ export async function sendAnswer(questionId: string, courseId: string, answer: s
       body: JSON.stringify({ questionId, answer }),
     })
     if (res.ok) {
-      if (stillHere()) homeStore.recount()
       return { kind: 'sent', at: (await res.json()).answeredAt ?? null }
     }
     if (res.status === 409) {
       const standing = await res.json()
       if (standing.code === ALREADY_ANSWERED) {
-        if (stillHere()) homeStore.recount()
         // Sent before, and saved, though word of it never came back.
         if (standing.answer === answer) return { kind: 'sent', at: standing.answeredAt ?? null }
         return { kind: 'too-late', answer: standing.answer, at: standing.answeredAt ?? null }

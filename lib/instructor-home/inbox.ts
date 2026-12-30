@@ -94,7 +94,7 @@ export const NO_INBOX: InboxView = { inbox: null, state: 'loading', more: false 
 const stillWaiting = (questions: HeldQuestion[]) => questions.filter((q) => q.answer === null && !q.gone).length
 
 const inOrder = (a: InboxQuestion, b: InboxQuestion) =>
-  a.askedAt < b.askedAt ? -1 : a.askedAt > b.askedAt ? 1 : a.id < b.id ? -1 : 1
+  a.askedAt < b.askedAt ? -1 : a.askedAt > b.askedAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 
 export function createInbox({
   read,

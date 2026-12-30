@@ -388,15 +388,16 @@ export async function loadInstructorHome(viewer: Viewer, courseId: string | null
   }
 
   const [selected, list] = await Promise.all([chosen ? readCourse(chosen) : null, listOf(viewer, ownRows)])
-  return {
-    ...list,
-    // A super admin looking at somebody else's course sees it in the list too.
-    courses:
-      selected && !ownRows.some((course) => course.id === selected.course.id)
-        ? [selected.course, ...list.courses]
-        : list.courses,
-    selected,
+  // A super admin looking at somebody else's course: it is in the list and in the figure too.
+  if (selected && !ownRows.some((course) => course.id === selected.course.id)) {
+    return {
+      ...list,
+      courses: [selected.course, ...list.courses],
+      questions: list.questions === null ? null : list.questions + selected.questions,
+      selected,
+    }
   }
+  return { ...list, selected }
 }
 
 /**
@@ -418,8 +419,9 @@ export async function loadInbox(
   const instructorId = course?.instructor_id ?? viewer.userId
 
   const shown = Math.min(Math.max(Math.trunc(size) || INBOX_PAGE, INBOX_PAGE), INBOX_MOST)
-  const part = (from: number, to: number) => {
-    const list = supabaseAdmin
+  /** So many, after a question that has been read or from the start. */
+  const part = (many: number, after?: { created_at: string; id: string }) => {
+    let list = supabaseAdmin
       .from('lesson_questions')
       .select(
         `id, question, answer, answered_at, created_at,
@@ -429,22 +431,31 @@ export async function loadInbox(
       .in('lessons.course_id', courseIds)
       .neq('user_id', instructorId)
       .neq('users.status', DELETED)
-    return (answered ? list.not('answer', 'is', null) : list.is('answer', null))
+    list = answered ? list.not('answer', 'is', null) : list.is('answer', null)
+    if (after) {
+      const past = answered ? 'lt' : 'gt'
+      list = list.or(
+        `created_at.${past}."${after.created_at}",and(created_at.eq."${after.created_at}",id.${past}.${after.id})`
+      )
+    }
+    return list
       .order('created_at', { ascending: !answered })
       .order('id', { ascending: !answered })
-      .range(from, to)
+      .limit(many)
       .then(mustRows)
   }
-  /** One more than is shown, to know whether there are more. */
+  // One more than is shown, to know whether there are more. Each part starts
+  // after the last question of the one before, not at a row number: a question
+  // answered between the two would move every row after it.
   const read = async () => {
-    const found = new Map<string, Awaited<ReturnType<typeof part>>[number]>()
-    for (let from = 0; from <= shown; from += ROWS_AT_ONCE) {
-      const to = Math.min(from + ROWS_AT_ONCE - 1, shown)
-      const some = await part(from, to)
-      for (const row of some) found.set(row.id, row)
-      if (some.length < to - from + 1) break
+    const found = await part(Math.min(shown + 1, ROWS_AT_ONCE))
+    let latest = found.length
+    while (found.length <= shown && latest === ROWS_AT_ONCE) {
+      const next = await part(Math.min(shown + 1 - found.length, ROWS_AT_ONCE), found[found.length - 1])
+      latest = next.length
+      found.push(...next)
     }
-    return [...found.values()]
+    return found
   }
 
   const [rows, waiting, done] = await Promise.all([

@@ -693,6 +693,8 @@ describe('the one thing to do next, in plain words', () => {
     expect(plainLead(quiet, 1)).toMatchObject({ title: '1 question is waiting for your answer.', action: 'questions' })
     expect(plainLead(quiet, null).action).toBe('pupils')
     expect(plainLead({ ...quiet, questions: 2 }, null).title).toBe('2 questions are waiting for your answer.')
+    // The register could not be read again, and the newer figure says there is none.
+    expect(plainLead({ ...quiet, questions: 1 }, 0).action).toBe('pupils')
   })
 
   it('never sends learners to a lesson that is not there', () => {

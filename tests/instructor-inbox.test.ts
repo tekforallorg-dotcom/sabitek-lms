@@ -331,6 +331,16 @@ describe('the list of questions', () => {
     }
   })
 
+  it('stays as long as it was when nothing has changed', async () => {
+    const w = world(45)
+    const answers = createAnswers()
+    const box = w.open(answers)
+    await w.finish()
+    box.sync()
+    await w.finish()
+    expect(waitingIn(box)).toHaveLength(20)
+  })
+
   it('stops when it is closed, and starts again when it is opened again', async () => {
     const w = world(2)
     const answers = createAnswers()

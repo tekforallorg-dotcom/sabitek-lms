@@ -1,6 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
@@ -28,6 +26,8 @@ vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'made-up')
 vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'made-up')
 
 type Handler = (request: NextRequest) => Promise<Response>
+/** Something that happens in the database just before a request is answered. */
+let whenAsked: ((table: string, url: URL) => void) | null = null
 let home: Handler
 let list: Handler
 let questions: Handler
@@ -38,6 +38,7 @@ beforeAll(async () => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const table = url.pathname.split('/').pop()!
     calls.push(table)
+    whenAsked?.(table, url)
     if (table === broken) return Response.json({ message: 'timeout' }, { status: 500 })
     const headers = Object.fromEntries(new Headers(init?.headers).entries())
     const method = init?.method ?? 'GET'
@@ -392,6 +393,28 @@ describe('GET /api/instructor/questions', () => {
       expect(new Set(all.questions.map((question) => question.id)).size).toBe(1130)
     } finally {
       db.lesson_questions.splice(-1100)
+    }
+  })
+
+  it('misses nobody when the archive grows between two requests to the database', async () => {
+    // As reproduced in review: one more is answered after the first 1,000 are read.
+    const like = db.lesson_questions.find((row) => row.course_id === courseOf('inbox') && row.answer)!
+    const extra = (n: number, created_at: string) => ({ ...like, id: `00000011-0000-4000-9000-${String(n).padStart(12, '0')}`, created_at })
+    for (let i = 0; i < 1100; i++) db.lesson_questions.push(extra(i, '2025-01-01T00:00:00Z'))
+    let grown = false
+    whenAsked = (table, url) => {
+      if (grown || table !== 'lesson_questions' || !url.searchParams.has('or')) return
+      grown = true
+      db.lesson_questions.push(extra(5000, '2026-12-29T00:00:00Z'))
+    }
+    try {
+      const inbox = await page('inbox', '?show=answered&size=1060')
+      expect(grown).toBe(true)
+      expect(inbox.more).toBe(true)
+      expect(new Set(inbox.questions.map((question) => question.id)).size).toBe(1060)
+    } finally {
+      whenAsked = null
+      db.lesson_questions.splice(grown ? -1101 : -1100)
     }
   })
 
