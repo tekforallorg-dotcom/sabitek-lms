@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { requireActiveUser } from '@/lib/api-auth'
 import { HomeError, loadLearnerDetail, loadLessonDetail } from '@/lib/instructor-home/load.server'
 import { respond } from '@/lib/instructor-home/respond.server'
 
@@ -10,7 +11,10 @@ import { respond } from '@/lib/instructor-home/respond.server'
  * GET /api/instructor/home/detail?courseId=&lessonId=    results per question
  */
 export async function GET(request: NextRequest) {
-  return respond(request, 'this record', async (viewer) => {
+  const auth = await requireActiveUser(request)
+  if ('error' in auth) return auth.error
+
+  return respond('this record', async () => {
     const params = request.nextUrl.searchParams
     const courseId = params.get('courseId')
     const learnerId = params.get('learnerId')
@@ -19,7 +23,7 @@ export async function GET(request: NextRequest) {
       throw new HomeError('courseId and one of learnerId or lessonId required', 400)
     }
     return learnerId
-      ? loadLearnerDetail(viewer, courseId, learnerId)
-      : loadLessonDetail(viewer, courseId, lessonId!)
+      ? loadLearnerDetail(auth, courseId, learnerId)
+      : loadLessonDetail(auth, courseId, lessonId!)
   })
 }

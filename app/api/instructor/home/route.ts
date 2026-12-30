@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { requireActiveUser } from '@/lib/api-auth'
 import { loadInstructorHome } from '@/lib/instructor-home/load.server'
 import { respond } from '@/lib/instructor-home/respond.server'
 
@@ -13,7 +14,10 @@ import { respond } from '@/lib/instructor-home/respond.server'
  * admin only, checked for every id.
  */
 export async function GET(request: NextRequest) {
-  return respond(request, 'the register', (viewer) =>
-    loadInstructorHome(viewer, request.nextUrl.searchParams.get('courseId'))
+  const auth = await requireActiveUser(request)
+  if ('error' in auth) return auth.error
+
+  return respond('the register', () =>
+    loadInstructorHome(auth, request.nextUrl.searchParams.get('courseId'))
   )
 }

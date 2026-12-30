@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { requireActiveUser } from '@/lib/api-auth'
 import { loadInbox } from '@/lib/instructor-home/load.server'
 import { respond } from '@/lib/instructor-home/respond.server'
 
@@ -14,9 +15,12 @@ import { respond } from '@/lib/instructor-home/respond.server'
  *   after     where the last page ended
  */
 export async function GET(request: NextRequest) {
+  const auth = await requireActiveUser(request)
+  if ('error' in auth) return auth.error
+
   const params = request.nextUrl.searchParams
-  return respond(request, 'the questions', (viewer) =>
-    loadInbox(viewer, {
+  return respond('the questions', () =>
+    loadInbox(auth, {
       courseId: params.get('courseId'),
       answered: params.get('show') === 'answered',
       after: params.get('after'),

@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { requireActiveUser } from '@/lib/api-auth'
 import { loadCourseList } from '@/lib/instructor-home/load.server'
 import { respond } from '@/lib/instructor-home/respond.server'
 
@@ -8,5 +9,8 @@ import { respond } from '@/lib/instructor-home/respond.server'
  * instructor and their courses.
  */
 export async function GET(request: NextRequest) {
-  return respond(request, 'your courses', loadCourseList)
+  const auth = await requireActiveUser(request)
+  if ('error' in auth) return auth.error
+
+  return respond('your courses', () => loadCourseList(auth))
 }
