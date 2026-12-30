@@ -74,7 +74,7 @@ function world(count: number) {
   const send = async (answers: Answers, id: string, text: string) => {
     drafts.set(id, text)
     const result = await answers.send(id, text, post(id, text))
-    if (draftIsSpent(result.kind)) drafts.delete(id)
+    if (draftIsSpent(result!.kind)) drafts.delete(id)
     return result
   }
   const settle = () => new Promise((resolve) => setImmediate(resolve))
@@ -254,6 +254,83 @@ describe('the list of questions', () => {
     isRight(w, box, answers, false)
   })
 
+  it('knows of an answer when the page was left and opened again before it was saved', async () => {
+    // As reproduced in review. The answers belong to the visit, not to the page.
+    const w = world(2)
+    const answers = createAnswers()
+    const first = w.open(answers)
+    await w.finish()
+    void w.send(answers, 'q0001', 'Yes')
+    await w.settle()
+    first.close()
+    const second = w.open(answers)
+    await w.go('read')
+    await w.go('read arrives')
+    expect(answers.isOnTheWay('q0001')).toBe(true)
+    await w.finish()
+    isRight(w, second, answers, false)
+    expect(figures(second)).toEqual([1, 1])
+  })
+
+  it('sends one answer at a time to a question, from whichever list', async () => {
+    const w = world(1)
+    const answers = createAnswers()
+    const box = w.open(answers)
+    await w.finish()
+    void w.send(answers, 'q0001', 'One')
+    await w.settle()
+    expect(await answers.send('q0001', 'Two', async () => ({ kind: 'sent' }))).toBeNull()
+    await w.finish()
+    expect(box.get().inbox!.questions[0].answer).toBe('One')
+  })
+
+  it('says on every list why an answer did not get through', async () => {
+    const w = world(1)
+    const answers = createAnswers()
+    void answers.send('q0001', 'One', async () => ({ kind: 'failed', reason: 'No connection' }))
+    await w.settle()
+    expect(answers.problem('q0001')).toBe('No connection')
+    void w.send(answers, 'q0001', 'One')
+    expect(answers.problem('q0001')).toBeNull()
+    await w.settle()
+    await w.finish()
+  })
+
+  it('does not call a question gone because older ones have come in before it', async () => {
+    const w = world(45)
+    w.rows.slice(0, 10).forEach((row) => (row.removed = true))
+    const answers = createAnswers()
+    const box = w.open(answers)
+    await w.finish()
+    expect(waitingIn(box)).toHaveLength(20)
+    w.drafts.set('q0030', 'Half written')
+    w.rows.forEach((row) => (row.removed = false))
+    box.sync()
+    await w.go('read')
+    await w.go('read arrives')
+    expect(box.get().inbox!.questions.find((q) => q.id === 'q0030')?.gone).toBeUndefined()
+    await w.finish()
+    expect(waitingIn(box)).toContain('q0030')
+    isRight(w, box, answers, false)
+  })
+
+  it('goes on to show more after a failure, with one press', async () => {
+    const w = world(45)
+    const answers = createAnswers()
+    const box = w.open(answers)
+    await w.finish()
+    for (const again of [box.retry, box.showMore]) {
+      const shown = waitingIn(box).length
+      box.showMore()
+      await w.go('read', true)
+      expect(box.get()).toMatchObject({ state: 'failed', more: false })
+      again()
+      expect(box.get().more).toBe(true)
+      await w.finish()
+      expect(waitingIn(box)).toHaveLength(Math.min(45, shown + 20))
+    }
+  })
+
   it('stops when it is closed, and starts again when it is opened again', async () => {
     const w = world(2)
     const answers = createAnswers()
@@ -277,6 +354,8 @@ describe('the list of questions', () => {
     }
     const pick = <T,>(list: T[]) => list[Math.floor(random() * list.length)]
     for (let round = 0; round < 3000; round++) {
+      // In every other round nobody else does anything. Then it must come out right by itself.
+      const others = round % 2 === 0
       const w = world(Math.floor(random() * (2.5 * INBOX_PAGE)))
       const answers = createAnswers()
       let answered = false
@@ -288,20 +367,27 @@ describe('the list of questions', () => {
         const free = w.rows.filter((row) => row.answer === null && !row.removed)
         if (dice < 0.5 && w.steps.length) w.steps.splice(Math.floor(random() * w.steps.length), 1)[0].go(random() < 0.1)
         else if (dice < 0.65 && inbox && !answered) {
-          const open = inbox.questions.filter((q) => q.answer === null && !q.gone && !answers.isOnTheWay(q.id))
+          const open = inbox.questions.filter((q) => q.answer === null && !q.gone)
           if (open.length) {
             const id = pick(open).id
-            written.set(id, `Mine ${turn}`)
-            void w.send(answers, id, `Mine ${turn}`)
+            if (answers.isOnTheWay(id)) {
+              expect(await answers.send(id, 'Twice', async () => ({ kind: 'sent' }))).toBeNull()
+            } else {
+              written.set(id, `Mine ${turn}`)
+              void w.send(answers, id, `Mine ${turn}`)
+            }
           }
         } else if (dice < 0.75 && inbox?.more) box.showMore()
         else if (dice < 0.85) {
           box.close()
           answered = random() < 0.4
           box = w.open(answers, answered)
-        } else if (dice < 0.92 && free.length) Object.assign(pick(free), { answer: 'Theirs', answeredAt: 'now' })
-        else if (dice < 0.95 && free.length) pick(free).removed = true
-        else if (dice < 0.98) w.ask()
+        } else if (dice < 0.9 && others && free.length) Object.assign(pick(free), { answer: 'Theirs', answeredAt: 'now' })
+        else if (dice < 0.93 && others && free.length) pick(free).removed = true
+        else if (dice < 0.96 && others) {
+          const back = w.rows.filter((row) => row.removed)
+          if (back.length) pick(back).removed = false
+        } else if (dice < 0.98 && others) w.ask()
         else box.retry()
         await w.settle()
         // At every moment: nothing answered from here is asked for again.
@@ -311,8 +397,10 @@ describe('the list of questions', () => {
         }
       }
       await w.finish()
-      box.retry()
-      await w.finish()
+      if (others || box.get().state === 'failed') {
+        box.retry()
+        await w.finish()
+      }
       try {
         isRight(w, box, answers, answered)
         // Nothing written is lost: it is saved, or it is still kept.

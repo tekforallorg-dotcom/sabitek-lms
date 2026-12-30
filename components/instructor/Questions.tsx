@@ -7,12 +7,13 @@ import { useAuth } from '@/hooks/useAuth'
 import {
   RequestError,
   fetchInbox,
+  answersOfThisVisit,
   homeStore,
   sendAnswer,
   useHome,
   type AnswerResult,
 } from '@/lib/instructor-home/client'
-import { createAnswers, createInbox, draftIsSpent, NO_INBOX, type Answers, type HeldInbox, type HeldQuestion } from '@/lib/instructor-home/inbox'
+import { createInbox, draftIsSpent, NO_INBOX, type Answers, type HeldInbox, type HeldQuestion } from '@/lib/instructor-home/inbox'
 import { shortDate } from '@/lib/instructor-home/dates'
 import type { HomeCourse } from '@/lib/instructor-home/types'
 import { initials } from '@/lib/instructor-home/plain'
@@ -65,8 +66,8 @@ function QuestionsOf() {
       here.current = false
     }
   }, [])
-  // For every list on this page: an answer can be sent, and another list opened before it is saved.
-  const [answers] = useState(createAnswers)
+  // For every list, and for coming back to this page: either can be before an answer is saved.
+  const [answers] = useState(answersOfThisVisit)
   const leaveCourse = (refused: string) => {
     if (here.current && new URLSearchParams(window.location.search).get('course') === refused) {
       show({ course: null, answered })
@@ -230,10 +231,10 @@ function List({
   const open = chosen === undefined ? waiting[0]?.id : chosen
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
-  const send = async ({ id, course }: HeldQuestion, text: string): Promise<AnswerResult> => {
+  const send = async ({ id, course }: HeldQuestion, text: string): Promise<AnswerResult | null> => {
     const result = await answers.send(id, text, () => sendAnswer(id, course.id, text))
     // The next one waiting opens by itself, unless another was opened meanwhile.
-    if (result.kind === 'sent' || result.kind === 'too-late') setChosen((now) => (now === id ? undefined : now))
+    if (result?.kind === 'sent' || result?.kind === 'too-late') setChosen((now) => (now === id ? undefined : now))
     return result
   }
 
@@ -276,6 +277,8 @@ function List({
                 question={question}
                 showCourse={!courseId}
                 open={question.id === open}
+                sending={answers.isOnTheWay(question.id)}
+                notSent={answers.problem(question.id)}
                 onOpen={(value) => setChosen(value ? question.id : null)}
                 onSend={(text) => send(question, text)}
                 onDiscard={() => box.discard(question.id)}
@@ -326,6 +329,8 @@ function Question({
   question,
   showCourse,
   open,
+  sending,
+  notSent,
   onOpen,
   onSend,
   onDiscard,
@@ -333,16 +338,20 @@ function Question({
   question: HeldQuestion
   showCourse: boolean
   open: boolean
+  /** An answer to it is on its way, from this list or another. */
+  sending: boolean
+  /** Why the last one did not get through. */
+  notSent: string | null
   onOpen: (open: boolean) => void
-  onSend: (text: string) => Promise<AnswerResult>
+  onSend: (text: string) => Promise<AnswerResult | null>
   onDiscard: () => void
 }) {
   const { user } = useAuth()
   const { id, name, answer, answeredAt, outcome } = question
   const draftKey = `${user?.id} ${id}`
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '')
-  const [sending, setSending] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
+  const [empty, setEmpty] = useState(false)
+  const problem = empty ? 'Write an answer first.' : notSent
   const field = useRef<HTMLTextAreaElement>(null)
   const pressed = useRef(false)
 
@@ -363,17 +372,14 @@ function Question({
     if (sending) return
     const clean = text.trim()
     if (!clean) {
-      setProblem('Write an answer first.')
+      setEmpty(true)
       field.current?.focus()
       return
     }
-    setSending(true)
-    setProblem(null)
+    setEmpty(false)
     const result = await onSend(clean)
-    setSending(false)
-    if (result.kind === 'failed') return setProblem(result.reason)
     // Unless something newer has been written meanwhile, on another list.
-    if (draftIsSpent(result.kind) && drafts.get(draftKey)?.trim() === clean) drafts.delete(draftKey)
+    if (result && draftIsSpent(result.kind) && drafts.get(draftKey)?.trim() === clean) drafts.delete(draftKey)
   }
 
   return (

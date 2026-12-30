@@ -380,6 +380,21 @@ describe('GET /api/instructor/questions', () => {
       expect(body.questions).toBeUndefined()
     }))
 
+  it('reaches the oldest of more than one request can answer', async () => {
+    const like = db.lesson_questions.find((row) => row.course_id === courseOf('inbox') && row.answer)!
+    for (let i = 0; i < 1100; i++) {
+      db.lesson_questions.push({ ...like, id: `00000011-0000-4000-9000-${String(i).padStart(12, '0')}`, created_at: '2025-01-01T00:00:00Z' })
+    }
+    try {
+      expect(await page('inbox', '?show=answered&size=1120')).toMatchObject({ answered: 1130, more: true })
+      const all = await page('inbox', '?show=answered&size=1140')
+      expect(all.more).toBe(false)
+      expect(new Set(all.questions.map((question) => question.id)).size).toBe(1130)
+    } finally {
+      db.lesson_questions.splice(-1100)
+    }
+  })
+
   it('reads any other size as a sensible one', async () => {
     for (const size of ['0', '-5', 'x', '1e99', 'Infinity', '']) {
       const { status, body } = await ask(questions, people.inbox.id, `?size=${size}`)

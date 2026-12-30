@@ -46,8 +46,9 @@ export class HomeError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DELETED = 'soft_deleted'
-/** One request answers 1,000 rows at most, and one more than is shown is read. */
-const INBOX_MOST = 980
+/** Far more than anybody reads. The database answers 1,000 rows at a time. */
+const INBOX_MOST = 10_000
+const ROWS_AT_ONCE = 1_000
 
 const COURSE_COLUMNS =
   'id, title, slug, status, created_at, cover_image_url, instructor_id, institution_id, lessons(count), course_enrollments(count)'
@@ -416,25 +417,38 @@ export async function loadInbox(
   if (courseIds.length === 0) return { questions: [], waiting: 0, answered: 0, more: false }
   const instructorId = course?.instructor_id ?? viewer.userId
 
-  let page = supabaseAdmin
-    .from('lesson_questions')
-    .select(
-      `id, question, answer, answered_at, created_at,
-       lessons!inner(title, course_id, courses!inner(title)),
-       users!lesson_questions_user_id_fkey!inner(full_name, status)`
-    )
-    .in('lessons.course_id', courseIds)
-    .neq('user_id', instructorId)
-    .neq('users.status', DELETED)
-  page = answered ? page.not('answer', 'is', null) : page.is('answer', null)
   const shown = Math.min(Math.max(Math.trunc(size) || INBOX_PAGE, INBOX_PAGE), INBOX_MOST)
-
-  const [rows, waiting, done] = await Promise.all([
-    page
+  const part = (from: number, to: number) => {
+    const list = supabaseAdmin
+      .from('lesson_questions')
+      .select(
+        `id, question, answer, answered_at, created_at,
+         lessons!inner(title, course_id, courses!inner(title)),
+         users!lesson_questions_user_id_fkey!inner(full_name, status)`
+      )
+      .in('lessons.course_id', courseIds)
+      .neq('user_id', instructorId)
+      .neq('users.status', DELETED)
+    return (answered ? list.not('answer', 'is', null) : list.is('answer', null))
       .order('created_at', { ascending: !answered })
       .order('id', { ascending: !answered })
-      .limit(shown + 1)
-      .then(mustRows),
+      .range(from, to)
+      .then(mustRows)
+  }
+  /** One more than is shown, to know whether there are more. */
+  const read = async () => {
+    const found = new Map<string, Awaited<ReturnType<typeof part>>[number]>()
+    for (let from = 0; from <= shown; from += ROWS_AT_ONCE) {
+      const to = Math.min(from + ROWS_AT_ONCE - 1, shown)
+      const some = await part(from, to)
+      for (const row of some) found.set(row.id, row)
+      if (some.length < to - from + 1) break
+    }
+    return [...found.values()]
+  }
+
+  const [rows, waiting, done] = await Promise.all([
+    read(),
     waitingQuestions(courseIds, instructorId),
     countQuestions(courseIds, instructorId).not('answer', 'is', null).then(mustCount),
   ])

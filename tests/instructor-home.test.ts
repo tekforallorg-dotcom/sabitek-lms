@@ -640,11 +640,15 @@ describe('the browser’s copy', () => {
     expect([...storage.values.values()]).toEqual(['mariam c1'])
   })
 
-  it('counts an answered question at once', async () => {
-    const store = await signIn(server())
-    store.answered('c1')
-    expect(store.getSnapshot().questions).toBe(1)
-    expect(store.getSnapshot().selected?.questions).toBe(1)
+  it('counts an answer once, whether or not the figures had it already', async () => {
+    // As reproduced in review: saved, Home opened and read, and only then word of the answer.
+    const deps = server()
+    const store = await signIn(deps)
+    const two = { ...homeFor('c1'), questions: 2, selected: { ...registerOf('c1'), questions: 2 } }
+    deps.on.register = () => reply(200, two)
+    store.recount()
+    await settle()
+    expect(store.getSnapshot()).toMatchObject({ questions: 2, selected: { questions: 2 } })
   })
 
   it('does not count somebody else’s answer a second time, but asks', async () => {
@@ -659,12 +663,12 @@ describe('the browser’s copy', () => {
     expect(store.getSnapshot()).toMatchObject({ questions: 0, selected: { questions: 0 } })
   })
 
-  it('does not let counts from before an answer undo it', async () => {
+  it('does not use figures from before an answer', async () => {
     const { store, answer } = await openBoth()
     store.reload('register')
-    store.answered('c2')
-    await answer('c2', reply(200, homeFor('c2')))
-    expect(store.getSnapshot().questions).toBe(1)
+    store.recount()
+    await answer('c2', reply(200, { ...homeFor('c2'), questions: 9 }))
+    expect(store.getSnapshot().questions).toBe(2)
     await answer('c2', reply(200, { ...homeFor('c2'), questions: 1 }))
     expect(store.getSnapshot().questions).toBe(1)
   })

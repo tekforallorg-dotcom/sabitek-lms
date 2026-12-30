@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { useAuth, watchPerson } from '@/hooks/useAuth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { supabase } from '@/lib/supabase'
+import { createAnswers } from './inbox'
 import type { CourseList, HomeSelected, Inbox, InstructorHome } from './types'
 
 /**
@@ -280,14 +281,6 @@ export function createHomeStore({ request, storage }: Deps) {
     }
   }
 
-  /** Whatever is on its way was counted before the change that calls this: ask again. */
-  function askAgainForWhatIsComing() {
-    const listToo = listIsComing()
-    listFrom = ++asked
-    if (register.asking) loadRegister(register.about)
-    else if (listToo) loadList()
-  }
-
   return {
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -319,24 +312,14 @@ export function createHomeStore({ request, storage }: Deps) {
     },
     /** Another request (a record, the questions, an answer) was refused. */
     refused,
-    /** A question was answered here: the counts follow at once, and the register is asked for again. */
-    answered(courseId: string) {
-      const known = byCourse.get(courseId)
-      const less = (n: number) => Math.max(0, n - 1)
-      const fresh = known && { ...known, questions: less(known.questions) }
-      if (fresh) byCourse.set(courseId, fresh)
-      set({
-        questions: snapshot.questions === null ? null : less(snapshot.questions),
-        ...(fresh && snapshot.selected?.course.id === courseId && { selected: fresh }),
-      })
-      askAgainForWhatIsComing()
-    },
     /**
-     * Somebody else had answered already. Whether the counts here are from
-     * before or after that is not known, so they are asked for, not guessed:
-     * with the register when there is one, because Home's sentence uses it.
+     * A question has been answered, here or by somebody else. Whether what is
+     * held, or on its way, has it already is not known, so the figures are asked
+     * for and not guessed: with the register when there is one, because Home's
+     * sentence uses it.
      */
     recount() {
+      listFrom = ++asked
       if (register.asking) loadRegister(register.about)
       else if (snapshot.selected) loadRegister(snapshot.selected.course.id)
       else loadList()
@@ -402,6 +385,13 @@ export function fetchInbox(courseId: string | null, answered: boolean, size: num
   return ask<Inbox>(`/api/instructor/questions?${query}`, courseId)
 }
 
+let sentBy = { visit: -1, answers: createAnswers() }
+/** The answers sent since this person signed in. They outlast the page they were sent from. */
+export function answersOfThisVisit() {
+  if (sentBy.visit !== homeStore.visit()) sentBy = { visit: homeStore.visit(), answers: createAnswers() }
+  return sentBy.answers
+}
+
 export type AnswerResult =
   | { kind: 'sent'; at: string | null }
   /** Somebody had answered already: this is what stands. */
@@ -419,7 +409,7 @@ export async function sendAnswer(questionId: string, courseId: string, answer: s
       body: JSON.stringify({ questionId, answer }),
     })
     if (res.ok) {
-      if (stillHere()) homeStore.answered(courseId)
+      if (stillHere()) homeStore.recount()
       return { kind: 'sent', at: (await res.json()).answeredAt ?? null }
     }
     if (res.status === 409) {
