@@ -110,7 +110,7 @@ export default function TeacherHome() {
           <div role="alert" className="mb-6 flex flex-wrap items-center gap-x-4 rounded-xl border border-gray-200 bg-white px-5 py-2 text-base text-gray-700">
             {status === 'failed'
               ? 'This may be out of date. We could not get the latest.'
-              : 'We are still checking if your last answer was sent. The number of questions may change.'}
+              : 'We are still checking if an answer you sent was saved. The number of questions may change.'}
             <button
               type="button"
               onClick={retry}

@@ -56,11 +56,14 @@ const SHOTS = [
   // The connection drops, the dashboard is read, and only then is the answer saved
   // (on the phone it never is): the figure is not called certain until it is.
   ...[LAPTOP, PHONE].map((size) => [`questions-lost-${size[0]}`, 'lost', size, { path: '/instructor/questions', steps: [
-    `(() => { const real = window.fetch; window.fetch = async (...a) => { if (!String(a[0]).includes('answer-question')) return real(...a); if (${size === LAPTOP}) setTimeout(() => real(...a), 9000); throw new TypeError('Failed to fetch') } })()`,
+    `(() => { const real = window.fetch; window.fetch = async (...a) => { if (!String(a[0]).includes('answer-question')) return real(...a); throw new TypeError('Failed to fetch') }; sessionStorage.asked = document.querySelector('textarea').id.slice(6) })()`,
     `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'),
     `(() => { const go = [...document.querySelectorAll('a')].find((a) => a.getAttribute('href') === '/instructor'); go.click() })()`, `new Promise((r) => setTimeout(r, 3000))`,
     `(() => { for (const words of ['${size === LAPTOP ? 3 : ''} questions are waiting', 'We are still checking']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
-    ...(size === LAPTOP ? [`new Promise((r) => setTimeout(r, 30000))`, `(() => { if (!document.body.innerText.includes('2 questions are waiting') || document.body.innerText.includes('We are still checking')) throw new Error('not settled') })()`] : [])] }]),
+    // Loaded again meanwhile: still not certain.
+    `(() => { location.reload() })()`, `new Promise((r) => setTimeout(r, 2500))`,
+    `(() => { if (!document.body.innerText.includes('We are still checking')) throw new Error('forgotten when the page was loaded again') })()`,
+    ...(size === LAPTOP ? [`fetch('${DB}/rest/v1/lesson_questions?id=eq.' + sessionStorage.asked, { method: 'PATCH', body: JSON.stringify({ answer: 'Yes, it can.', answered_at: 'now' }) }).then(() => 0)`, `new Promise((r) => setTimeout(r, 31000))`, `(() => { if (!document.body.innerText.includes('2 questions are waiting') || document.body.innerText.includes('We are still checking')) throw new Error('not settled') })()`] : [])] }]),
   // 45 waiting: more is shown, and one far down is answered.
   ['questions-more-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [
     press('Show more'), `new Promise((r) => setTimeout(r, 1500))`, press('Show more'), `new Promise((r) => setTimeout(r, 1500))`,

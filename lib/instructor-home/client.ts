@@ -17,8 +17,8 @@ import type { CourseList, HomeSelected, Inbox, InstructorHome } from './types'
  * person may not see a course, its learners are gone from memory and from the
  * page, whatever happens to the next request.
  *
- * Nothing is written to the browser's storage but the id of the last chosen
- * course.
+ * Nothing is written to the browser's storage but two kinds of id: the last
+ * chosen course, and the questions whose answer may or may not be saved.
  */
 
 /**
@@ -79,6 +79,7 @@ const EMPTY: HomeSnapshot = {
   unsure: false,
 }
 const REMEMBER = 'sabitek-instructor-course'
+const DOUBTS = 'sabitek-answers-in-doubt'
 /**
  * An answer that has not been saved this long after we lost touch with it never
  * will be. The server stops working on one after 15 seconds (`maxDuration` in
@@ -110,8 +111,12 @@ export function createHomeStore({ request, storage }: Deps) {
   /** `about`: the course the latest request named, or null when the server is to choose. */
   const register = { latest: 0, asking: false, about: null as string | null }
   const byCourse = new Map<string, HomeSelected>()
-  /** Questions whose last answer may or may not be saved, each with its wait. */
-  const doubts = new Map<string, ReturnType<typeof setTimeout>>()
+  /**
+   * Questions whose last answer may or may not be saved: on its way, with no
+   * wait yet, or lost touch with, and waited for. Written down as well, because
+   * the page can be loaded again before an answer is saved.
+   */
+  const doubts = new Map<string, ReturnType<typeof setTimeout> | undefined>()
   /** Figures asked for from this number on are certain. */
   let sureFrom = 0
   const listeners = new Set<() => void>()
@@ -140,6 +145,23 @@ export function createHomeStore({ request, storage }: Deps) {
     }
   }
 
+  const doubtful = (): string[] => {
+    try {
+      const [who, ...ids] = (storage()?.getItem(DOUBTS) ?? '').split(' ')
+      return who === person ? ids : []
+    } catch {
+      return []
+    }
+  }
+  const writeDoubts = () => {
+    try {
+      if (doubts.size > 0) storage()?.setItem(DOUBTS, [person, ...doubts.keys()].join(' '))
+      else storage()?.removeItem(DOUBTS)
+    } catch {
+      // Private browsing: known until the page is loaded again.
+    }
+  }
+
   /** A list on its way that will be used when it comes. */
   const listIsComing = () => list.asking && list.latest > listFrom
 
@@ -156,6 +178,7 @@ export function createHomeStore({ request, storage }: Deps) {
   /** Not signed in any more, or the account is closed: nothing may stay. */
   function forgetAll() {
     empty()
+    writeDoubts()
     set({ ...EMPTY, person, refusals: snapshot.refusals, status: 'denied', listStatus: 'denied' })
   }
 
@@ -309,23 +332,37 @@ export function createHomeStore({ request, storage }: Deps) {
    * An answer to this question was sent. Whether what is held, or on its way,
    * has it already is not known, so the figures are asked for and not guessed:
    * with the register when there is one, because Home's sentence uses it.
-   *
-   * When it is not known either whether the answer was saved, it can be saved
-   * after these figures are read. They are marked, and asked for once more when
-   * nothing can change them any longer.
    */
-  function recount(questionId: string, known: boolean) {
-    clearTimeout(doubts.get(questionId))
-    doubts.delete(questionId)
-    if (!known) {
-      doubts.set(questionId, setTimeout(() => recount(questionId, true), SETTLED_AFTER))
-      set({ unsure: true })
-    }
+  function recount() {
     listFrom = ++asked
-    sureFrom = doubts.size > 0 ? Infinity : asked
     if (register.asking) loadRegister(register.about)
     else if (snapshot.selected) loadRegister(snapshot.selected.course.id)
     else loadList()
+  }
+
+  /**
+   * An answer to this question can be saved from now on, at any moment, so
+   * figures read meanwhile are marked. `lost`: nothing more will be heard of
+   * it, and they are asked for once more when it cannot be saved any longer.
+   */
+  function doubt(questionId: string, lost: boolean) {
+    clearTimeout(doubts.get(questionId))
+    const wait = () => {
+      settle(questionId)
+      recount()
+    }
+    doubts.set(questionId, lost ? setTimeout(wait, SETTLED_AFTER) : undefined)
+    writeDoubts()
+    sureFrom = Infinity
+    if (!snapshot.unsure) set({ unsure: true })
+  }
+
+  /** What came of it is known. Figures asked for from here on are certain, unless another is in doubt. */
+  function settle(questionId: string) {
+    clearTimeout(doubts.get(questionId))
+    doubts.delete(questionId)
+    writeDoubts()
+    if (doubts.size === 0) sureFrom = asked
   }
 
   return {
@@ -343,6 +380,8 @@ export function createHomeStore({ request, storage }: Deps) {
       visit++
       empty()
       set({ ...EMPTY, person, refusals: snapshot.refusals })
+      // From before the page was loaded, or before they signed out.
+      if (person) doubtful().forEach((questionId) => doubt(questionId, true))
     },
     reload,
     /** Show another course: at once if it was open before, and fresh either way. */
@@ -360,6 +399,8 @@ export function createHomeStore({ request, storage }: Deps) {
     /** Another request (a record, the questions, an answer) was refused. */
     refused,
     recount,
+    doubt,
+    settle,
   }
 }
 
@@ -438,12 +479,14 @@ export type AnswerResult =
 
 export async function sendAnswer(questionId: string, courseId: string, answer: string): Promise<AnswerResult> {
   const visit = homeStore.visit()
+  homeStore.doubt(questionId, false)
   const result = await postAnswer(questionId, courseId, answer, visit)
+  if (homeStore.visit() !== visit) return result
+  if (result.kind === 'failed' && result.unsure) homeStore.doubt(questionId, true)
+  else homeStore.settle(questionId)
   // Whatever came of it: an answer can be saved and word of it lost, and the
   // dashboard may be on screen by now with figures from before.
-  if (result.kind !== 'refused' && homeStore.visit() === visit) {
-    homeStore.recount(questionId, !(result.kind === 'failed' && result.unsure))
-  }
+  if (result.kind !== 'refused') homeStore.recount()
   return result
 }
 

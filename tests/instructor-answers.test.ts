@@ -21,12 +21,27 @@ describe('what the dashboard says after an answer', () => {
     browser.signedIn = person
     homeStore.start(person)
   }
+  /** The page is loaded again: what was in memory is gone, and the browser's storage is not. */
+  const loadAgain = async () => {
+    homeStore.start(null)
+    become('mariam')
+    homeStore.reload('register')
+    await settle()
+  }
   const lost = async () => Promise.reject(new TypeError('no connection'))
   const unsure = () => homeStore.getSnapshot().unsure
   const says = () => [homeStore.getSnapshot().questions, homeStore.getSnapshot().selected?.questions]
 
   beforeEach(async () => {
     vi.useFakeTimers()
+    const stored = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+        removeItem: (key: string) => stored.delete(key),
+      },
+    })
     waiting = 3
     online = true
     vi.stubGlobal('fetch', async (path: string) => {
@@ -81,6 +96,30 @@ describe('what the dashboard says after an answer', () => {
     waiting = 1
     await settle(SETTLED_AFTER)
     expect([says(), unsure()]).toEqual([[1, 1], false])
+  })
+
+  // As reproduced in review: the page is loaded again before the answer is saved.
+  it.each([
+    ['after the connection dropped', lost],
+    ['while the answer is on its way', () => new Promise<Response>(() => {})],
+  ])('is not called certain when the page is loaded again %s', async (_, reply) => {
+    word = reply
+    void sendAnswer('q1', 'c1', 'Yes')
+    await settle()
+    await loadAgain()
+    expect([says(), unsure()]).toEqual([[3, 3], true])
+    waiting = 2
+    await settle(SETTLED_AFTER)
+    expect([says(), unsure()]).toEqual([[2, 2], false])
+    await loadAgain()
+    expect([says(), unsure()]).toEqual([[2, 2], false])
+  })
+
+  it('is nobody else’s doubt on a shared computer', async () => {
+    word = lost
+    await sendAnswer('q1', 'c1', 'Yes')
+    become('bola')
+    expect(unsure()).toBe(false)
   })
 
   it('stays uncertain until the figures have been read again', async () => {
