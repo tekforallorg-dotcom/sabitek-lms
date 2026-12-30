@@ -1,6 +1,7 @@
 'use client'
 import { useSyncExternalStore } from 'react'
 import { useAuth } from '@/hooks/useAuth'
+import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { authFetch } from '@/lib/auth-fetch'
 import type { CourseList, HomeSelected, Inbox, InstructorHome, LearnerDetail, LessonDetail } from './types'
 
@@ -19,6 +20,25 @@ import type { CourseList, HomeSelected, Inbox, InstructorHome, LearnerDetail, Le
  * course.
  */
 
+/**
+ * A "no" from the server.
+ *
+ *   person  signed out, or the account is closed: nothing may stay
+ *   course  this one course is not theirs, or is not there
+ */
+export type Refusal = 'person' | 'course'
+
+/**
+ * Which "no" this is, or null for an answer that is not one. A 403 without the
+ * course code is taken as being about the person: clearing too much is safe.
+ */
+async function refusalIn(res: Response): Promise<Refusal | null> {
+  if (res.status === 401) return 'person'
+  if (res.status !== 403) return null
+  const body = await res.json().catch(() => null)
+  return body?.code === COURSE_REFUSED ? 'course' : 'person'
+}
+
 type Status = 'loading' | 'ready' | 'failed' | 'denied'
 
 export interface HomeSnapshot {
@@ -33,6 +53,11 @@ export interface HomeSnapshot {
   /** A course that was asked for and has not arrived yet. */
   opening: string | null
   status: Status
+  /**
+   * How many refusals there have been. A page that holds records of its own
+   * (the questions) starts again from nothing each time this goes up.
+   */
+  refusals: number
 }
 
 const EMPTY: HomeSnapshot = {
@@ -44,6 +69,7 @@ const EMPTY: HomeSnapshot = {
   selected: null,
   opening: null,
   status: 'loading',
+  refusals: 0,
 }
 /** Moving between pages inside this time does not ask the server again. */
 const FRESH_MS = 15_000
@@ -57,6 +83,9 @@ interface Deps {
 export function createHomeStore({ request, storage }: Deps) {
   let snapshot = EMPTY
   let person: string | null = null
+  // Goes up when somebody signs in or out: a refusal is acted on for as long
+  // as the person it was sent to is here, and not after.
+  let visit = 0
   const list = { latest: 0, asking: false, at: 0 }
   const register = { latest: 0, asking: false, at: 0 }
   const byCourse = new Map<string, HomeSelected>()
@@ -92,36 +121,48 @@ export function createHomeStore({ request, storage }: Deps) {
     register.latest++
     list.asking = register.asking = false
     byCourse.clear()
-    set({ ...EMPTY, person, status: 'denied', listStatus: 'denied' })
+    set({ ...EMPTY, person, refusals: snapshot.refusals, status: 'denied', listStatus: 'denied' })
   }
 
-  /** This course is not theirs, or not there. Its learners go now, not when the next answer comes. */
+  /**
+   * This course is not theirs, or not there. Its learners go now, not when the
+   * next answer comes. Another course that is on screen stays as it is.
+   */
   function forgetCourse(courseId: string) {
     byCourse.delete(courseId)
     if (remembered() === courseId) remember(null)
     if (snapshot.selected?.course.id === courseId || snapshot.opening === courseId) {
       set({ selected: null, opening: null, status: 'loading' })
       loadRegister(null)
-    } else {
+    } else if (!register.asking) {
+      // The menu and the search should stop offering it.
       loadList()
     }
   }
 
+  function refused(refusal: Refusal, courseId: string | null) {
+    set({ refusals: snapshot.refusals + 1 })
+    if (refusal === 'course' && courseId) forgetCourse(courseId)
+    else forgetAll()
+  }
+
   async function loadList(): Promise<void> {
     const mine = ++list.latest
+    const during = visit
     list.asking = true
     let answer: CourseList | null = null
-    let status = 0
+    let refusal: Refusal | null = null
     try {
       const res = await request('/api/instructor/courses')
-      status = res.status
       if (res.ok) answer = await res.json()
+      else refusal = await refusalIn(res)
     } catch {
       // Told apart below: no answer.
     }
+    // A refusal counts even when something newer has been asked since.
+    if (refusal && during === visit) return refused(refusal, null)
     if (mine !== list.latest) return
     list.asking = false
-    if (status === 401 || status === 403) return forgetAll()
     if (!answer) return set({ listStatus: 'failed' })
     list.at = Date.now()
     set({ ...answer, listStatus: 'ready' })
@@ -129,25 +170,20 @@ export function createHomeStore({ request, storage }: Deps) {
 
   async function loadRegister(courseId: string | null): Promise<void> {
     const mine = ++register.latest
+    const during = visit
     register.asking = true
     let answer: InstructorHome | null = null
-    let status = 0
+    let refusal: Refusal | null = null
     try {
       const res = await request(`/api/instructor/home${courseId ? `?courseId=${courseId}` : ''}`)
-      status = res.status
       if (res.ok) answer = await res.json()
+      else refusal = courseId && [400, 404].includes(res.status) ? 'course' : await refusalIn(res)
     } catch {
       // Told apart below: no answer.
     }
+    if (mine === register.latest) register.asking = false
+    if (refusal && during === visit) return refused(refusal, courseId)
     if (mine !== register.latest) return
-    register.asking = false
-    if (status === 401 || (status === 403 && !courseId)) return forgetAll()
-    if (courseId && [400, 403, 404].includes(status)) {
-      byCourse.delete(courseId)
-      remember(null)
-      set({ selected: null, opening: null, status: 'loading' })
-      return loadRegister(null)
-    }
     if (!answer) return set({ status: 'failed' })
     const { selected, ...rest } = answer
     if (selected) byCourse.set(selected.course.id, selected)
@@ -180,18 +216,21 @@ export function createHomeStore({ request, storage }: Deps) {
     start(userId: string | null) {
       if (userId === person) return
       person = userId
+      visit++
       list.latest++
       register.latest++
       list.asking = register.asking = false
       list.at = register.at = 0
       byCourse.clear()
-      set({ ...EMPTY, person })
+      set({ ...EMPTY, person, refusals: snapshot.refusals })
     },
     /** A page that shows this was opened: get it, or a fresh copy behind what is there. */
     need(what: 'list' | 'register') {
       const part = what === 'list' ? list : register
-      // The register brings the list, so one request is enough for both.
-      if (part.asking || (what === 'list' && register.asking)) return
+      if (part.asking) return
+      // A register on its way brings the list with it, but it can fail or be
+      // overtaken: that is only worth waiting for when there is a list already.
+      if (what === 'list' && register.asking && snapshot.courses) return
       if (Date.now() - part.at > FRESH_MS) reload(what)
     },
     reload,
@@ -207,11 +246,8 @@ export function createHomeStore({ request, storage }: Deps) {
       )
       loadRegister(courseId)
     },
-    /** Another request about this course (a record, its questions) was refused. */
-    refused(status: number, courseId: string | null) {
-      if (status === 401 || !courseId) forgetAll()
-      else forgetCourse(courseId)
-    },
+    /** Another request (a record, the questions, an answer) was refused. */
+    refused,
     /** A question was answered here: the counts follow at once, and the register is asked for again. */
     answered(courseId: string) {
       const known = byCourse.get(courseId)
@@ -242,16 +278,26 @@ export function useHome(): HomeSnapshot {
 
 /** The server answered, and it was not the data. */
 export class RequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly refusal: Refusal | null
+  ) {
     super(`The server answered ${status}`)
   }
 }
 
+/** Act on a refusal at once, unless somebody else has signed in since. */
+async function act(res: Response, courseId: string | null, asker: string | null): Promise<Refusal | null> {
+  const refusal = await refusalIn(res)
+  if (refusal && homeStore.getSnapshot().person === asker) homeStore.refused(refusal, courseId)
+  return refusal
+}
+
 async function ask<T>(path: string, courseId: string | null): Promise<T> {
+  const asker = homeStore.getSnapshot().person
   const res = await authFetch(path)
-  if (res.status === 401 || res.status === 403) homeStore.refused(res.status, courseId)
-  if (!res.ok) throw new RequestError(res.status)
-  return res.json()
+  if (res.ok) return res.json()
+  throw new RequestError(res.status, await act(res, courseId, asker))
 }
 
 export const fetchLearner = (courseId: string, learnerId: string) =>
@@ -267,8 +313,15 @@ export function fetchInbox(courseId: string | null, answered: boolean, after: st
   return ask<Inbox>(`/api/instructor/questions?${query}`, courseId)
 }
 
-/** Send an answer. Null when it was saved, or the reason to show beside it. */
-export async function sendAnswer(questionId: string, courseId: string, answer: string): Promise<string | null> {
+export type AnswerResult =
+  | { kind: 'sent'; at: string | null }
+  /** Somebody had answered already: this is what stands. */
+  | { kind: 'too-late'; answer: string; at: string | null }
+  | { kind: 'refused' }
+  | { kind: 'failed'; reason: string }
+
+export async function sendAnswer(questionId: string, courseId: string, answer: string): Promise<AnswerResult> {
+  const asker = homeStore.getSnapshot().person
   try {
     const res = await authFetch('/api/instructor/answer-question', {
       method: 'POST',
@@ -277,12 +330,22 @@ export async function sendAnswer(questionId: string, courseId: string, answer: s
     })
     if (res.ok) {
       homeStore.answered(courseId)
-      return null
+      return { kind: 'sent', at: (await res.json()).answeredAt ?? null }
     }
-    if (res.status === 401 || res.status === 403) homeStore.refused(res.status, courseId)
-    if (res.status === 404) return 'This question has been removed.'
+    if (res.status === 409) {
+      const standing = await res.json()
+      if (standing.code === ALREADY_ANSWERED) {
+        homeStore.answered(courseId)
+        return { kind: 'too-late', answer: standing.answer, at: standing.answeredAt ?? null }
+      }
+    }
+    if (await act(res, courseId, asker)) return { kind: 'refused' }
+    if (res.status === 404) return { kind: 'failed', reason: 'This question has been removed.' }
   } catch {
     // No answer from the server.
   }
-  return 'Your answer was not sent. It is still here: check your connection and send it again.'
+  return {
+    kind: 'failed',
+    reason: 'Your answer was not sent. It is still here: check your connection and send it again.',
+  }
 }

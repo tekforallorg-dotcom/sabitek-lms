@@ -5,10 +5,17 @@ import PageFailed from '@/components/shell/PageFailed'
 import { Wait } from '@/components/shell/PageWait'
 import shell from '@/components/shell/shell.module.css'
 import { useAuth } from '@/hooks/useAuth'
-import { RequestError, fetchInbox, homeStore, sendAnswer, useHome } from '@/lib/instructor-home/client'
+import {
+  RequestError,
+  fetchInbox,
+  homeStore,
+  sendAnswer,
+  useHome,
+  type AnswerResult,
+} from '@/lib/instructor-home/client'
+import { addAnswer, addPage, type HeldInbox, type HeldQuestion } from '@/lib/instructor-home/inbox'
 import { shortDate } from '@/lib/instructor-home/dates'
 import { courseName } from '@/lib/instructor-home/search'
-import type { Inbox, InboxQuestion } from '@/lib/instructor-home/types'
 import Picker from './Picker'
 import css from './home.module.css'
 
@@ -21,7 +28,7 @@ const LONGEST_ANSWER = 3000
  */
 export default function Questions() {
   const { user } = useAuth()
-  const { courses, listStatus } = useHome()
+  const { courses, listStatus, refusals } = useHome()
   const params = useSearchParams()
   const pathname = usePathname()
   const courseId = params.get('course')
@@ -63,9 +70,10 @@ export default function Questions() {
           onChange={(value) => show({ course: value || null, answered })}
         />
       )}
-      {/* Another person, course or list is another inbox: nothing carries over. */}
+      {/* Another person, course or list is another inbox, and so is the same one
+          after a refusal of any kind: nothing carries over. */}
       <List
-        key={`${user?.id} ${courseId} ${answered}`}
+        key={`${user?.id} ${courseId} ${answered} ${refusals}`}
         courseId={courseId}
         severalCourses={options.length > 2}
         answered={answered}
@@ -74,10 +82,6 @@ export default function Questions() {
       />
     </div>
   )
-}
-
-interface Loaded extends Omit<Inbox, 'questions'> {
-  questions: (InboxQuestion & { justSent?: boolean })[]
 }
 
 function List({
@@ -93,7 +97,7 @@ function List({
   onAnswered: (answered: boolean) => void
   onRefused: () => void
 }) {
-  const [inbox, setInbox] = useState<Loaded | null>(null)
+  const [inbox, setInbox] = useState<HeldInbox | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   // Undefined until somebody chooses: then the first unanswered one is open.
   const [chosen, setChosen] = useState<string | null | undefined>(undefined)
@@ -106,16 +110,16 @@ function List({
     async (after: string | null) => {
       try {
         const page = await fetchInbox(courseId, answered, after)
-        setInbox((held) => {
-          if (!after || !held) return page
-          const have = new Set(held.questions.map((question) => question.id))
-          return { ...page, questions: [...held.questions, ...page.questions.filter(({ id }) => !have.has(id))] }
-        })
+        setInbox((held) => addPage(after ? held : null, page))
         setState('ready')
       } catch (error) {
-        // This course is not theirs, or not there: show what is.
-        if (courseId && error instanceof RequestError && [400, 403, 404].includes(error.status)) refused.current()
-        else setState('failed')
+        const problem = error instanceof RequestError ? error : null
+        // This course is not theirs, or not there: the page shows what is.
+        if (courseId && problem && (problem.refusal === 'course' || [400, 404].includes(problem.status))) {
+          refused.current()
+        } else {
+          setState('failed')
+        }
       }
     },
     [courseId, answered]
@@ -154,17 +158,11 @@ function List({
   const open = chosen === undefined ? waiting[0]?.id : chosen
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
-  const sent = (id: string, answer: string) => {
-    setInbox({
-      ...inbox,
-      waiting: Math.max(0, inbox.waiting - 1),
-      answered: inbox.answered + 1,
-      questions: inbox.questions.map((question) =>
-        question.id === id
-          ? { ...question, answer, answeredAt: new Date().toISOString(), justSent: true }
-          : question
-      ),
-    })
+  const settle = (id: string, text: string, result: AnswerResult) => {
+    // Refused: this list is on its way out (see the key above).
+    if (result.kind === 'refused' || result.kind === 'failed') return
+    const { kind: outcome, at } = result
+    setInbox((held) => addAnswer(held, id, { text: outcome === 'sent' ? text : result.answer, at, outcome }))
     // The next one waiting opens by itself.
     setChosen(undefined)
   }
@@ -177,10 +175,10 @@ function List({
       {inbox.waiting + inbox.answered > 0 && (
         <div className={`${css.filters} ${css.inboxFilters}`} role="group" aria-label="Show">
           <button type="button" aria-pressed={!answered} onClick={() => onAnswered(false)}>
-            <span>To answer {inbox.waiting}</span>
+            <span>To answer: {inbox.waiting}</span>
           </button>
           <button type="button" aria-pressed={answered} onClick={() => onAnswered(true)}>
-            <span>Answered {inbox.answered}</span>
+            <span>Answered: {inbox.answered}</span>
           </button>
         </div>
       )}
@@ -194,7 +192,7 @@ function List({
                 showCourse={!courseId && severalCourses}
                 open={question.id === open}
                 onOpen={(value) => setChosen(value ? question.id : null)}
-                onSent={(answer) => sent(question.id, answer)}
+                onSettled={(text, result) => settle(question.id, text, result)}
               />
             </li>
           ))}
@@ -218,7 +216,7 @@ function List({
   )
 }
 
-function heading(inbox: Loaded, oldest: string | null): { title: string; support: string } {
+function heading(inbox: HeldInbox, oldest: string | null): { title: string; support: string } {
   if (inbox.waiting === 0) {
     return {
       title: 'No questions to answer.',
@@ -252,16 +250,16 @@ function Question({
   showCourse,
   open,
   onOpen,
-  onSent,
+  onSettled,
 }: {
-  question: Loaded['questions'][number]
+  question: HeldQuestion
   showCourse: boolean
   open: boolean
   onOpen: (open: boolean) => void
-  onSent: (answer: string) => void
+  onSettled: (text: string, result: AnswerResult) => void
 }) {
   const { user } = useAuth()
-  const { id, name, answer, answeredAt, justSent } = question
+  const { id, name, answer, answeredAt, outcome } = question
   const draftKey = `${user?.id} ${id}`
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '')
   const [sending, setSending] = useState(false)
@@ -286,11 +284,11 @@ function Question({
     }
     setSending(true)
     setProblem(null)
-    const reason = await sendAnswer(id, question.course.id, clean)
+    const result = await sendAnswer(id, question.course.id, clean)
     setSending(false)
-    if (reason) return setProblem(reason)
+    if (result.kind === 'failed') return setProblem(result.reason)
     drafts.delete(draftKey)
-    onSent(clean)
+    onSettled(clean, result)
   }
 
   return (
@@ -313,8 +311,8 @@ function Question({
         {answer ? (
           <div className={css.answer}>
             <p>{answer}</p>
-            {justSent ? (
-              <Sent />
+            {outcome ? (
+              <Outcome outcome={outcome} />
             ) : (
               <p className={shell.quiet}>Answered{answeredAt ? ` ${onDate(answeredAt)}` : ''}</p>
             )}
@@ -368,14 +366,16 @@ function Question({
 }
 
 /** Said where the answer was written, and given the focus the field had. */
-function Sent() {
+function Outcome({ outcome }: { outcome: 'sent' | 'too-late' }) {
   const note = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     note.current?.focus()
   }, [])
   return (
-    <p ref={note} tabIndex={-1} className={css.sent} role="status">
-      Sent. It is in the lesson now, under the question.
+    <p ref={note} tabIndex={-1} className={outcome === 'sent' ? css.sent : css.tooLate} role="status">
+      {outcome === 'sent'
+        ? 'Sent. It is in the lesson now, under the question.'
+        : 'This question had already been answered, with the answer above. Yours was not sent.'}
     </p>
   )
 }
