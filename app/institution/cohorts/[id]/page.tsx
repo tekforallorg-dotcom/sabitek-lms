@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Input } from '@/components/ui/input'
+import { isCompletedPlace, isPlace } from '@/lib/cohorts/places'
 import { BellRing,
   Users,
   ChevronRight,
@@ -64,6 +65,8 @@ interface Cohort {
     institution_id: string
   }
   member_count: number
+  /** Over the whole cohort; the member list below is one page of it. */
+  stats?: { completed_count: number | null; average_progress: number | null }
 }
 
 interface CohortMember {
@@ -71,7 +74,9 @@ interface CohortMember {
   user_id: string
   status: string
   sponsorship: string
-  progress_pct: number
+  /** Null when it could not be loaded. */
+  progress_pct: number | null
+  completed_at: string | null
   last_activity_at?: string | null
   joined_at: string | null
   invited_at: string | null
@@ -163,6 +168,8 @@ const statusFilterOptions = [
 
 const primaryBtn = 'relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all'
 const secondaryBtn = 'bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm'
+
+const PROGRESS_MISSING = 'Progress could not be loaded.'
 
 /* ── CSV parser helper ── */
 
@@ -582,6 +589,8 @@ function CohortDetailPageContent() {
     }
   }
 
+  const progressMissing = cohort?.stats?.average_progress === null || members.some((m) => m.progress_pct === null)
+
 /* ── Export Members CSV ── */
 
   const handleExportCSV = () => {
@@ -589,7 +598,7 @@ function CohortDetailPageContent() {
       name: m.user.full_name || 'Unknown',
       email: m.user.email,
       status: m.status,
-      progress: m.progress_pct || 0,
+      progress: m.progress_pct ?? '',
       joined: m.joined_at || m.invited_at || m.applied_at || '',
     }))
 
@@ -635,7 +644,8 @@ function CohortDetailPageContent() {
 
   const isAtRisk = (m: CohortMember) =>
     m.status === 'active' &&
-    (m.progress_pct || 0) < 100 &&
+    m.progress_pct !== null &&
+    m.progress_pct < 100 &&
     (!m.last_activity_at || Date.now() - new Date(m.last_activity_at).getTime() > 14 * 24 * 60 * 60 * 1000)
 
   const [nudging, setNudging] = useState<string | null>(null)
@@ -659,7 +669,7 @@ function CohortDetailPageContent() {
 
   const filteredMembers = statusFilter === 'all'
     ? members
-    : members.filter((m) => m.status === statusFilter)
+    : members.filter((m) => (statusFilter === 'completed' ? isCompletedPlace(m) : m.status === statusFilter))
 
   const pendingCount = members.filter((m) => m.status === 'pending_approval').length
 
@@ -793,6 +803,9 @@ function CohortDetailPageContent() {
 
       {/* ── Body ── */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {progressMissing && (
+          <p role="alert" className="mb-6 text-sm text-gray-600">{PROGRESS_MISSING}</p>
+        )}
 
         {/* ── Overview Tab ── */}
         {activeTab === 'overview' && (
@@ -802,8 +815,8 @@ function CohortDetailPageContent() {
                 {[
                   { icon: Users, value: cohort.member_count ?? members.length, label: 'Members' },
                   { icon: Hash, value: cohort.seat_limit || '∞', label: 'Seat Limit' },
-                  { icon: CheckCircle, value: members.filter(m => m.status === 'completed').length, label: 'Completed' },
-                  { icon: Target, value: `${members.length > 0 ? Math.round(members.reduce((acc, m) => acc + (m.progress_pct || 0), 0) / members.length) : 0}%`, label: 'Avg Progress' },
+                  { icon: CheckCircle, value: cohort.stats?.completed_count ?? '—', label: 'Completed' },
+                  { icon: Target, value: typeof cohort.stats?.average_progress === 'number' ? `${Math.round(cohort.stats.average_progress)}%` : '—', label: 'Avg Progress' },
                 ].map((stat, i) => (
                   <div key={i} className="bg-white rounded-xl border border-gray-200 p-4">
                     <div className="w-10 h-10 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center mb-3">
@@ -999,12 +1012,12 @@ function CohortDetailPageContent() {
                               </div>
                             </td>
                             <td className="px-6 py-4">
-                              {member.status === 'active' || member.status === 'completed' ? (
+                              {isPlace(member) && member.progress_pct !== null ? (
                                 <div className="flex items-center gap-2">
                                   <div className="w-24 h-2 bg-red-50 rounded-full overflow-hidden">
-                                    <div className={`h-full rounded-full transition-all ${(member.progress_pct || 0) >= 100 ? 'bg-green-500' : 'bg-red-600'}`} style={{ width: `${member.progress_pct || 0}%` }} />
+                                    <div className={`h-full rounded-full transition-all ${member.progress_pct >= 100 ? 'bg-green-500' : 'bg-red-600'}`} style={{ width: `${member.progress_pct}%` }} />
                                   </div>
-                                  <span className="text-sm text-gray-600">{member.progress_pct || 0}%</span>
+                                  <span className="text-sm text-gray-600">{member.progress_pct}%</span>
                                 </div>
                               ) : <span className="text-sm text-gray-400">-</span>}
                             </td>

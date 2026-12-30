@@ -50,7 +50,7 @@ export default function InstructorQuizzesPage() {
       const { data: { user } } = await supabase.auth.getUser()
       
       if (!user) {
-        router.push('/login')
+        router.push('/auth/login?redirect=/dashboard/quizzes')
         return
       }
 

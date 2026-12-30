@@ -1,33 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { supabase } from '@/lib/supabase'
+import { requireSuperAdmin } from '@/lib/api-auth'
+import { countPerDay, percentOf } from '@/lib/admin/figures'
+import { readAll, readCount } from '@/lib/read-all'
 
 export async function GET(request: NextRequest) {
   try {
-    // Verify admin authentication
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Verify user is super admin
-    const { data: adminProfile, error: profileError } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', user.id)
-      .single()
-
-    if (profileError || !adminProfile?.is_super_admin) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     // Parse query parameters
     const searchParams = request.nextUrl.searchParams
@@ -44,159 +24,109 @@ export async function GET(request: NextRequest) {
     const oneDayAgo = new Date()
     oneDayAgo.setDate(oneDayAgo.getDate() - 1)
 
-    // Fetch all data in parallel
+    const thirtyDaysAgo = new Date()
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
+
+    // Fetch all data in parallel. Every row is read (one answer stops at
+    // 1000), and a query that fails fails the request instead of counting as 0.
     const [
-      usersData,
-      coursesData,
-      enrollmentsData,
-      certificatesData,
+      totalUsersResult,
+      newUsers,
+      enrollments,
+      certificates,
       recentEnrollments,
       recentProgress,
-      popularCoursesData,
+      allEnrollments,
     ] = await Promise.all([
-      // User growth data
+      // Total users (exclude soft deleted)
       supabaseAdmin
         .from('users')
-        .select('created_at')
-        .gte('created_at', startDate.toISOString())
-        .order('created_at', { ascending: true }),
+        .select('id', { count: 'exact', head: true })
+        .neq('status', 'soft_deleted'),
 
-      // Course creation data
-      supabaseAdmin
-        .from('courses')
-        .select('created_at, status')
-        .gte('created_at', startDate.toISOString())
-        .order('created_at', { ascending: true }),
+      // Users who joined in the period
+      readAll(() =>
+        supabaseAdmin
+          .from('users')
+          .select('id, created_at')
+          .neq('status', 'soft_deleted')
+          .gte('created_at', startDate.toISOString())
+      ),
 
-      // Enrollment data
-      supabaseAdmin
-        .from('course_enrollments')
-        .select('enrolled_at, completed_at, course_id, user_id')
-        .gte('enrolled_at', startDate.toISOString())
-        .order('enrolled_at', { ascending: true }),
+      // Enrollments made in the period
+      readAll(() =>
+        supabaseAdmin
+          .from('course_enrollments')
+          .select('id, enrolled_at, completed_at')
+          .gte('enrolled_at', startDate.toISOString())
+      ),
 
-      // Certificate data
-      supabaseAdmin
-        .from('certificates')
-        .select('issued_at, grade_percentage')
-        .gte('issued_at', startDate.toISOString())
-        .order('issued_at', { ascending: true }),
+      // Certificates issued in the period
+      readAll(() =>
+        supabaseAdmin
+          .from('certificates')
+          .select('id, issued_at, grade_percentage')
+          .gte('issued_at', startDate.toISOString())
+      ),
 
-      // Recent enrollments (last 7 days) for active user calculation
-      supabaseAdmin
-        .from('course_enrollments')
-        .select('user_id, enrolled_at')
-        .gte('enrolled_at', sevenDaysAgo.toISOString()),
+      // Enrollments in the last 30 days, for the active user figures. The same
+      // accounts as the total they are set against: not the soft deleted ones.
+      readAll(() =>
+        supabaseAdmin
+          .from('course_enrollments')
+          .select('id, user_id, enrolled_at, users!inner(status)')
+          .neq('users.status', 'soft_deleted')
+          .gte('enrolled_at', thirtyDaysAgo.toISOString())
+      ),
 
-      // Recent lesson progress (last 7 days) for active user calculation
-      supabaseAdmin
-        .from('user_progress')
-        .select('user_id, completed_at')
-        .gte('completed_at', sevenDaysAgo.toISOString()),
+      // Lessons completed in the last 30 days, for the active user figures
+      readAll(() =>
+        supabaseAdmin
+          .from('user_progress')
+          .select('id, user_id, completed_at, users!inner(status)')
+          .neq('users.status', 'soft_deleted')
+          .gte('completed_at', thirtyDaysAgo.toISOString())
+      ),
 
-      // Popular courses (all time)
-      supabaseAdmin
-        .from('course_enrollments')
-        .select(`
-          course_id,
-          courses!inner (
-            title,
-            thumbnail_url
-          )
-        `),
+      // Enrollments per course (all time)
+      readAll(() =>
+        supabaseAdmin
+          .from('course_enrollments')
+          .select(`
+            id,
+            course_id,
+            courses!inner (
+              title,
+              thumbnail_url
+            )
+          `)
+      ),
     ])
 
-    // Calculate active users based on actual platform activity
-    const activeUsersSet = new Set<string>()
-    const dauSet = new Set<string>()
+    // A user is active when they enrolled in a course or completed a lesson.
+    const activity = [
+      ...recentEnrollments.map((e) => ({ userId: e.user_id, at: e.enrolled_at })),
+      ...recentProgress.map((p) => ({ userId: p.user_id, at: p.completed_at })),
+    ]
+    const activeSince = (since: Date) =>
+      new Set(activity.filter((a) => a.at && new Date(a.at) >= since).map((a) => a.userId)).size
 
-    // Users who enrolled in last 7 days
-    recentEnrollments.data?.forEach(enrollment => {
-      activeUsersSet.add(enrollment.user_id)
-      
-      // Check if in last 24 hours for DAU
-      const enrolledAt = new Date(enrollment.enrolled_at ?? 0)
-      if (enrolledAt >= oneDayAgo) {
-        dauSet.add(enrollment.user_id)
+    // User growth by day, starting from everyone who joined before the period
+    const totalUsers = readCount(totalUsersResult)
+    let runningTotal = totalUsers - newUsers.length
+    const userGrowthSeries = countPerDay(newUsers.map((u) => u.created_at), startDate, endDate).map(
+      ({ date, count }) => {
+        runningTotal += count
+        return { date, count: runningTotal, newUsers: count }
       }
-    })
+    )
 
-    // Users who completed lessons in last 7 days
-    recentProgress.data?.forEach(progress => {
-      activeUsersSet.add(progress.user_id)
-      
-      // Check if in last 24 hours for DAU
-      const completedAt = new Date(progress.completed_at ?? 0)
-      if (completedAt >= oneDayAgo) {
-        dauSet.add(progress.user_id)
-      }
-    })
-
-    const wau = activeUsersSet.size
-    const dau = dauSet.size
-
-    // Process user growth by day
-    const userGrowthByDay: Record<string, number> = {}
-    let cumulativeUsers = 0
-    
-    // Get total users before start date
-    const { count: existingUsers } = await supabaseAdmin
-      .from('users')
-      .select('id', { count: 'exact', head: true })
-      .lt('created_at', startDate.toISOString())
-    
-    cumulativeUsers = existingUsers || 0
-
-    usersData.data?.forEach(user => {
-      const date = new Date(user.created_at ?? 0).toISOString().split('T')[0]
-      userGrowthByDay[date] = (userGrowthByDay[date] || 0) + 1
-    })
-
-    const userGrowthSeries = Object.entries(userGrowthByDay)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, count]) => {
-        cumulativeUsers += count
-        return {
-          date,
-          count: cumulativeUsers,
-          newUsers: count,
-        }
-      })
-
-    // Process enrollment trends by day
-    const enrollmentsByDay: Record<string, number> = {}
-    enrollmentsData.data?.forEach(enrollment => {
-      const date = new Date(enrollment.enrolled_at ?? 0).toISOString().split('T')[0]
-      enrollmentsByDay[date] = (enrollmentsByDay[date] || 0) + 1
-    })
-
-    const enrollmentSeries = Object.entries(enrollmentsByDay)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, count]) => ({
-        date,
-        count,
-      }))
-
-    // Process certificate trends by day
-    const certificatesByDay: Record<string, number> = {}
-    certificatesData.data?.forEach(cert => {
-      const date = new Date(cert.issued_at).toISOString().split('T')[0]
-      certificatesByDay[date] = (certificatesByDay[date] || 0) + 1
-    })
-
-    const certificateSeries = Object.entries(certificatesByDay)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, count]) => ({
-        date,
-        count,
-      }))
-
-    // Calculate popular courses
+    // Courses by enrollments
     const courseCounts: Record<string, { count: number; title: string; thumbnail: string }> = {}
-    popularCoursesData.data?.forEach((enrollment: any) => {
+    allEnrollments.forEach((enrollment) => {
       const course = enrollment.courses
       const courseId = enrollment.course_id
-      
+
       if (!courseCounts[courseId]) {
         courseCounts[courseId] = {
           count: 0,
@@ -217,18 +147,10 @@ export async function GET(request: NextRequest) {
       .sort((a, b) => b.enrollments - a.enrollments)
       .slice(0, 10)
 
-    // Calculate completion rate
-    const totalEnrollments = enrollmentsData.data?.length || 0
-    const completedEnrollments = enrollmentsData.data?.filter(e => e.completed_at).length || 0
-    const completionRate = totalEnrollments > 0 
-      ? Math.round((completedEnrollments / totalEnrollments) * 100) 
-      : 0
-
-    // Calculate average grade
-    const grades = certificatesData.data?.map(c => c.grade_percentage).filter(g => g !== null) || []
-    const averageGrade = grades.length > 0
-      ? Math.round(grades.reduce((sum, g) => sum + (g || 0), 0) / grades.length)
-      : 0
+    // Average grade, over the certificates that have one
+    const grades = certificates.map((c) => c.grade_percentage).filter((g): g is number => g !== null)
+    const averageGrade =
+      grades.length > 0 ? Math.round(grades.reduce((sum, g) => sum + g, 0) / grades.length) : null
 
     return NextResponse.json({
       dateRange: {
@@ -237,19 +159,24 @@ export async function GET(request: NextRequest) {
         days,
       },
       userGrowth: userGrowthSeries,
-      enrollmentTrend: enrollmentSeries,
-      certificateTrend: certificateSeries,
+      enrollmentTrend: countPerDay(enrollments.map((e) => e.enrolled_at), startDate, endDate),
+      certificateTrend: countPerDay(certificates.map((c) => c.issued_at), startDate, endDate),
       popularCourses,
       metrics: {
-        totalUsers: cumulativeUsers,
+        // All time
+        totalUsers,
+        coursesWithEnrollments: Object.keys(courseCounts).length,
         activeUsers: {
-          dau,
-          wau,
+          dau: activeSince(oneDayAgo),
+          wau: activeSince(sevenDaysAgo),
+          mau: activeSince(thirtyDaysAgo),
         },
-        completionRate,
+        // In the period
+        newUsers: newUsers.length,
+        newEnrollments: enrollments.length,
+        completionRate: percentOf(enrollments.filter((e) => e.completed_at).length, enrollments.length),
+        certificatesIssued: certificates.length,
         averageGrade,
-        totalEnrollments,
-        totalCertificates: certificatesData.data?.length || 0,
       },
     })
 

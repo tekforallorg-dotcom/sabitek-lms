@@ -46,6 +46,7 @@ export default function QuizPage({ params }: PageProps) {
   const [error, setError] = useState<string | null>(null)
   const [lessonTitle, setLessonTitle] = useState('')
   const [lessonId, setLessonId] = useState<string>('')
+  const [courseSlug, setCourseSlug] = useState<string | null>(null)
   const [quiz, setQuiz] = useState<Quiz>({
     title: '',
     pass_percentage: 70,
@@ -78,9 +79,11 @@ export default function QuizPage({ params }: PageProps) {
       if (session) {
         const { data: courseData } = await supabase
           .from('courses')
-          .select('instructor_id')
+          .select('instructor_id, slug')
           .eq('id', lessonData.course_id)
           .single()
+
+        setCourseSlug(courseData?.slug ?? null)
 
         if (courseData?.instructor_id !== session.user.id) {
           setError('You are not authorized to edit this quiz')
@@ -227,6 +230,9 @@ export default function QuizPage({ params }: PageProps) {
     }
   }
 
+  // Back to the course this quiz belongs to; to the list if it is not known.
+  const backHref = courseSlug ? `/instructor/courses/${courseSlug}` : '/instructor'
+
   const inputClasses = "rounded-xl bg-white/70 border-gray-200 placeholder:text-gray-400 focus:border-red-400 focus:ring-red-400"
   const labelClasses = "text-sm font-medium text-gray-700"
 
@@ -247,11 +253,11 @@ export default function QuizPage({ params }: PageProps) {
     <div className="min-h-screen bg-gray-50">
       <div className="container mx-auto px-4 py-8 sm:py-10 max-w-4xl">
         <button
-          onClick={() => router.push('/instructor')}
+          onClick={() => router.push(backHref)}
           className="flex items-center gap-2 text-gray-500 hover:text-red-600 transition-colors mb-6"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="text-sm">Back to Dashboard</span>
+          <span className="text-sm">{courseSlug ? 'Back to Course' : 'Back to Dashboard'}</span>
         </button>
 
         <div className="mb-6">
@@ -448,7 +454,7 @@ export default function QuizPage({ params }: PageProps) {
           </Button>
           <Button
             variant="outline"
-            onClick={() => router.push('/instructor')}
+            onClick={() => router.push(backHref)}
             className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
           >
             Cancel

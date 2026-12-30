@@ -40,6 +40,9 @@ interface EnrolledCourse {
   }
 }
 
+/** How many enrolled courses are shown before "View All". */
+const COURSES_SHOWN = 8
+
 interface Certificate {
   id: string
   certificate_number: string
@@ -216,6 +219,7 @@ export default function DashboardPage() {
   const [certificates, setCertificates] = useState<Certificate[]>([])
   const [coursesLoading, setCoursesLoading] = useState(true)
   const [cohorts, setCohorts] = useState<any[]>([])
+  const [showAllCourses, setShowAllCourses] = useState(false)
 
   useEffect(() => {
     if (!loading) {
@@ -453,13 +457,16 @@ export default function DashboardPage() {
           <SectionHeading
             icon={BookOpen}
             action={
-              enrolledCourses.length > 4 ? (
-                <Link href="/my-courses">
-                  <Button variant="outline" size="sm" className={ghostBtnClass}>
-                    View All
-                    <ArrowRight className="w-3 h-3 ml-1" />
-                  </Button>
-                </Link>
+              enrolledCourses.length > COURSES_SHOWN ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={ghostBtnClass}
+                  aria-expanded={showAllCourses}
+                  onClick={() => setShowAllCourses((shown) => !shown)}
+                >
+                  {showAllCourses ? 'Show fewer' : `View All (${enrolledCourses.length})`}
+                </Button>
               ) : undefined
             }
           >
@@ -487,7 +494,7 @@ export default function DashboardPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {enrolledCourses.slice(0, 8).map((enrollment) => {
+              {(showAllCourses ? enrolledCourses : enrolledCourses.slice(0, COURSES_SHOWN)).map((enrollment) => {
                 const progress = enrollment.progress_percentage || 0
                 const isCompleted = progress === 100
                 const isStarted = progress > 0

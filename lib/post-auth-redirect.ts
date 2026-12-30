@@ -28,6 +28,12 @@ export function safeReturnPath(value: string | null | undefined): string | null 
   return value
 }
 
+/** The sign-in page's address, with the way back when that is a safe path on this site. */
+export function signInPath(returnTo: string): string {
+  const path = safeReturnPath(returnTo)
+  return path ? `/auth/login?redirect=${encodeURIComponent(path)}` : '/auth/login'
+}
+
 /** Remember where to return to after sign-in. Ignores unsafe values. */
 export function rememberReturnPath(value: string | null | undefined): void {
   const path = safeReturnPath(value)

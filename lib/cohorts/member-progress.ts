@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { memberKey, programProgress } from '@/lib/cohorts/program-progress'
+import { inBatches, readAllIn } from '@/lib/read-all'
 
 export { memberKey, programProgress }
 
@@ -15,9 +16,23 @@ export { memberKey, programProgress }
 
 /**
  * Progress for every (cohort, member) pair given, keyed by `memberKey`.
- * Two queries regardless of how many cohorts or members there are.
+ * Null when progress could not be read: a page that lists learners still
+ * opens, and must show that progress is missing, not 0%.
  */
 export async function loadCohortMemberProgress(
+  cohorts: { id: string; program_id: string | null }[],
+  members: { cohort_id: string; user_id: string | null }[]
+): Promise<Map<string, number> | null> {
+  try {
+    return await readCohortMemberProgress(cohorts, members)
+  } catch (error) {
+    console.error('Cohort progress could not be read:', error)
+    return null
+  }
+}
+
+/** The same, reading every row however many there are, and throwing when a query fails. */
+export async function readCohortMemberProgress(
   cohorts: { id: string; program_id: string | null }[],
   members: { cohort_id: string; user_id: string | null }[]
 ): Promise<Map<string, number>> {
@@ -26,29 +41,36 @@ export async function loadCohortMemberProgress(
   const userIds = [...new Set(members.map((m) => m.user_id).filter((id): id is string => !!id))]
   if (programIds.length === 0 || userIds.length === 0) return result
 
-  const { data: programCourses } = await supabaseAdmin
-    .from('program_courses')
-    .select('program_id, course_id')
-    .in('program_id', programIds)
+  const programCourses = await readAllIn(programIds, (batch) =>
+    supabaseAdmin.from('program_courses').select('id, program_id, course_id').in('program_id', batch)
+  )
 
   const coursesByProgram = new Map<string, string[]>()
-  for (const row of programCourses || []) {
+  for (const row of programCourses) {
     if (!row.program_id || !row.course_id) continue
     const list = coursesByProgram.get(row.program_id) || []
     list.push(row.course_id)
     coursesByProgram.set(row.program_id, list)
   }
-  const courseIds = [...new Set((programCourses || []).map((r) => r.course_id).filter((id): id is string => !!id))]
+  const courseIds = [...new Set(programCourses.map((r) => r.course_id).filter((id): id is string => !!id))]
   if (courseIds.length === 0) return result
 
-  const { data: enrolments } = await supabaseAdmin
-    .from('course_enrollments')
-    .select('user_id, course_id, progress_percentage')
-    .in('user_id', userIds)
-    .in('course_id', courseIds)
+  const enrolments = (
+    await Promise.all(
+      inBatches(courseIds).map((courses) =>
+        readAllIn(userIds, (users) =>
+          supabaseAdmin
+            .from('course_enrollments')
+            .select('id, user_id, course_id, progress_percentage')
+            .in('user_id', users)
+            .in('course_id', courses)
+        )
+      )
+    )
+  ).flat()
 
   const progressByUser = new Map<string, Map<string, number>>()
-  for (const row of enrolments || []) {
+  for (const row of enrolments) {
     if (!row.user_id || !row.course_id) continue
     const byCourse = progressByUser.get(row.user_id) || new Map<string, number>()
     byCourse.set(row.course_id, Number(row.progress_percentage) || 0)

@@ -8,6 +8,11 @@ import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
 import Image from 'next/image'
 import { useTerminology } from '@/hooks/useTerminology'
+import {
+  institutionStats,
+  type InstitutionStatKey,
+  type InstitutionTotals,
+} from '@/lib/institutions/dashboard-stats'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
@@ -30,14 +35,11 @@ import {
   Loader2,
   TrendingUp,
   BarChart3,
-  Target,
-  DollarSign,
-  Shield,
-  Activity,
   FileText,
   Copy,
   Trash2,
   Link2,
+  type LucideIcon,
 } from 'lucide-react'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
@@ -96,47 +98,16 @@ function roleLabel(role: string) {
   return ROLE_OPTIONS.find((o) => o.value === role)?.label || role.replace(/_/g, ' ')
 }
 
-/**
- * Returns vertical-specific KPI card definitions.
- * Each vertical sees different primary stats.
- */
-function getVerticalStats(
-  institution: Institution,
-  memberCount: number,
-  t: ReturnType<typeof useTerminology>
-) {
-  const type = institution.type
-
-  // Base stats available for all types
-  const baseStats = {
-    members: { label: 'Team Members', value: memberCount as string | number, icon: Users },
-    programs: { label: t.program_plural, value: 0 as string | number, icon: Layers },
-    learners: { label: `Active ${t.learner_plural}`, value: 0 as string | number, icon: GraduationCap },
-    certificates: { label: 'Certificates Issued', value: 0 as string | number, icon: CheckCircle },
-    completion: { label: 'Completion Rate', value: '—' as string | number, icon: TrendingUp },
-    compliance: { label: 'Compliance Score', value: '—' as string | number, icon: Shield },
-    revenue: { label: 'Revenue / Cohort', value: '—' as string | number, icon: DollarSign },
-    outcomes: { label: 'Outcomes Achieved', value: 0 as string | number, icon: Target },
-    coverage: { label: 'Coverage Rate', value: '—' as string | number, icon: BarChart3 },
-    satisfaction: { label: 'Satisfaction Score', value: '—' as string | number, icon: Activity },
-  }
-
-  // Return 4 stats per vertical type
-  switch (type) {
-    case 'school':
-      return [baseStats.learners, baseStats.programs, baseStats.completion, baseStats.certificates]
-    case 'ngo':
-      return [baseStats.learners, baseStats.outcomes, baseStats.completion, baseStats.certificates]
-    case 'government':
-      return [baseStats.learners, baseStats.coverage, baseStats.compliance, baseStats.certificates]
-    case 'company':
-      return [baseStats.learners, baseStats.compliance, baseStats.completion, baseStats.certificates]
-    case 'training_center':
-      return [baseStats.learners, baseStats.programs, baseStats.completion, baseStats.satisfaction]
-    default:
-      return [baseStats.members, baseStats.programs, baseStats.learners, baseStats.certificates]
-  }
+const STAT_ICONS: Record<InstitutionStatKey, LucideIcon> = {
+  members: Users,
+  programs: Layers,
+  learners: GraduationCap,
+  completion: TrendingUp,
+  certificates: CheckCircle,
 }
+
+/** The roles the reports API answers. Viewers never see this page. */
+const canSeeFigures = (role: string | null) => role === 'institution_admin' || role === 'program_manager'
 
 /**
  * Returns vertical-specific quick action cards.
@@ -162,6 +133,8 @@ export default function InstitutionDashboardPage() {
   const [userRole, setUserRole] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [totals, setTotals] = useState<InstitutionTotals | null>(null)
+  const [totalsState, setTotalsState] = useState<'loading' | 'ready' | 'failed'>('loading')
 
   // Terminology hook — labels adapt based on institution type
   const t = useTerminology(institution)
@@ -198,6 +171,24 @@ export default function InstitutionDashboardPage() {
     }
   }
 
+  const fetchTotals = async (institutionId: string, token: string) => {
+    setTotalsState('loading')
+    try {
+      const res = await fetch(`/api/institutions/${institutionId}/reports`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) throw new Error('Failed to load figures')
+      const json = await res.json()
+      const payload = json.data || json
+      if (!payload.totals) throw new Error('Failed to load figures')
+      setTotals(payload.totals)
+      setTotalsState('ready')
+    } catch {
+      setTotals(null)
+      setTotalsState('failed')
+    }
+  }
+
   const fetchInstitutionData = async () => {
     try {
       setLoading(true)
@@ -229,6 +220,11 @@ export default function InstitutionDashboardPage() {
 
       setInstitution(membership.institution as Institution)
       setUserRole(membership.role)
+
+      // The figures have their own loading state, so the page does not wait.
+      if (membership.institution?.status === 'approved' && canSeeFigures(membership.role)) {
+        fetchTotals(membership.institution_id, session.access_token)
+      }
 
       // The team list and the pending invites do not depend on each other:
       // ask for both at once instead of one after the other.
@@ -397,7 +393,9 @@ export default function InstitutionDashboardPage() {
   }[institution.status] || { color: 'bg-gray-50 text-gray-500 border border-gray-100', icon: Clock, label: institution.status }
 
   const StatusIcon = statusBadge.icon
-  const stats = getVerticalStats(institution, members.length, t)
+  // Facilitators and instructors have nothing in the main column: no column.
+  const hasMainColumn = institution.status === 'approved' && canSeeFigures(userRole)
+  const stats = institutionStats(institution.type, totals, t).map((stat) => ({ ...stat, icon: STAT_ICONS[stat.key] }))
   const quickActions = getVerticalActions(t, institution.type)
   const activeInvites = invites.filter((i) => i.status === 'active')
 
@@ -524,31 +522,38 @@ export default function InstitutionDashboardPage() {
         )}
 
         {/* Two-column body: work on the left, guidance on the right */}
-        <div className="grid lg:grid-cols-[minmax(0,1fr)_330px] gap-6 items-start">
+        <div className={`grid gap-6 items-start ${hasMainColumn ? 'lg:grid-cols-[minmax(0,1fr)_330px]' : ''}`}>
+          {hasMainColumn && (
           <div className="space-y-6 min-w-0">
             {/* KPI band: one card, four measures */}
-            {institution.status === 'approved' && (
               <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200">
                 <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
                 <div className="grid grid-cols-2 lg:grid-cols-4">
                   {stats.map((stat, i) => (
                     <div
-                      key={stat.label}
+                      key={stat.key}
                       className={`px-5 py-5 ${i % 2 === 1 ? 'border-l border-gray-200' : ''} ${i >= 2 ? 'border-t lg:border-t-0 border-gray-200' : ''} ${i >= 1 ? 'lg:border-l lg:border-gray-200' : ''}`}
                     >
                       <div className="flex items-center gap-2 mb-2">
                         <stat.icon className="w-4 h-4 text-red-500" />
                         <span className="text-xs text-gray-500">{stat.label}</span>
                       </div>
-                      <div className="text-2xl font-medium tracking-tight text-gray-900 tabular-nums">{stat.value}</div>
+                      {totalsState === 'loading' ? (
+                        <div className="h-8 w-16 bg-gray-100 rounded-lg animate-pulse" role="status" aria-label="Loading" />
+                      ) : (
+                        <div className="text-2xl font-medium tracking-tight text-gray-900 tabular-nums">{stat.value}</div>
+                      )}
                     </div>
                   ))}
                 </div>
+                {totalsState === 'failed' && (
+                  <p role="alert" className="px-5 py-3 border-t border-gray-200 text-sm text-gray-600">
+                    The figures could not be loaded. Refresh the page to try again.
+                  </p>
+                )}
               </div>
-            )}
 
             {/* Team Members + Pending Invites */}
-            {institution.status === 'approved' && (userRole === 'institution_admin' || userRole === 'program_manager') && (
           <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 p-6">
             <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
             <div className="flex items-center justify-between mb-6">
@@ -658,8 +663,8 @@ export default function InstitutionDashboardPage() {
               </div>
             )}
           </div>
-        )}
           </div>
+          )}
 
           {/* Right rail: onboarding guidance + reporting context */}
           <aside className="space-y-6">

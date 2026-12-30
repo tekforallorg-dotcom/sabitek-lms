@@ -36,6 +36,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { supabase } from '@/lib/supabase'
 import { generateSlug } from '@/lib/utils'
+import { DIFFICULTY_LEVELS, categoryOptions } from '@/lib/courses/course-options'
 import {
   MODULE_QUIZ_TYPE,
   findModuleQuiz,
@@ -190,19 +191,6 @@ function Modal({ isOpen, onClose, title, message, type = 'info', actions }: Moda
     </div>
   )
 }
-
-const categories = [
-  'Technology',
-  'Business',
-  'Design',
-  'Marketing',
-  'Personal Development',
-  'Health & Fitness',
-  'Music',
-  'Photography',
-  'Languages',
-  'Other',
-]
 
 export default function CourseManagementPage() {
   const params = useParams()
@@ -1267,11 +1255,12 @@ export default function CourseManagementPage() {
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Category</label>
                     <select
-                      value={courseForm.category}
+                      value={courseForm.category || ''}
                       onChange={(e) => setCourseForm({ ...courseForm, category: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl bg-white/70 border border-gray-200 text-sm focus:border-red-400 focus:ring-red-400"
                     >
-                      {categories.map((cat) => (
+                      {!courseForm.category && <option value="">Select a category</option>}
+                      {categoryOptions(course?.category).map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}
                         </option>
@@ -1286,9 +1275,11 @@ export default function CourseManagementPage() {
                       onChange={(e) => setCourseForm({ ...courseForm, difficulty_level: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl bg-white/70 border border-gray-200 text-sm focus:border-red-400 focus:ring-red-400"
                     >
-                      <option value="beginner">Beginner</option>
-                      <option value="intermediate">Intermediate</option>
-                      <option value="advanced">Advanced</option>
+                      {DIFFICULTY_LEVELS.map((level) => (
+                        <option key={level.value} value={level.value}>
+                          {level.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>

@@ -48,7 +48,7 @@ export default function MaterialsAdminPage() {
 
     if (!user) {
       console.error('No user found')
-      router.push('/login')
+      router.push('/auth/login?redirect=/admin/sabiquiz/materials')
       return
     }
 

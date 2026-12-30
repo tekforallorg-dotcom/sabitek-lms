@@ -6,6 +6,9 @@ import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 
+/** Who may change a program. The page shows its edit button by the same rule. */
+const canManageProgram = (role: string | undefined) => role === 'institution_admin' || role === 'program_manager'
+
 interface RouteParams {
   params: Promise<{ id: string }>
 }
@@ -127,6 +130,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       cohorts: cohorts || [],
       program_courses: programCourses,
       cohort_count: cohorts?.length || 0,
+      can_manage: canManageProgram(membership?.role),
     })
 
   } catch (error) {
@@ -173,7 +177,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager'].includes(membership.role)) {
+    if (!canManageProgram(membership?.role)) {
       return ApiErrors.forbidden('Not authorized to update this program')
     }
 

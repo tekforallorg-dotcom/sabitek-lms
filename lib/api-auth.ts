@@ -73,3 +73,29 @@ export async function requireUser(
   if (!user) return { error: ApiErrors.unauthorized('Sign in required') }
   return { user }
 }
+
+/**
+ * Guard for platform admin routes: the caller must be a super admin whose
+ * account is active. A session outlives a suspension or a deletion, so the
+ * account status is checked on every request, as the admin pages do.
+ *
+ *   const auth = await requireSuperAdmin(request)
+ *   if ('error' in auth) return auth.error
+ */
+export async function requireSuperAdmin(
+  request: Request
+): Promise<{ error: ReturnType<typeof ApiErrors.unauthorized> } | { userId: string }> {
+  const user = await getRequestUser(request)
+  if (!user) return { error: ApiErrors.unauthorized() }
+
+  const { data: profile, error } = await supabaseAdmin
+    .from('users')
+    .select('is_super_admin, status')
+    .eq('id', user.id)
+    .maybeSingle()
+
+  if (error || !profile?.is_super_admin || profile.status !== 'active') {
+    return { error: ApiErrors.forbidden() }
+  }
+  return { userId: user.id }
+}
