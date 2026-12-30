@@ -1,9 +1,18 @@
 'use client'
 import { useState, useSyncExternalStore } from 'react'
+import { preload } from 'react-dom'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import { isShellRoute } from '@/lib/shell-routes'
 import { sabiBotRequests, sabiBotRequestsOnServer, subscribeToSabiBot } from '@/lib/sabibot-control'
+
+// The typefaces of the pages outside the shell (app/fonts/fonts.css). Asked for
+// ahead of time on those pages, and never on a page in the shell.
+const FONTS = [
+  new URL('../../app/fonts/instrument-sans-latin.woff2', import.meta.url),
+  new URL('../../app/fonts/instrument-serif-latin.woff2', import.meta.url),
+  new URL('../../app/fonts/instrument-serif-italic-latin.woff2', import.meta.url),
+].map((url) => url.pathname)
 
 // Drawn by the server as before; their code is a file of its own so that the
 // pages in the shell, which have neither, do not download it.
@@ -30,6 +39,10 @@ export default function ConditionalLayout({ children }: { children: ReactNode })
   const wantsBot = !inShell || botRequests > 0
   const [keepBot, setKeepBot] = useState(wantsBot)
   if (wantsBot && !keepBot) setKeepBot(true)
+
+  if (!inShell) {
+    for (const href of FONTS) preload(href, { as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' })
+  }
 
   if (!showPublicLayout) {
     return (

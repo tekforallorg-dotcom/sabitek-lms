@@ -40,8 +40,14 @@ describe('pages in the new shell', () => {
     expect(read('app/instructor/layout.tsx')).toMatch(/<InstructorGuard>/)
   })
 
+  it('do not ask ahead for the typefaces of the other pages', () => {
+    // next/font in the root layout would preload them on every page there is.
+    expect(read('app/layout.tsx')).not.toMatch(/next\/font/)
+    expect(read('components/layout/ConditionalLayout.tsx')).toMatch(/if \(!inShell\) \{\s*for \(const href of FONTS\) preload/)
+  })
+
   it('link only to pages that exist', () => {
-    const files = ['shell/AppShell.tsx', 'shell/Account.tsx', 'instructor-home/Home.tsx', 'instructor-home/CourseList.tsx']
+    const files = ['shell/AppShell.tsx', 'shell/Account.tsx', 'instructor-home/Home.tsx', 'instructor-home/CourseList.tsx', 'instructor-home/Questions.tsx']
     const links = files.flatMap((file) =>
       [...read(`components/${file}`).matchAll(/href(?:=|: )"?'?(\/[a-z/-]*)["']/g)].map((match) => match[1])
     )
