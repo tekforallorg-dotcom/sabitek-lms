@@ -4,6 +4,9 @@ import { requireActiveUser } from '@/lib/api-auth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { notify } from '@/lib/notifications'
 
+// The dashboard counts on this: see SETTLED_AFTER in lib/instructor-home/client.ts.
+export const maxDuration = 15
+
 /**
  * Instructor answers a lesson question; the asker gets notified.
  *

@@ -53,6 +53,14 @@ const SHOTS = [
     ...(who === 'leaving' ? [press('Questions'), `new Promise((r) => setTimeout(r, 1200))`, `(() => { if (!document.body.innerText.includes('Sending...')) throw new Error('does not say it is on its way') })()`] : []),
     `new Promise((r) => setTimeout(r, 6000))`,
     `(() => { const words = ${JSON.stringify(who === 'leaving' ? '2 questions to answer' : '2 questions are waiting')}; if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words + ' in ' + document.querySelector('main').innerText.slice(0, 200)) })()`] }]),
+  // The connection drops, the dashboard is read, and only then is the answer saved
+  // (on the phone it never is): the figure is not called certain until it is.
+  ...[LAPTOP, PHONE].map((size) => [`questions-lost-${size[0]}`, 'lost', size, { path: '/instructor/questions', steps: [
+    `(() => { const real = window.fetch; window.fetch = async (...a) => { if (!String(a[0]).includes('answer-question')) return real(...a); if (${size === LAPTOP}) setTimeout(() => real(...a), 9000); throw new TypeError('Failed to fetch') } })()`,
+    `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'),
+    `(() => { const go = [...document.querySelectorAll('a')].find((a) => a.getAttribute('href') === '/instructor'); go.click() })()`, `new Promise((r) => setTimeout(r, 3000))`,
+    `(() => { for (const words of ['${size === LAPTOP ? 3 : ''} questions are waiting', 'We are still checking']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
+    ...(size === LAPTOP ? [`new Promise((r) => setTimeout(r, 30000))`, `(() => { if (!document.body.innerText.includes('2 questions are waiting') || document.body.innerText.includes('We are still checking')) throw new Error('not settled') })()`] : [])] }]),
   // 45 waiting: more is shown, and one far down is answered.
   ['questions-more-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [
     press('Show more'), `new Promise((r) => setTimeout(r, 1500))`, press('Show more'), `new Promise((r) => setTimeout(r, 1500))`,

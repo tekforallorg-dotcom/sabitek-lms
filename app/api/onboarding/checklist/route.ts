@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
       ]
     } else if (persona === 'instructor') {
       // The same steps, worked out from the same rows, as the instructor's pages.
-      const { setup } = await loadCourseList({ userId, isSuperAdmin: false })
+      const { setup } = await loadCourseList({ userId })
       if (!setup) throw new Error('The instructor steps could not be counted')
       steps = setup
     } else if (persona === 'institution') {

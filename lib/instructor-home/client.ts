@@ -59,6 +59,11 @@ export interface HomeSnapshot {
    * holds records of its own (the questions) starts again from nothing each time.
    */
   refusals: number
+  /**
+   * An answer was sent and what came of it is not known: it can still be saved
+   * after the figures were read. They are not to be shown as certain.
+   */
+  unsure: boolean
 }
 
 const EMPTY: HomeSnapshot = {
@@ -71,8 +76,15 @@ const EMPTY: HomeSnapshot = {
   opening: null,
   status: 'loading',
   refusals: 0,
+  unsure: false,
 }
 const REMEMBER = 'sabitek-instructor-course'
+/**
+ * An answer that has not been saved this long after we lost touch with it never
+ * will be. The server stops working on one after 15 seconds (`maxDuration` in
+ * the answer-question route), and the database gives up a write after 8 more.
+ */
+export const SETTLED_AFTER = 30_000
 
 interface Deps {
   /** Sent as `person`, or not at all: see `fetchAs`. */
@@ -98,6 +110,10 @@ export function createHomeStore({ request, storage }: Deps) {
   /** `about`: the course the latest request named, or null when the server is to choose. */
   const register = { latest: 0, asking: false, about: null as string | null }
   const byCourse = new Map<string, HomeSelected>()
+  /** Questions whose last answer may or may not be saved, each with its wait. */
+  const doubts = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Figures asked for from this number on are certain. */
+  let sureFrom = 0
   const listeners = new Set<() => void>()
 
   const set = (next: Partial<HomeSnapshot>) => {
@@ -132,6 +148,9 @@ export function createHomeStore({ request, storage }: Deps) {
     listFrom = list.latest = register.latest = ++asked
     list.asking = register.asking = false
     byCourse.clear()
+    doubts.forEach((wait) => clearTimeout(wait))
+    doubts.clear()
+    sureFrom = 0
   }
 
   /** Not signed in any more, or the account is closed: nothing may stay. */
@@ -179,7 +198,12 @@ export function createHomeStore({ request, storage }: Deps) {
     const last = remembered()
     if (last && !theirs.has(last)) remember(null)
     const lost = snapshot.courses?.some((course) => !theirs.has(course.id))
-    set({ ...answer, listStatus: 'ready', refusals: snapshot.refusals + (lost ? 1 : 0) })
+    set({
+      ...answer,
+      listStatus: 'ready',
+      refusals: snapshot.refusals + (lost ? 1 : 0),
+      unsure: snapshot.unsure && number < sureFrom,
+    })
   }
 
   /** The newest list does not have the course on screen, or the one being opened: another is asked for. */
@@ -281,6 +305,29 @@ export function createHomeStore({ request, storage }: Deps) {
     }
   }
 
+  /**
+   * An answer to this question was sent. Whether what is held, or on its way,
+   * has it already is not known, so the figures are asked for and not guessed:
+   * with the register when there is one, because Home's sentence uses it.
+   *
+   * When it is not known either whether the answer was saved, it can be saved
+   * after these figures are read. They are marked, and asked for once more when
+   * nothing can change them any longer.
+   */
+  function recount(questionId: string, known: boolean) {
+    clearTimeout(doubts.get(questionId))
+    doubts.delete(questionId)
+    if (!known) {
+      doubts.set(questionId, setTimeout(() => recount(questionId, true), SETTLED_AFTER))
+      set({ unsure: true })
+    }
+    listFrom = ++asked
+    sureFrom = doubts.size > 0 ? Infinity : asked
+    if (register.asking) loadRegister(register.about)
+    else if (snapshot.selected) loadRegister(snapshot.selected.course.id)
+    else loadList()
+  }
+
   return {
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -312,18 +359,7 @@ export function createHomeStore({ request, storage }: Deps) {
     },
     /** Another request (a record, the questions, an answer) was refused. */
     refused,
-    /**
-     * A question has been answered, here or by somebody else. Whether what is
-     * held, or on its way, has it already is not known, so the figures are asked
-     * for and not guessed: with the register when there is one, because Home's
-     * sentence uses it.
-     */
-    recount() {
-      listFrom = ++asked
-      if (register.asking) loadRegister(register.about)
-      else if (snapshot.selected) loadRegister(snapshot.selected.course.id)
-      else loadList()
-    },
+    recount,
   }
 }
 
@@ -397,14 +433,17 @@ export type AnswerResult =
   /** Somebody had answered already: this is what stands. */
   | { kind: 'too-late'; answer: string; at: string | null }
   | { kind: 'refused' }
-  | { kind: 'failed'; reason: string }
+  /** `unsure`: it may be saved all the same, now or in a moment. */
+  | { kind: 'failed'; reason: string; unsure: boolean }
 
 export async function sendAnswer(questionId: string, courseId: string, answer: string): Promise<AnswerResult> {
   const visit = homeStore.visit()
   const result = await postAnswer(questionId, courseId, answer, visit)
   // Whatever came of it: an answer can be saved and word of it lost, and the
   // dashboard may be on screen by now with figures from before.
-  if (result.kind !== 'refused' && homeStore.visit() === visit) homeStore.recount()
+  if (result.kind !== 'refused' && homeStore.visit() === visit) {
+    homeStore.recount(questionId, !(result.kind === 'failed' && result.unsure))
+  }
   return result
 }
 
@@ -427,12 +466,13 @@ async function postAnswer(questionId: string, courseId: string, answer: string, 
       }
     }
     if (await act(res, courseId, visit)) return { kind: 'refused' }
-    if (res.status === 404) return { kind: 'failed', reason: 'This question has been removed.' }
+    if (res.status === 404) return { kind: 'failed', reason: 'This question has been removed.', unsure: false }
   } catch {
     // No answer from the server.
   }
   return {
     kind: 'failed',
     reason: 'We could not check that your answer was sent. It is still here: check your internet and send it again.',
+    unsure: true,
   }
 }

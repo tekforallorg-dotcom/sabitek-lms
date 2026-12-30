@@ -139,7 +139,7 @@ export function buildWorld() {
   instructor('none')
   course({ instructor: instructor('finished'), title: 'Hand washing', modules: [['Start', ['Why we wash our hands', 'When to wash', 'How to wash']]], learners: 13, stops: () => ({ done: 3 }) })
   // Three questions each. The second and third are for pictures that answer one.
-  for (const [n, who] of ['questions', 'sending', 'overtaken', 'early', 'late', 'leaving', 'going'].entries()) {
+  for (const [n, who] of ['questions', 'sending', 'overtaken', 'early', 'late', 'leaving', 'going', 'lost'].entries()) {
     const asked = course({ instructor: instructor(who), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread, seed: 2 })
   ;['Is a half always bigger than a third?', 'Why do both loaves have to be the same size?', 'Can a fraction be more than 1?'].forEach((question, i) =>
     db.lesson_questions.push({ id: id(11), course_id: asked.row.id, lesson_id: asked.lessons[i].id, user_id: people[i].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2 + n / 100) })

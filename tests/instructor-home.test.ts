@@ -646,7 +646,7 @@ describe('the browser’s copy', () => {
     const store = await signIn(deps)
     const two = { ...homeFor('c1'), questions: 2, selected: { ...registerOf('c1'), questions: 2 } }
     deps.on.register = () => reply(200, two)
-    store.recount()
+    store.recount('q1', true)
     await settle()
     expect(store.getSnapshot()).toMatchObject({ questions: 2, selected: { questions: 2 } })
   })
@@ -654,11 +654,11 @@ describe('the browser’s copy', () => {
   it('does not count somebody else’s answer a second time, but asks', async () => {
     const deps = server()
     const store = await signIn(deps)
-    store.recount()
+    store.recount('q1', true)
     expect(store.getSnapshot()).toMatchObject({ questions: 2, selected: { questions: 2 } })
     // Home may be on screen by now: its register is read again, not only the list.
     deps.on.register = () => reply(200, { ...homeFor('c1'), questions: 0, selected: { ...registerOf('c1'), questions: 0 } })
-    store.recount()
+    store.recount('q1', true)
     await settle()
     expect(store.getSnapshot()).toMatchObject({ questions: 0, selected: { questions: 0 } })
   })
@@ -666,7 +666,7 @@ describe('the browser’s copy', () => {
   it('does not use figures from before an answer', async () => {
     const { store, answer } = await openBoth()
     store.reload('register')
-    store.recount()
+    store.recount('q1', true)
     await answer('c2', reply(200, { ...homeFor('c2'), questions: 9 }))
     expect(store.getSnapshot().questions).toBe(2)
     await answer('c2', reply(200, { ...homeFor('c2'), questions: 1 }))

@@ -20,8 +20,9 @@ import type {
  * so two things hold for all of them:
  *
  *  - The caller has been through `requireActiveUser` (lib/api-auth.ts), and a
- *    course's learners are read only after `courseFor` has said that this
- *    person may see them: the course's own instructor, or a super admin.
+ *    course's learners are read only after `courseFor` has said that it is this
+ *    person's own. That goes for super admins too: these are a teacher's pages,
+ *    and the list, the figures and the inbox all cover the same courses.
  *  - "A learner" means the same everywhere: enrolled, not deleted, and not the
  *    course's own instructor trying it out.
  *
@@ -31,7 +32,6 @@ import type {
 /** Who is asking, as `requireActiveUser` returns it. */
 export interface Viewer {
   userId: string
-  isSuperAdmin: boolean
 }
 
 export class HomeError extends Error {
@@ -110,14 +110,14 @@ const showName = (name: string | null | undefined) => {
   return clean && !clean.includes('@') ? clean : 'Name not given'
 }
 
-/** The course, once we know this person may see its learners. */
+/** The course, once we know it is this person's own. */
 async function courseFor(viewer: Viewer, courseId: string): Promise<CourseRow> {
   if (!UUID.test(courseId)) throw new HomeError('Not a course id', 400)
   const course = must(
     await supabaseAdmin.from('courses').select(COURSE_COLUMNS).eq('id', courseId).maybeSingle()
   ) as unknown as CourseRow | null
   if (!course) throw new HomeError('Course not found', 404)
-  if (course.instructor_id !== viewer.userId && !viewer.isSuperAdmin) {
+  if (course.instructor_id !== viewer.userId) {
     throw new HomeError('Not your course', 403, COURSE_REFUSED)
   }
   return course
@@ -388,15 +388,6 @@ export async function loadInstructorHome(viewer: Viewer, courseId: string | null
   }
 
   const [selected, list] = await Promise.all([chosen ? readCourse(chosen) : null, listOf(viewer, ownRows)])
-  // A super admin looking at somebody else's course: it is in the list and in the figure too.
-  if (selected && !ownRows.some((course) => course.id === selected.course.id)) {
-    return {
-      ...list,
-      courses: [selected.course, ...list.courses],
-      questions: list.questions === null ? null : list.questions + selected.questions,
-      selected,
-    }
-  }
   return { ...list, selected }
 }
 
@@ -416,7 +407,7 @@ export async function loadInbox(
   const course = courseId ? await courseFor(viewer, courseId) : null
   const courseIds = course ? [course.id] : (await coursesOf(viewer)).map((row) => row.id)
   if (courseIds.length === 0) return { questions: [], waiting: 0, answered: 0, more: false }
-  const instructorId = course?.instructor_id ?? viewer.userId
+  const instructorId = viewer.userId
 
   const shown = Math.min(Math.max(Math.trunc(size) || INBOX_PAGE, INBOX_PAGE), INBOX_MOST)
   /** So many, after a question that has been read or from the start. */

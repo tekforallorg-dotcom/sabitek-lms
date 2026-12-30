@@ -131,12 +131,15 @@ describe('GET /api/instructor/home', () => {
     expect(body).toEqual({ error: 'Not your course', code: COURSE_REFUSED })
   })
 
-  it('lets a super admin look at any course', async () => {
+  // The list, the figures and the inbox cover one's own courses, so a course is one of them.
+  it('is a teacher’s own page, for a super admin too', async () => {
     const admin = { id: '00000009-0000-4000-8000-0000000000aa', is_super_admin: true as unknown as string, status: 'active' }
     db.users.push(admin)
-    const { status, body } = await ask(home, admin.id, `?courseId=${courseOf('class45')}`)
-    expect(status).toBe(200)
-    expect((body as InstructorHome).selected?.learners).toHaveLength(45)
+    for (const route of [home, questions]) {
+      const { status, body } = await ask(route, admin.id, `?courseId=${courseOf('class45')}`)
+      expect(status).toBe(403)
+      expect(body).toEqual({ error: 'Not your course', code: COURSE_REFUSED })
+    }
   })
 
   it('answers plainly for a course that is not there, and for nonsense', async () => {

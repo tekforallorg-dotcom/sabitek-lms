@@ -20,7 +20,7 @@ import Welcome, { redButton } from './Welcome'
 export default function TeacherHome() {
   const router = useRouter()
   const { userProfile } = useAuth()
-  const { courses, questions, selected, setup, status, listStatus, opening } = useHome()
+  const { courses, questions, selected, setup, status, listStatus, opening, unsure } = useHome()
   const [show, setShow] = useState<Show>('all')
   const [note, setNote] = useState<string | null>(null)
   const failed = status === 'failed' && !selected
@@ -106,15 +106,17 @@ export default function TeacherHome() {
             </>
           )}
         </h1>
-        {status === 'failed' && ready && (
+        {(status === 'failed' || unsure) && ready && (
           <div role="alert" className="mb-6 flex flex-wrap items-center gap-x-4 rounded-xl border border-gray-200 bg-white px-5 py-2 text-base text-gray-700">
-            This may be out of date. We could not get the latest.
+            {status === 'failed'
+              ? 'This may be out of date. We could not get the latest.'
+              : 'We are still checking if your last answer was sent. The number of questions may change.'}
             <button
               type="button"
               onClick={retry}
               className="min-h-12 font-medium text-red-600 underline underline-offset-4 hover:text-red-700 cursor-pointer"
             >
-              Try again
+              {status === 'failed' ? 'Try again' : 'Check again'}
             </button>
           </div>
         )}
