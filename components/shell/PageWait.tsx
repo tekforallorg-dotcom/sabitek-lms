@@ -12,7 +12,8 @@ const PATIENCE_MS = 350
 let waitingSince = 0
 let lastSeen = 0
 
-export default function PageWait({ title, text }: { title: string; text: string }) {
+/** The robots, after a moment's patience. */
+export function Wait({ text }: { text: string }) {
   const [slow, setSlow] = useState(false)
 
   useEffect(() => {
@@ -25,10 +26,14 @@ export default function PageWait({ title, text }: { title: string; text: string 
     }
   }, [])
 
+  return <div className={css.wait}>{slow && <SabiLoader text={text} />}</div>
+}
+
+export default function PageWait({ title, text }: { title: string; text: string }) {
   return (
     <div className={css.page}>
       <h1 className={css.h1}>{title}</h1>
-      <div className={css.wait}>{slow && <SabiLoader text={text} />}</div>
+      <Wait text={text} />
     </div>
   )
 }

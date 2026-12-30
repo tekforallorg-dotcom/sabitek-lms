@@ -1,10 +1,10 @@
 'use client'
 import { memo, useMemo, useState } from 'react'
-import { Icon } from '@/components/shell/icons'
 import shell from '@/components/shell/shell.module.css'
 import { columnGap, drawClass, drawOpening, drawRow, rowHeight } from '@/lib/instructor-home/picture'
-import { FILTERS, nextStep, type ClassSurvey, type RegisterFilter } from '@/lib/instructor-home/states'
+import { FILTERS, isWaiting, nextStep, type CourseSurvey, type RegisterFilter } from '@/lib/instructor-home/states'
 import type { HomeLearner, HomeSelected } from '@/lib/instructor-home/types'
+import Picker from './Picker'
 import type { Measure } from './measure'
 import css from './home.module.css'
 
@@ -16,7 +16,7 @@ interface Props {
   selected: HomeSelected
   /** Furthest on first. */
   rows: HomeLearner[]
-  survey: ClassSurvey
+  survey: CourseSurvey
   size: Measure
   width: number
   lesson: number
@@ -26,9 +26,9 @@ interface Props {
 }
 
 /**
- * The whole class at once. One row per learner, one column per lesson, sorted
+ * The whole course at once. One row per learner, one column per lesson, sorted
  * by how far each has got, so the ends of the strokes make one edge; a step in
- * that edge is where the class stopped.
+ * that edge is where people stopped.
  *
  * The drawing itself is hidden from screen readers and is not a tab stop: its
  * summary is written out, every column has a button (or the lesson list), and
@@ -42,14 +42,12 @@ export default function ClassShape(props: Props) {
   const [pointed, setPointed] = useState(-1)
   const numbers = pitch >= NUMBER_WIDTH
 
-  const reach = (learner: HomeLearner) => (learner.next < 0 ? lessons.length : learner.next)
-  const waiting = lesson >= 0 ? survey.retry[lesson] + survey.ready[lesson] : 0
-  const past = rows.filter((learner) => reach(learner) > lesson).length
-  const opening =
-    lesson >= 0
-      ? { y: past * row, height: Math.max(rows.filter((learner) => reach(learner) === lesson).length * row, 30) }
-      : null
-  const height = Math.max(rows.length * row, opening ? opening.y + opening.height + 2 : 0)
+  // The opening stands around the people whose place is this lesson. They are
+  // together, because the rows are sorted by place, below everyone past it.
+  const waiting = lesson >= 0 ? rows.filter((learner) => isWaiting(learner, lesson)).length : 0
+  const opening = lesson >= 0 ? { y: survey.done[lesson] * row, height: Math.max(waiting * row, 30) } : null
+  const below = opening && pitch - columnGap(pitch) < 26 && opening.y < 20 ? 24 : 2
+  const height = Math.max(rows.length * row, opening ? opening.y + opening.height + below : 0)
 
   const rowAt = (event: React.PointerEvent | React.MouseEvent) => {
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top
@@ -74,7 +72,7 @@ export default function ClassShape(props: Props) {
   }
 
   return (
-    <section className={css.shape} aria-label="The whole class">
+    <section className={css.shape} aria-label="Everyone on the course">
       <p className={shell.srOnly}>
         {rows.length} {rows.length === 1 ? words.one : words.many}, {lessons.length}{' '}
         {lessons.length === 1 ? 'lesson' : 'lessons'}. {survey.finished} finished.{' '}
@@ -101,7 +99,16 @@ export default function ClassShape(props: Props) {
             </button>
           ))
         ) : (
-          <LessonPicker lessons={selected.lessons} lesson={lesson} onLesson={onLesson} />
+          // A long course: the lesson is chosen from a list, not from a hair-thin column.
+          <Picker
+            label="Lesson"
+            value={String(lesson)}
+            options={[
+              ...(lesson < 0 ? [{ value: '-1', text: 'Choose a lesson' }] : []),
+              ...lessons.map((item, i) => ({ value: String(i), text: `Lesson ${i + 1}, ${item.title}` })),
+            ]}
+            onChange={(value) => onLesson(Number(value))}
+          />
         )}
       </div>
 
@@ -135,7 +142,14 @@ export default function ClassShape(props: Props) {
           <Strokes rows={rows} lessons={lessons.length} pitch={pitch} row={row} lesson={lesson} filter={filter} opening={opening} faded={!!person} />
           {person && <path d={drawRow(person, pointed, { pitch, row })} className={css.done} />}
           {opening && (
-            <Opening lesson={lesson} pitch={pitch} y={opening.y} height={opening.height} hasTicks={survey.retry[lesson] > 0} />
+            <Opening
+              lesson={lesson}
+              pitch={pitch}
+              drawn={pitch * lessons.length}
+              y={opening.y}
+              height={opening.height}
+              hasTicks={survey.retry[lesson] > 0}
+            />
           )}
         </svg>
 
@@ -170,7 +184,7 @@ export default function ClassShape(props: Props) {
 }
 
 /** The notes in one line, where there is no room for them beside the picture. */
-function summary(survey: ClassSurvey, lesson: number): string {
+function summary(survey: CourseSurvey, lesson: number): string {
   const parts: string[] = []
   const waiting = lesson >= 0 ? survey.retry[lesson] + survey.ready[lesson] : 0
   if (waiting > 0) parts.push(`${waiting} at lesson ${lesson + 1}: ${waitingWords(survey, lesson)}`)
@@ -180,7 +194,7 @@ function summary(survey: ClassSurvey, lesson: number): string {
 }
 
 /** "6 to try again, 4 ready to begin" */
-function waitingWords(survey: ClassSurvey, lesson: number): string {
+function waitingWords(survey: CourseSurvey, lesson: number): string {
   if (lesson < 0) return ''
   return [
     survey.retry[lesson] > 0 && `${survey.retry[lesson]} to try again`,
@@ -231,51 +245,41 @@ const Strokes = memo(function Strokes({
 function Opening({
   lesson,
   pitch,
+  drawn,
   y,
   height,
   hasTicks,
 }: {
   lesson: number
   pitch: number
+  /** Width of the whole drawing, which the number stays inside. */
+  drawn: number
   y: number
   height: number
   hasTicks: boolean
 }) {
   const width = Math.max(pitch - columnGap(pitch), 9)
+  const inside = width >= 26
+  // Too narrow for its number: the number stands just over the opening, on a
+  // clear patch, or just under it when the opening is at the very top.
+  const labelWidth = lesson > 98 ? 32 : 24
+  const labelY = y >= 20 ? -20 : height + 3
+  const labelX = Math.max(-lesson * pitch, Math.min(width / 2 - labelWidth / 2, drawn - lesson * pitch - labelWidth))
   return (
     <g className={css.opening} style={{ transform: `translate(${lesson * pitch}px, ${y}px)` }}>
       <path d={drawOpening(0, 0, width, height)} />
-      {width >= 26 && (
+      {inside ? (
         <text x={width / 2 + (hasTicks && width < 60 ? 5 : 0)} y={height / 2 + 5} fontSize={width < 45 ? 14 : 16}>
           {two(lesson + 1)}
         </text>
+      ) : (
+        <>
+          <rect x={labelX} y={labelY} width={labelWidth} height={18} className={css.clear} />
+          <text x={labelX + labelWidth / 2} y={labelY + 14} fontSize={15}>
+            {two(lesson + 1)}
+          </text>
+        </>
       )}
     </g>
-  )
-}
-
-/** A long course: the lesson is chosen from a list, not from a hair-thin column. */
-function LessonPicker({
-  lessons,
-  lesson,
-  onLesson,
-}: {
-  lessons: HomeSelected['lessons']
-  lesson: number
-  onLesson: (lesson: number) => void
-}) {
-  return (
-    <span className={css.picker}>
-      <span aria-hidden="true">{lesson < 0 ? 'Choose a lesson' : `Lesson ${lesson + 1}, ${lessons[lesson].title}`}</span>
-      <Icon name="down" />
-      <select aria-label="Lesson" value={lesson} onChange={(event) => onLesson(Number(event.target.value))}>
-        {lesson < 0 && <option value={-1}>Choose a lesson</option>}
-        {lessons.map((item, i) => (
-          <option key={item.id} value={i}>
-            {i + 1}. {item.title}
-          </option>
-        ))}
-      </select>
-    </span>
   )
 }

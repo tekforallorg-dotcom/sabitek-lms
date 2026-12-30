@@ -7,12 +7,13 @@ import PageWait from '@/components/shell/PageWait'
 import { Icon } from '@/components/shell/icons'
 import shell from '@/components/shell/shell.module.css'
 import { homeStore, useHome } from '@/lib/instructor-home/client'
-import { courseNote } from '@/lib/instructor-home/search'
+import { courseName } from '@/lib/instructor-home/search'
 import { homeSentence, type HomeSentence } from '@/lib/instructor-home/sentence'
-import { sortByName, sortByProgress, surveyClass, type RegisterFilter } from '@/lib/instructor-home/states'
-import type { HomeCourse, HomeSelected, InstructorHome } from '@/lib/instructor-home/types'
+import { sortByName, sortByProgress, surveyCourse, type RegisterFilter } from '@/lib/instructor-home/states'
+import type { HomeCourse, HomeSelected, SetupStep } from '@/lib/instructor-home/types'
 import ClassShape from './ClassShape'
 import Detail from './Detail'
+import Picker from './Picker'
 import RecentChanges from './RecentChanges'
 import Register from './Register'
 import SetupLine from './SetupLine'
@@ -21,36 +22,67 @@ import { useWidth } from './useWidth'
 import css from './home.module.css'
 
 export default function Home() {
-  const { home, opening, status } = useHome()
+  const { courses, setup, selected, opening, status } = useHome()
 
   // Coming back to the page: what we had is on screen, a fresh copy follows.
   useEffect(() => {
-    homeStore.refresh()
+    homeStore.need('register')
   }, [])
 
-  if (status === 'failed' && (!home || opening)) {
-    return <PageFailed sentence="We couldn’t open your class register." onRetry={homeStore.reload} />
+  if (status === 'denied') return <PageFailed denied onRetry={() => homeStore.reload('register')} />
+  if (status === 'failed' && !selected) {
+    return <PageFailed sentence="We couldn’t open your register." onRetry={() => homeStore.reload('register')} />
   }
-  if (!home || opening) {
-    const title = home?.courses.find((course) => course.id === opening)?.title
-    return <PageWait key={opening} title={title ?? 'Class register'} text={title ? 'Opening this course' : 'Opening your register'} />
+  if (!selected && (status !== 'ready' || opening)) {
+    const title = courses?.find((course) => course.id === opening)?.title
+    return (
+      <PageWait
+        key={opening}
+        title={title ?? 'Course register'}
+        text={title ? 'Opening this course' : 'Opening your register'}
+      />
+    )
   }
   // A new course starts with nothing filtered and nothing open.
-  return <Course key={home.selected?.course.id ?? 'none'} home={home} stale={status === 'failed'} />
+  return (
+    <Course
+      key={selected?.course.id ?? 'none'}
+      courses={courses ?? []}
+      setup={setup}
+      selected={selected}
+      stale={status === 'failed'}
+    />
+  )
 }
 
-function Course({ home, stale }: { home: InstructorHome; stale: boolean }) {
-  const { selected } = home
-  const sentence = homeSentence(home)
+/** What the instructor has asked the register to show. */
+export interface View {
+  lesson: number
+  filter: RegisterFilter
+  query: string
+  page: number
+}
+
+function Course({
+  courses,
+  setup,
+  selected,
+  stale,
+}: {
+  courses: HomeCourse[]
+  setup: SetupStep[] | null
+  selected: HomeSelected | null
+  stale: boolean
+}) {
+  const sentence = homeSentence(selected)
   const heading = useRef<HTMLHeadingElement>(null)
-  // Null until the instructor chooses: then the page follows the sentence.
-  const [choice, setChoice] = useState<{ lesson: number; filter: RegisterFilter } | null>(null)
-  const lesson = choice?.lesson ?? sentence.lesson
-  const filter = choice?.filter ?? 'all'
+  // Until the instructor chooses something, the page follows the sentence.
+  const [chosen, setChosen] = useState<Partial<View>>({})
+  const view: View = { lesson: sentence.lesson, filter: 'all', query: '', page: 0, ...chosen }
 
   const showRegister = () => {
     // Move the page only when the register is out of sight. On a laptop the
-    // class shape and the filtered names stay on screen together.
+    // shape and the filtered names stay on screen together.
     const top = heading.current?.getBoundingClientRect().top ?? 0
     if (top > window.innerHeight * 0.7 || top < 0) heading.current?.scrollIntoView({ block: 'start' })
     heading.current?.focus({ preventScroll: true })
@@ -60,8 +92,8 @@ function Course({ home, stale }: { home: InstructorHome; stale: boolean }) {
     <div className={css.withDetail}>
       <div className={`${shell.page} ${css.home}`}>
         {/* "Finish writing Basic science" already names an only course. */}
-        {selected && !(home.courses.length < 2 && sentence.action.kind === 'write') && (
-          <CoursePicker courses={home.courses} course={selected.course} />
+        {selected && !(courses.length < 2 && sentence.sentence.includes(selected.course.title)) && (
+          <CoursePicker courses={courses} course={selected.course} />
         )}
         <div className={css.opener}>
           <div>
@@ -71,8 +103,10 @@ function Course({ home, stale }: { home: InstructorHome; stale: boolean }) {
           <MainAction
             sentence={sentence}
             course={selected?.course}
-            onFilter={(next) => {
-              setChoice(next)
+            onFilter={({ lesson, filter }) => {
+              // The people the button names, and only them: an older search or
+              // page would hide some.
+              setChosen({ lesson, filter, query: '', page: 0 })
               showRegister()
             }}
           />
@@ -80,49 +114,47 @@ function Course({ home, stale }: { home: InstructorHome; stale: boolean }) {
         {stale && (
           <p className={css.stale} role="status">
             This is what was loaded earlier. We couldn’t get a fresh copy.{' '}
-            <button type="button" className={shell.textButton} onClick={homeStore.reload}>
+            <button type="button" className={shell.textButton} onClick={() => homeStore.reload('register')}>
               Try again
             </button>
           </p>
         )}
 
         {selected && selected.learners.length > 0 && selected.lessons.length > 0 && (
-          <ClassView
+          <CourseView
             selected={selected}
-            lesson={lesson}
-            filter={filter}
+            view={view}
             heading={heading}
-            onChoose={(next) => setChoice(next)}
+            onView={(change) => setChosen((current) => ({ ...current, ...change }))}
           />
         )}
         {selected && selected.learners.length === 0 && selected.lessons.length > 0 && <Outline selected={selected} />}
         {selected && <RecentChanges selected={selected} />}
-        <SetupLine steps={home.setup} />
+        {setup && <SetupLine steps={setup} />}
       </div>
       {selected && <DetailFromAddress selected={selected} />}
     </div>
   )
 }
 
-function ClassView({
+function CourseView({
   selected,
-  lesson,
-  filter,
+  view,
   heading,
-  onChoose,
+  onView,
 }: {
   selected: HomeSelected
-  lesson: number
-  filter: RegisterFilter
+  view: View
   heading: React.RefObject<HTMLHeadingElement | null>
-  onChoose: (next: { lesson: number; filter: RegisterFilter }) => void
+  onView: (change: Partial<View>) => void
 }) {
   const [box, width] = useWidth()
   const open = useOpenDetail()
   const params = useSearchParams()
   const { learners, lessons } = selected
+  const { lesson, filter } = view
 
-  const survey = useMemo(() => surveyClass(learners, lessons.length), [learners, lessons])
+  const survey = useMemo(() => surveyCourse(learners, lessons.length), [learners, lessons])
   const byProgress = useMemo(() => sortByProgress(learners), [learners])
   const byName = useMemo(() => sortByName(learners), [learners])
   const size = useMemo(
@@ -135,7 +167,7 @@ function ClassView({
   )
 
   return (
-    <div ref={box} className={css.classView}>
+    <div ref={box} className={css.courseView}>
       {width > 0 && (
         <>
           {/* One learner on one lesson is not a shape; the register row says it all. */}
@@ -148,32 +180,24 @@ function ClassView({
               width={width}
               lesson={lesson}
               filter={filter}
-              onLesson={(i) => onChoose({ lesson: i, filter: i === lesson && filter === 'waiting' ? 'all' : 'waiting' })}
+              onLesson={(i) =>
+                onView({ lesson: i, filter: i === lesson && filter === 'waiting' ? 'all' : 'waiting', page: 0 })
+              }
               onLearner={(id) => open({ learner: id })}
             />
-          )}
-          {size.narrow && lesson >= 0 && (
-            <button
-              type="button"
-              className={shell.textButton}
-              onClick={() => open({ lesson: lessons[lesson].id })}
-            >
-              Results for lesson {lesson + 1}
-            </button>
           )}
           <Register
             selected={selected}
             rows={byName}
             survey={survey}
             size={size}
-            lesson={lesson}
-            filter={filter}
+            view={view}
             openLearner={params.get('learner')}
             heading={heading}
-            onFilter={(next) => onChoose({ lesson, filter: next })}
+            onView={onView}
             onLearner={(id) => open({ learner: id })}
             onResults={(i) => {
-              onChoose({ lesson: i, filter })
+              onView({ lesson: i, page: 0 })
               open({ lesson: lessons[i].id })
             }}
           />
@@ -229,23 +253,15 @@ const useWide = () =>
   )
 
 function CoursePicker({ courses, course }: { courses: HomeCourse[]; course: HomeCourse }) {
-  const name = (item: HomeCourse) => {
-    const note = courseNote(item, courses)
-    return note ? `${item.title} (${note})` : item.title
-  }
-  if (courses.length < 2) return <p className={`${css.course} ${shell.strong}`}>{name(course)}</p>
+  if (courses.length < 2) return <p className={`${css.course} ${shell.strong}`}>{courseName(course, courses)}</p>
   return (
-    <div className={`${css.course} ${css.picker}`}>
-      <span aria-hidden="true">{name(course)}</span>
-      <Icon name="down" />
-      <select aria-label="Course" value={course.id} onChange={(event) => homeStore.choose(event.target.value)}>
-        {courses.map((item) => (
-          <option key={item.id} value={item.id}>
-            {name(item)}
-          </option>
-        ))}
-      </select>
-    </div>
+    <Picker
+      className={css.course}
+      label="Course"
+      value={course.id}
+      options={courses.map((item) => ({ value: item.id, text: courseName(item, courses) }))}
+      onChange={homeStore.choose}
+    />
   )
 }
 
@@ -273,7 +289,7 @@ function MainAction({
       )
     case 'questions':
       return (
-        <Link className={shell.primary} href="/instructor/questions">
+        <Link className={shell.primary} href={`/instructor/questions?course=${course?.id}`}>
           {button}
         </Link>
       )
@@ -326,7 +342,7 @@ function CopyLink({ label, path }: { label: string; path: string }) {
   )
 }
 
-/** Before anyone joins: the lessons in order, where the class will be drawn. */
+/** Before anyone joins: the lessons in order. */
 function Outline({ selected }: { selected: HomeSelected }) {
   const { lessons } = selected
   return (

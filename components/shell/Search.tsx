@@ -14,7 +14,7 @@ const PROMPT = 'Search courses, learners and lessons'
  */
 export default function Search({ inLayer = false, onDone }: { inLayer?: boolean; onDone?: () => void }) {
   const router = useRouter()
-  const { home } = useHome()
+  const { courses, selected } = useHome()
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(inLayer)
   const [active, setActive] = useState(-1)
@@ -22,7 +22,7 @@ export default function Search({ inLayer = false, onDone }: { inLayer?: boolean;
   const input = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLDivElement>(null)
 
-  const groups = useMemo(() => (open ? searchHome(home, query) : []), [open, home, query])
+  const groups = useMemo(() => (open ? searchHome(courses, selected, query) : []), [open, courses, selected, query])
   const flat = groups.flatMap((group) => group.results)
 
   useEffect(() => {
@@ -93,13 +93,13 @@ export default function Search({ inLayer = false, onDone }: { inLayer?: boolean;
               {group.title}
             </p>
             {group.results.map((result) => {
-              const selected = flat[active]?.id === result.id
+              const current = flat[active]?.id === result.id
               return (
                 <div
                   key={result.id}
                   id={`${listId}-${result.id}`}
                   role="option"
-                  aria-selected={selected}
+                  aria-selected={current}
                   className={css.result}
                   // Keep the focus in the field while pressing.
                   onPointerDown={(event) => event.preventDefault()}

@@ -67,7 +67,7 @@ p.course {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 24px 40px;
+  gap: 16px 40px;
 }
 
 .copy {
@@ -114,9 +114,9 @@ p.course {
   text-decoration-thickness: 2px;
 }
 
-/* ---------- The class shape ---------- */
-.classView {
-  margin-top: 32px;
+/* ---------- The shape of the course ---------- */
+.courseView {
+  margin-top: 12px;
 }
 
 .shape {
@@ -125,12 +125,11 @@ p.course {
 
 .columns {
   display: flex;
-  min-height: 44px;
 }
 
 .columns > button {
   flex: none;
-  min-height: 44px;
+  min-height: 32px;
   font-size: 0.875rem;
   text-align: center;
   color: var(--ink-2);
@@ -242,21 +241,20 @@ p.course {
   flex-wrap: wrap;
   align-items: center;
   gap: 0 16px;
-  min-height: 44px;
+  min-height: 32px;
   margin-top: 4px;
 }
 
 /* ---------- The register ---------- */
 .register {
-  margin-top: 32px;
+  margin-top: 16px;
 }
 
 .registerTop {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 44px;
+  gap: 0 24px;
 }
 
 .registerTop h2 {
@@ -265,8 +263,8 @@ p.course {
 }
 
 .find {
-  width: 200px;
-  height: 44px;
+  width: 160px;
+  height: 36px;
   background: none;
   border-bottom: 1px solid var(--graphite);
 }
@@ -337,7 +335,6 @@ p.course {
 
 .table {
   width: 100%;
-  margin-top: 4px;
   font-size: 0.875rem;
   line-height: 1.25rem;
   table-layout: fixed;
@@ -349,7 +346,7 @@ p.course {
   position: sticky;
   top: var(--top);
   z-index: 10;
-  height: 44px;
+  height: 40px;
   padding: 0;
   font-weight: 600;
   text-align: left;
@@ -360,7 +357,7 @@ p.course {
 .lessonHead {
   width: 100%;
   font-weight: 400;
-  min-height: 42px;
+  min-height: 38px;
   text-align: center;
   color: var(--ink-2);
 }
@@ -485,11 +482,19 @@ p.course {
   opacity: 0.6;
 }
 
+.keyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
 .key {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 28px;
-  margin-top: 16px;
+  gap: 4px 24px;
+  padding: 6px 0;
   font-size: 0.875rem;
   line-height: 1.25rem;
   color: var(--ink-2);
@@ -517,15 +522,6 @@ p.course {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-}
-
-.cards thead th {
-  height: 40px;
-  font-size: 0.875rem;
-  font-weight: 400;
-  text-align: left;
-  color: var(--ink-2);
-  border-bottom: 2px solid var(--ink);
 }
 
 .cards tr > :last-child:not(:first-child) {
@@ -823,6 +819,106 @@ p.course {
   border-top: 1px solid var(--hairline);
 }
 
+/* ---------- Questions ---------- */
+.firstAction {
+  margin-top: 24px;
+}
+
+.inboxFilters {
+  margin-top: 16px;
+}
+
+.inbox {
+  max-width: 960px;
+  margin-top: 4px;
+  border-top: 2px solid var(--ink);
+}
+
+.inbox > li {
+  padding: 20px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* The name stands in the column the register keeps for names. */
+.question {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 24px;
+}
+
+.asker h2 {
+  overflow-wrap: anywhere;
+}
+
+.asked,
+.answer > p:first-child {
+  max-width: 640px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.asked {
+  margin-bottom: 4px;
+}
+
+.answer {
+  padding-left: 16px;
+  margin-top: 16px;
+  border-left: 2px solid var(--ink);
+}
+
+.answer > :last-child {
+  margin-top: 4px;
+}
+
+.sent {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--confirmed);
+}
+
+.reply {
+  max-width: 640px;
+  margin-top: 16px;
+}
+
+.reply label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.reply textarea {
+  display: block;
+  width: 100%;
+  min-height: 116px;
+  padding: 10px 12px;
+  resize: vertical;
+  background: var(--paper);
+  border: 1px solid var(--graphite);
+  border-radius: var(--radius);
+}
+
+.reply textarea[aria-invalid] {
+  border-color: var(--red-pressed);
+}
+
+.problem {
+  margin-top: 6px;
+  color: var(--red-pressed);
+}
+
+.replyActions {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 12px;
+}
+
+.more {
+  margin-top: 12px;
+}
+
 /* ---------- Course list ---------- */
 .courses {
   width: 100%;
@@ -932,21 +1028,56 @@ p.course {
     width: 100%;
   }
 
-  .classView {
-    margin-top: 24px;
+  .courseView {
+    margin-top: 8px;
   }
 
   .register {
-    margin-top: 20px;
+    margin-top: 8px;
+  }
+
+  .registerTop {
+    justify-content: space-between;
+    gap: 0 12px;
+  }
+
+  .key {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px 10px;
+    font-size: 0.8125rem;
+  }
+
+  .key > span {
+    gap: 6px;
+  }
+
+  .key .mark {
+    width: 20px;
   }
 
   .filters {
-    gap: 0 20px;
+    gap: 0 14px;
   }
 
-  .find {
-    flex: 0 1 160px;
-    min-width: 0;
+  .registerTop .filters {
+    width: 100%;
+  }
+
+  .question {
+    display: block;
+  }
+
+  .asker {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 4px;
+  }
+
+  .replyActions > :first-child {
+    flex: 1;
   }
 
   .outlineRow {

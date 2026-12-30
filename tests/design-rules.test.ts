@@ -26,14 +26,9 @@ const load = (dirs: string[], kind?: RegExp) =>
     .flatMap((dir) => sourceFiles(join(ROOT, dir), [], kind))
     .map((full) => ({ path: posix(relative(ROOT, full)), lines: readFileSync(full, 'utf8').split('\n') }))
 
-/**
- * Files drawn to the new rules ("The shell" in docs/design-rules.md). The
- * questions page moved into the shell with its old content, so it stays with
- * the old rules until it is redrawn.
- */
+/** Files drawn to the new rules ("The shell" in docs/design-rules.md). */
 const SHELL_DIRS = ['components/shell/', 'components/instructor-home/', 'app/instructor/(shell)/']
-const inShell = (path: string) =>
-  SHELL_DIRS.some((dir) => path.startsWith(dir)) && path !== 'app/instructor/(shell)/questions/page.tsx'
+const inShell = (path: string) => SHELL_DIRS.some((dir) => path.startsWith(dir))
 
 const FILES = load(['app', 'components'])
   .filter((file) => !inShell(file.path))

@@ -2,17 +2,18 @@
 import { useMemo, useState } from 'react'
 import shell from '@/components/shell/shell.module.css'
 import { plainDate } from '@/lib/instructor-home/dates'
+import { columnGap } from '@/lib/instructor-home/picture'
 import { matches } from '@/lib/instructor-home/search'
 import {
   FILTERS,
-  STATE_WORDS,
-  isRetry,
+  isRetrying,
   nextStep,
-  type ClassSurvey,
+  stateInWords,
+  type CourseSurvey,
   type RegisterFilter,
 } from '@/lib/instructor-home/states'
 import type { HomeLearner, HomeSelected, LessonState } from '@/lib/instructor-home/types'
-import { columnGap } from '@/lib/instructor-home/picture'
+import type { View } from './Home'
 import type { Measure } from './measure'
 import css from './home.module.css'
 
@@ -24,23 +25,21 @@ interface Props {
   selected: HomeSelected
   /** By name. */
   rows: HomeLearner[]
-  survey: ClassSurvey
+  survey: CourseSurvey
   size: Measure
-  lesson: number
-  filter: RegisterFilter
+  view: View
   openLearner: string | null
   heading: React.RefObject<HTMLHeadingElement | null>
-  onFilter: (filter: RegisterFilter) => void
+  onView: (change: Partial<View>) => void
   onLearner: (id: string) => void
   onResults: (lesson: number) => void
 }
 
-/** The class register: every learner by name, a mark for each lesson, and what comes next. */
+/** The course register: every learner by name, a mark for each lesson, and what comes next. */
 export default function Register(props: Props) {
-  const { selected, rows, survey, size, lesson, filter, openLearner, heading, onFilter, onLearner, onResults } = props
+  const { selected, rows, survey, size, view, openLearner, heading, onView, onLearner, onResults } = props
   const { lessons, words } = selected
-  const [query, setQuery] = useState('')
-  const [page, setPage] = useState(0)
+  const { lesson, filter, query, page } = view
 
   const listed = useMemo(
     () =>
@@ -55,28 +54,74 @@ export default function Register(props: Props) {
   const shown = listed.slice(current * ROWS, (current + 1) * ROWS)
 
   const turn = (to: number) => {
-    setPage(to)
+    onView({ page: to })
     heading.current?.scrollIntoView({ block: 'start' })
     heading.current?.focus({ preventScroll: true })
   }
 
+  // Shorter words on a phone, so the whole line of filters fits across it.
+  const label = (long: string, short: string) => (size.narrow ? short : long)
   const filters: [RegisterFilter, string, number][] =
     lesson < 0
       ? []
       : [
-          ['done', 'Completed', survey.done[lesson]],
+          ['all', 'All', rows.length],
+          ['done', label('Completed', 'Done'), survey.done[lesson]],
           ['retry', 'Try again', survey.retry[lesson]],
           ['ready', 'Ready', survey.ready[lesson]],
-          ['earlier', 'Earlier lessons', survey.earlier[lesson]],
+          ['earlier', label('Earlier lessons', 'Earlier'), survey.earlier[lesson]],
         ]
 
   return (
     <section className={css.register} aria-labelledby="register-title">
       <div className={css.registerTop}>
         <h2 id="register-title" ref={heading} tabIndex={-1} className={shell.h2}>
-          Class register
+          Course register
         </h2>
-        {rows.length > 12 && (
+        {size.narrow && lesson >= 0 && (
+          <button type="button" className={shell.textButton} onClick={() => onResults(lesson)}>
+            Results for lesson {lesson + 1}
+          </button>
+        )}
+        {filters.length > 0 && rows.length > 1 && (
+          <div className={css.filters} role="group" aria-label={`Show by lesson ${lesson + 1}`}>
+            {!size.narrow && <span className={css.filterLead}>At lesson {lesson + 1}:</span>}
+            {filters
+              .filter(([key, , n]) => key === 'all' || n > 0)
+              .map(([key, text, n]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={filter === key || (filter === 'waiting' && (key === 'retry' || key === 'ready'))}
+                  onClick={() => onView({ filter: key, page: 0 })}
+                >
+                  <span>
+                    {text} {n}
+                  </span>
+                </button>
+              ))}
+          </div>
+        )}
+      </div>
+
+      <div className={css.keyRow}>
+        {/* What the marks mean. Each mark also says it in words to a screen reader. */}
+        <p className={css.key} aria-hidden="true">
+          <span>
+            <Mark state="d" /> {label('Completed', 'Done')}
+          </span>
+          <span>
+            <Mark state="o" /> {label('Ready to begin', 'Ready')}
+          </span>
+          <span>
+            <Mark state="r" /> {label('Needs another try', 'Try again')}
+          </span>
+          <span>
+            <Mark state="l" /> {label('Not open yet', 'Not open')}
+          </span>
+        </p>
+        {/* On a phone, Search in the bottom bar finds a name and opens the record. */}
+        {!size.narrow && rows.length > 12 && (
           <input
             type="search"
             className={css.find}
@@ -84,48 +129,15 @@ export default function Register(props: Props) {
             placeholder={`Find a ${words.one}`}
             autoComplete="off"
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setPage(0)
-            }}
+            onChange={(event) => onView({ query: event.target.value, page: 0 })}
           />
         )}
       </div>
 
-      {filters.length > 0 && rows.length > 1 && (
-        <div className={css.filters} role="group" aria-label={`Show by lesson ${lesson + 1}`}>
-          {!size.narrow && <span className={css.filterLead}>At lesson {lesson + 1}:</span>}
-          {[['all', 'All', rows.length] as [RegisterFilter, string, number], ...filters]
-            .filter(([key, , n]) => key === 'all' || n > 0)
-            .map(([key, label, n]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={filter === key || (filter === 'waiting' && (key === 'retry' || key === 'ready'))}
-                onClick={() => {
-                  onFilter(key)
-                  setPage(0)
-                }}
-              >
-                <span>
-                  {label} {n}
-                </span>
-              </button>
-            ))}
-        </div>
-      )}
-
       {listed.length === 0 ? (
         <p className={css.nobody} role="status">
           No {words.one} here matches.{' '}
-          <button
-            type="button"
-            className={shell.textButton}
-            onClick={() => {
-              setQuery('')
-              onFilter('all')
-            }}
-          >
+          <button type="button" className={shell.textButton} onClick={() => onView({ query: '', filter: 'all', page: 0 })}>
             Show everyone
           </button>
         </p>
@@ -161,22 +173,6 @@ export default function Register(props: Props) {
           )}
         </nav>
       )}
-
-      {/* What the marks mean. Each mark also says it in words to a screen reader. */}
-      <p className={css.key} aria-hidden="true">
-        <span>
-          <Mark state="d" /> Completed
-        </span>
-        <span>
-          <Mark state="o" /> Ready to begin
-        </span>
-        <span>
-          <Mark state="r" /> Needs another try
-        </span>
-        <span>
-          <Mark state="l" /> Not open yet
-        </span>
-      </p>
     </section>
   )
 }
@@ -299,11 +295,11 @@ function WideTable({
                 const state = learner.states[from + i] as LessonState
                 return (
                   <td key={item.id} className={from + i === lesson ? css.here : undefined} style={{ paddingRight: gap }}>
-                    <Mark state={state} label={`Lesson ${from + i + 1}, ${STATE_WORDS[state]}`} />
+                    <Mark state={state} label={`Lesson ${from + i + 1}: ${stateInWords(learner, from + i)}`} />
                   </td>
                 )
               })}
-              <td className={`${css.nextCell} ${retrying(learner) ? css.again : ''}`}>{nextStep(learner)}</td>
+              <td className={`${css.nextCell} ${isRetrying(learner) ? css.again : ''}`}>{nextStep(learner)}</td>
               {size.last > 0 && (
                 <td className={css.lastCell}>{learner.last ? plainDate(learner.last) : 'None yet'}</td>
               )}
@@ -314,8 +310,6 @@ function WideTable({
     </>
   )
 }
-
-const retrying = (learner: HomeLearner) => learner.next >= 0 && isRetry(learner, learner.next)
 
 /** On a phone: the name and the next step, with the whole line under them. */
 function NarrowTable({
@@ -333,7 +327,8 @@ function NarrowTable({
 }) {
   return (
     <table className={css.cards}>
-      <thead>
+      {/* Read out, not drawn: a name beside a next step explains itself, and the height goes to the names. */}
+      <thead className={shell.srOnly}>
         <tr>
           <th scope="col">{capital(words.one)}</th>
           <th scope="col">Next step</th>
@@ -349,7 +344,7 @@ function NarrowTable({
                   {learner.name}
                 </button>
               </th>
-              <td className={retrying(learner) ? css.again : undefined}>{nextStep(learner)}</td>
+              <td className={isRetrying(learner) ? css.again : undefined}>{nextStep(learner)}</td>
             </tr>
             <tr>
               <td colSpan={2}>

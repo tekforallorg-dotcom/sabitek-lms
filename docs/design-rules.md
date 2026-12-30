@@ -71,13 +71,11 @@ the lesson.
 # The shell
 
 The new design, "The open line". It covers `components/shell/`,
-`components/instructor-home/` and the pages in `app/instructor/(shell)/`. The
-one exception is the content of the questions page, which moved into the shell
-as it was and is still held to the rules above.
+`components/instructor-home/` and the pages in `app/instructor/(shell)/`.
 
 **The idea.** A course is a line of strokes, one for each lesson, that opens at
-the place where there is work to do. Stack the lines of a class and an
-instructor can see where it stopped.
+the place where there is work to do. Stack the lines of a course's
+learners and an instructor can see where they stopped.
 
 ## The marks
 

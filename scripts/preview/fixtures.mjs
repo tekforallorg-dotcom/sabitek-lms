@@ -42,6 +42,7 @@ export function buildWorld() {
   const db = {
     users: [], institutions: [], institution_members: [], courses: [], modules: [], lessons: [], quizzes: [],
     course_enrollments: [], user_progress: [], quiz_attempts: [], lesson_questions: [], notifications: [],
+    cohorts: [], cohort_members: [], programs: [], program_courses: [], course_purchases: [],
   }
   let nextId = 1
   const id = (kind) => uuid(kind, nextId++)
@@ -49,7 +50,7 @@ export function buildWorld() {
   const now = Date.now()
   const ago = (days) => new Date(now - days * day).toISOString()
   const people = Array.from({ length: 460 }, (_, i) => {
-    const person = { id: uuid(9, i + 1), full_name: nameOf(i), role: 'learner', is_super_admin: false }
+    const person = { id: uuid(9, i + 1), full_name: nameOf(i), role: 'learner', is_super_admin: false, status: 'active' }
     db.users.push(person)
     return person
   })
@@ -72,7 +73,7 @@ export function buildWorld() {
         lessons.push(lesson)
         if (lessons.length % quizEvery === 0) {
           db.quizzes.push({
-            id: id(4), lesson_id: lesson.id, pass_percentage: 70,
+            id: id(4), lesson_id: lesson.id, pass_percentage: 70, created_at: row.created_at, updated_at: row.created_at,
             questions: Array.from({ length: 5 }, (_, q) => ({ id: `q${q}`, question: ['Which fraction is greater?', 'How many equal parts make a quarter?', 'Amina takes half a loaf. What fraction is left?', 'Which of these two slices is smaller, if both loaves are the same size?', 'What does the bottom number tell you?'][q] })),
           })
         }
@@ -99,7 +100,7 @@ export function buildWorld() {
     return { row, lessons }
   }
   const instructor = (key, extra = {}) => {
-    const user = { id: uuid(8, nextId++), full_name: 'Mariam Bello', role: 'instructor', is_super_admin: false, email: `${key}@preview.test`, ...extra }
+    const user = { id: uuid(8, nextId++), full_name: 'Mariam Bello', role: 'instructor', is_super_admin: false, status: 'active', email: `${key}@preview.test`, ...extra }
     db.users.push(user)
     people_by_key[key] = user
     return user.id
@@ -139,11 +140,67 @@ export function buildWorld() {
   ;['Is a half always bigger than a third?', 'Why do both loaves have to be the same size?', 'Can a fraction be more than 1?'].forEach((question, i) =>
     db.lesson_questions.push({ id: id(11), course_id: asked.row.id, lesson_id: asked.lessons[i].id, user_id: people[i].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2) })
   )
+  // An inbox with more than one page of each kind.
+  const busy = course({ instructor: instructor('inbox'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 45, stops: board, seed: 4 })
+  course({ instructor: people_by_key.inbox.id, title: NLP_TITLE, modules: NLP, learners: 5, stops: spread, seed: 6 })
+  const WORDS = ['Is a half always bigger than a third?', 'Why do both loaves have to be the same size?', 'Can a fraction be more than 1?', 'My phone does not show the picture of the loaves. Is there another way to see it, or can I do the quiz without it? I have tried two times and it is still loading.', 'What is the difference between a quarter and 25 percent?']
+  for (let i = 0; i < 75; i++) {
+    const answered = i >= 45
+    db.lesson_questions.push({
+      id: id(11), course_id: busy.row.id, lesson_id: busy.lessons[i % 8].id, user_id: people[i % 45].id, question: WORDS[i % WORDS.length], created_at: ago(20 - i / 5),
+      answer: answered ? 'Yes. Draw two loaves of the same length, cut one in two and the other in three, and compare one piece of each.' : null, answered_at: answered ? ago(1 + (i - 45) / 10) : null,
+    })
+  }
+
+  // One learner, eight lessons done, then quizzes added to the first three.
+  const later = course({ instructor: instructor('gaps'), title: 'Computer studies', modules: modulesOf(1, 5, 'Part'), learners: 3, stops: (i) => ({ done: i === 2 ? 1 : 5 }), quizEvery: 99 })
+  later.lessons.slice(0, 3).forEach((lesson) =>
+    db.quizzes.push({ id: id(4), lesson_id: lesson.id, pass_percentage: 70, created_at: ago(1), updated_at: ago(1), questions: [{ id: 'q0', question: 'What is a file?' }] })
+  )
+  // The second learner has since passed all three, so finished then and not before.
+  later.lessons.slice(0, 3).forEach((lesson, i) =>
+    db.quiz_attempts.push({ id: id(6), user_id: people[1].id, lesson_id: lesson.id, course_id: later.row.id, passed: true, score_percentage: 100, created_at: ago(0.5 - i / 10), answers: [{ question_id: 'q0', is_correct: true }] })
+  )
+
+  for (const status of ['unpublished', 'archived']) {
+    course({ instructor: instructor(status), title: 'Hand washing', modules: [['Start', ['Why we wash our hands', 'When to wash']]], learners: 3, stops: () => ({ done: 2 }), status })
+  }
+
+  // A course reached through a programme, behind one that is not finished.
+  const first = course({ instructor: instructor('programme'), title: 'Reading with care', modules: [['Start', ['Slow reading']]] })
+  const second = course({ instructor: people_by_key.programme.id, title: 'Writing with care', modules: [['Start', ['A first sentence', 'A paragraph']]], learners: 2, stops: () => ({ done: 0 }) })
+  Object.assign(second.row, { is_free: false, price: 5000 })
+  db.programs.push({ id: uuid(13, 1), name: 'English', institution_id: uuid(5, 1) })
+  db.cohorts.push({ id: uuid(14, 1), name: 'JSS 1B', program_id: uuid(13, 1), status: 'active' })
+  db.cohort_members.push({ id: uuid(15, 1), cohort_id: uuid(14, 1), user_id: people[0].id, status: 'active' })
+  ;[first, second].forEach(({ row }, position) =>
+    db.program_courses.push({ id: uuid(16, position + 1), program_id: uuid(13, 1), course_id: row.id, position, is_required: true, unlock_rules: null })
+  )
+
   course({ instructor: instructor('failing'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread })
   course({ instructor: instructor('slow'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread })
   const dean = instructor('dean', { full_name: 'Bola Adeniran' })
   db.institution_members.push({ id: id(12), user_id: dean, institution_id: uuid(5, 1), role: 'institution_admin', status: 'active' })
   course({ instructor: dean, title: 'School rules', modules: [['Start', ['Being on time', 'Looking after books']]], learners: 3, stops: spread, org: true })
+
+  instructor('suspended')
+  course({ instructor: people_by_key.suspended.id, title: 'Basic science', modules: modulesOf(1, 3, 'Part'), learners: 3, stops: spread })
+  people_by_key.suspended.status = 'suspended'
+
+  // Never seen on any page: a deleted pupil who had finished and asked a
+  // question, and the instructor trying the course out.
+  const gone = { id: uuid(9, 9001), full_name: 'Deleted Pupil', role: 'learner', is_super_admin: false, status: 'soft_deleted' }
+  db.users.push(gone)
+  const fractions = db.courses[0]
+  const itsLessons = db.lessons.filter((lesson) => lesson.course_id === fractions.id)
+  for (const user of [gone.id, c45]) {
+    db.course_enrollments.push({ id: id(7), course_id: fractions.id, user_id: user, enrolled_at: ago(0.01) })
+    db.lesson_questions.push({ id: id(11), course_id: fractions.id, lesson_id: itsLessons[0].id, user_id: user, question: 'Not for the inbox', answer: null, answered_at: null, created_at: ago(0.01) })
+    for (const lesson of itsLessons) {
+      db.quiz_attempts.push({ id: id(6), user_id: user, lesson_id: lesson.id, course_id: fractions.id, passed: false, score_percentage: 0, created_at: ago(0.01), answers: [{ question_id: 'q0', is_correct: false }] })
+      db.user_progress.push({ id: id(8), user_id: user, lesson_id: lesson.id, course_id: fractions.id, completed_at: ago(0.01) })
+    }
+  }
 
   return { db, people: people_by_key }
 }

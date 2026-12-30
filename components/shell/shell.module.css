@@ -10,7 +10,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-.shell :where(a, button, input, select, [tabindex]):focus-visible,
+.shell :where(a, button, input, select, textarea, [tabindex]):focus-visible,
 .layer :where(a, button, input, select, [tabindex]):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
@@ -405,6 +405,12 @@
   background: var(--wash);
 }
 
+/* Next.js keeps an unseen line of text here for screen readers. In the site's
+   own typeface it would cost every page of the shell that font's download. */
+:global(body):has(.shell) :global(next-route-announcer) {
+  font-family: system-ui, sans-serif;
+}
+
 /* ---------- Page-width layers ---------- */
 .layer {
   width: 100vw;
@@ -487,7 +493,7 @@
 /* ---------- What pages share ---------- */
 .page {
   max-width: calc(1200px + 2 * var(--inset));
-  padding: 32px var(--inset) 96px;
+  padding: 24px var(--inset) 96px;
 }
 
 .h1 {
@@ -559,6 +565,12 @@
   background: var(--red-pressed);
 }
 
+.primary:disabled {
+  text-decoration: none;
+  cursor: default;
+  opacity: 0.6;
+}
+
 .textButton {
   min-height: 44px;
   text-align: left;
@@ -575,6 +587,12 @@
 .textButton:hover {
   text-decoration-color: var(--ink);
   text-decoration-thickness: 2px;
+}
+
+.textButton:disabled {
+  color: var(--ink-2);
+  text-decoration: none;
+  cursor: default;
 }
 
 a.textButton {
@@ -672,7 +690,7 @@ a.textButton {
   }
 
   .page {
-    padding-top: 24px;
+    padding-top: 16px;
     padding-bottom: 64px;
   }
 }

@@ -12,6 +12,9 @@ const ONE = {
   institutions: { table: 'institutions', key: 'institution_id' },
 }
 
+/** "alias:table!hint!inner(columns)" */
+const EMBED = /^(?:(\w+):)?(\w+)((?:!\w+)*)\((.*)\)$/s
+
 /** Split "a,b(c,d),e" at the top level. */
 function split(text) {
   const parts = []
@@ -28,14 +31,15 @@ function split(text) {
 
 function project(db, table, row, select) {
   const out = {}
-  for (const item of split(select)) {
-    const embed = item.match(/^(?:(\w+):)?(\w+)(?:!\w+)?\((.*)\)$/)
+  for (const raw of split(select)) {
+    const item = raw.trim()
+    const embed = item.match(EMBED)
     if (!embed) {
       if (item === '*') Object.assign(out, row)
       else out[item] = row[item] ?? null
       continue
     }
-    const [, alias, name, inner] = embed
+    const [, alias, name, , inner] = embed
     if (inner === 'count') {
       const key = `${table.replace(/s$/, '')}_id`
       out[alias ?? name] = [{ count: db[name].filter((other) => other[key] === row.id).length }]
@@ -58,23 +62,54 @@ function filter(text) {
     neq: (value) => String(value) !== arg,
     is: (value) => (arg === 'null' ? value == null : String(value) === arg),
     in: (value) => list.has(String(value)),
+    gt: (value) => value != null && String(value) > arg,
+    lt: (value) => value != null && String(value) < arg,
   }[op]
   if (!passes) throw new Error(`The preview does not know the filter "${text}"`)
   return not ? (value) => !passes(value) : passes
 }
 
+/** "a.gt.1,and(a.eq.1,b.gt.2)": true when any part is. Values may be in double quotes. */
+function either(text) {
+  const parts = split(text).map((part) => {
+    if (part.startsWith('and(')) {
+      const all = split(part.slice(4, -1)).map(comparison)
+      return (row) => all.every((passes) => passes(row))
+    }
+    return comparison(part)
+  })
+  return (row) => parts.some((passes) => passes(row))
+}
+
+function comparison(text) {
+  const [, column, rest] = text.match(/^(\w+)\.(.*)$/s)
+  const passes = filter(rest.replace(/"/g, ''))
+  return (row) => passes(row[column])
+}
+
 function query(db, table, params, person) {
   let rows = db[table] ?? []
   if (table === 'notifications') rows = rows.filter((row) => row.user_id === person)
+  const select = params.get('select') ?? '*'
   for (const [column, text] of params) {
     if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(column)) continue
-    const nested = column.split('.')
+    if (column === 'or') {
+      rows = rows.filter(either(text.slice(1, -1)))
+      continue
+    }
     const passes = filter(text)
-    rows = rows.filter((row) => {
-      if (nested.length === 1) return passes(row[column])
-      const { table: target, key } = ONE[nested[0]]
-      return passes(db[target].find((other) => other.id === row[key])?.[nested[1]])
-    })
+    const [name, nested] = column.split('.')
+    if (!nested) {
+      rows = rows.filter((row) => passes(row[column]))
+      continue
+    }
+    // As in the real one: without "!inner" this filter would empty the embedded
+    // row and keep the outer one, which is never what the caller meant.
+    const embed = split(select).map((item) => item.trim().match(EMBED)).find((match) => match?.[2] === name)
+    if (!embed?.[3].includes('!inner')) throw new Error(`Filter on ${column} needs ${name}!inner(...) in the select`)
+    const { table: target, key } = ONE[name]
+    const byId = new Map(db[target].map((other) => [other.id, other]))
+    rows = rows.filter((row) => byId.has(row[key]) && passes(byId.get(row[key])[nested]))
   }
   for (const order of (params.get('order') ?? '').split(',').filter(Boolean).reverse()) {
     const [column, direction] = order.split('.')

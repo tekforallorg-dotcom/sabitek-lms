@@ -6,27 +6,26 @@ import PageWait from '@/components/shell/PageWait'
 import shell from '@/components/shell/shell.module.css'
 import { homeStore, useHome } from '@/lib/instructor-home/client'
 import { plainDate } from '@/lib/instructor-home/dates'
-import type { HomeCourse } from '@/lib/instructor-home/types'
+import { STATUS_WORDS } from '@/lib/instructor-home/search'
 import css from './home.module.css'
-
-const STATUS: Record<HomeCourse['status'], string> = { published: 'Published', draft: 'Draft', archived: 'Archived' }
 
 /** Every course this instructor has, as a plain list. Titles open the builder. */
 export default function CourseList() {
-  const { home, status } = useHome()
+  const { courses, listStatus } = useHome()
   useEffect(() => {
-    homeStore.refresh()
+    homeStore.need('list')
   }, [])
+  const retry = () => homeStore.reload('list')
 
-  if (!home) {
-    return status === 'failed' ? (
-      <PageFailed sentence="We couldn’t open your courses." onRetry={homeStore.reload} />
+  if (listStatus === 'denied') return <PageFailed denied onRetry={retry} />
+  if (!courses) {
+    return listStatus === 'failed' ? (
+      <PageFailed sentence="We couldn’t open your courses." onRetry={retry} />
     ) : (
       <PageWait title="Courses" text="Opening your courses" />
     )
   }
 
-  const { courses } = home
   return (
     <div className={shell.page}>
       <div className={css.opener}>
@@ -68,15 +67,17 @@ export default function CourseList() {
                       Created {plainDate(course.createdAt)}
                       <span className={css.onPhone}>
                         {' '}
-                        · {STATUS[course.status]} · {course.lessons} {course.lessons === 1 ? 'lesson' : 'lessons'} ·{' '}
-                        {course.learners} {course.learners === 1 ? 'learner' : 'learners'}
+                        · {STATUS_WORDS[course.status]} · {course.lessons} {course.lessons === 1 ? 'lesson' : 'lessons'} ·{' '}
+                        {course.learners === null
+                          ? 'learners not counted'
+                          : `${course.learners} ${course.learners === 1 ? 'learner' : 'learners'}`}
                       </span>
                     </span>
                   )}
                 </th>
-                <td className={css.offPhone}>{STATUS[course.status]}</td>
+                <td className={css.offPhone}>{STATUS_WORDS[course.status]}</td>
                 <td className={`${css.number} ${css.offPhone}`}>{course.lessons}</td>
-                <td className={`${css.number} ${css.offPhone}`}>{course.learners}</td>
+                <td className={`${css.number} ${css.offPhone}`}>{course.learners ?? 'Not counted'}</td>
                 <td>
                   <span className={css.courseLinks}>
                     <Link href="/instructor" onClick={() => homeStore.choose(course.id)} aria-label={`Register for ${course.title}`}>

@@ -1,4 +1,4 @@
-import type { HomeCourse, InstructorHome } from './types'
+import type { HomeCourse, HomeSelected } from './types'
 
 /**
  * Search over what the page has already loaded: this instructor's courses, and
@@ -41,9 +41,10 @@ export function matches(text: string, query: string): boolean {
     .every((word) => hay.includes(` ${word}`))
 }
 
-const STATUS_WORDS: Record<HomeCourse['status'], string> = {
+export const STATUS_WORDS: Record<HomeCourse['status'], string> = {
   draft: 'Draft',
   published: 'Published',
+  unpublished: 'Not published',
   archived: 'Archived',
 }
 
@@ -61,33 +62,38 @@ export function courseNote(course: HomeCourse, all: HomeCourse[]): string {
   return parts.join(', ')
 }
 
+/** A course as a list of courses writes it: its title, and what sets it apart if anything does. */
+export function courseName(course: HomeCourse, all: HomeCourse[]): string {
+  const note = courseNote(course, all)
+  return note ? `${course.title} (${note})` : course.title
+}
+
 const ACTIONS: SearchResult[] = [
   { id: 'action-create', label: 'Create a course', href: '/instructor/courses/create' },
   { id: 'action-questions', label: 'Answer questions', href: '/instructor/questions' },
 ]
 
-export function searchHome(home: InstructorHome | null, query: string): SearchGroup[] {
+export function searchHome(courses: HomeCourse[] | null, selected: HomeSelected | null, query: string): SearchGroup[] {
   const typed = query.trim()
   const hit = (text: string) => typed === '' || matches(text, typed)
   const groups: SearchGroup[] = [{ title: 'Actions', results: ACTIONS.filter((action) => hit(action.label)) }]
 
-  if (home) {
-    const course = home.selected?.course
+  if (courses) {
     groups.unshift({
       title: 'Courses',
-      results: home.courses
+      results: courses
         .filter((c) => hit(c.title))
         .map((c) => ({
           id: `course-${c.id}`,
           label: c.title,
-          note: courseNote(c, home.courses) || undefined,
+          note: courseNote(c, courses) || undefined,
           href: '/instructor',
           course: c.id,
         })),
     })
     // With nothing typed, 400 names help nobody.
-    if (home.selected && course && typed) {
-      const { learners, lessons, words } = home.selected
+    if (selected && typed) {
+      const { course, learners, lessons, words } = selected
       groups.splice(
         1,
         0,

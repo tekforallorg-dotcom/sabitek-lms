@@ -6,7 +6,7 @@ import { Icon } from '@/components/shell/icons'
 import shell from '@/components/shell/shell.module.css'
 import { fetchLearner, fetchLesson } from '@/lib/instructor-home/client'
 import { plainDate } from '@/lib/instructor-home/dates'
-import { STATE_WORDS, nextStep, surveyClass } from '@/lib/instructor-home/states'
+import { nextStep, stateInWords, surveyCourse } from '@/lib/instructor-home/states'
 import type { HomeLearner, HomeSelected, LearnerDetail, LessonDetail, LessonState } from '@/lib/instructor-home/types'
 import css from './home.module.css'
 
@@ -41,7 +41,7 @@ export default function Detail({
 
   if (overlay) {
     return (
-      <FullLayer label={title} back="Class register" onClose={onClose}>
+      <FullLayer label={title} back="Course register" onClose={onClose}>
         {() => (
           <div className={css.detailPage}>
             <h2 className={shell.h1}>{title}</h2>
@@ -138,6 +138,11 @@ function Learner({ learner, selected }: { learner: HomeLearner; selected: HomeSe
       <p className={shell.quiet}>
         {record ? (record.joined ? `Joined ${plainDate(record.joined)}` : 'No joining date recorded') : '\u00a0'}
       </p>
+      {record?.behind && (
+        <p className={css.detailNote}>
+          Their programme keeps this course closed until they finish {record.behind}.
+        </p>
+      )}
       {loaded.state === 'failed' && <Failed what="quiz attempts and dates" onRetry={retry} />}
 
       <ol className={css.steps}>
@@ -155,9 +160,7 @@ function Learner({ learner, selected }: { learner: HomeLearner; selected: HomeSe
                 <p className={state === 'r' ? css.stepAgain : shell.quiet}>
                   {state === 'd' && completed
                     ? `Completed ${plainDate(completed.at)}`
-                    : i === learner.next && learner.quizOnly && state === 'o'
-                      ? 'Lesson completed, quiz still to do'
-                      : STATE_WORDS[state][0].toUpperCase() + STATE_WORDS[state].slice(1)}
+                    : stateInWords(learner, i)}
                 </p>
                 {attempts.length > 0 && (
                   <ul className={css.attempts}>
@@ -190,7 +193,7 @@ function Lesson({ index, selected }: { index: number; selected: HomeSelected }) 
   const { course, lessons, learners, words } = selected
   const lesson = lessons[index]
   const [loaded, retry] = useDetail<LessonDetail>(() => fetchLesson(course.id, lesson.id))
-  const survey = surveyClass(learners, lessons.length)
+  const survey = surveyCourse(learners, lessons.length)
   const facts: [string, number][] = [
     ['Completed', survey.done[index]],
     ['Need another try', survey.retry[index]],
@@ -234,6 +237,13 @@ function Lesson({ index, selected }: { index: number; selected: HomeSelected }) 
               {results.peoplePassed} of them {results.peoplePassed === 1 ? 'has' : 'have'} passed. Average score{' '}
               {results.averageScore}%.
             </p>
+            {results.counted < results.attempts && results.changedAt && (
+              <p className={css.detailNote}>
+                The quiz was last changed on {plainDate(results.changedAt)}. The questions below count the{' '}
+                {count(results.counted, 'attempt', 'attempts')} made since then, because older answers may be to
+                different words.
+              </p>
+            )}
             <ol className={css.questions}>
               {results.questions.map((question, i) => (
                 <li key={i}>
@@ -247,7 +257,7 @@ function Lesson({ index, selected }: { index: number; selected: HomeSelected }) 
                   </span>
                   <p className={shell.quiet}>
                     {question.answers === 0
-                      ? 'No answers recorded'
+                      ? 'No answers counted'
                       : `${question.correct} of ${count(question.answers, 'answer', 'answers')} correct, from ${count(question.people, 'person', 'people')}`}
                   </p>
                 </li>

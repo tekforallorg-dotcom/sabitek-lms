@@ -3,7 +3,7 @@ import { usePathname } from 'next/navigation'
 import PageWait from './PageWait'
 
 const PAGES: Record<string, { title: string; text: string }> = {
-  '/instructor': { title: 'Class register', text: 'Opening your register' },
+  '/instructor': { title: 'Course register', text: 'Opening your register' },
   '/instructor/courses': { title: 'Courses', text: 'Opening your courses' },
   '/instructor/questions': { title: 'Questions', text: 'Opening questions' },
 }

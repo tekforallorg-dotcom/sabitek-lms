@@ -11,13 +11,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const [out = 'preview-shots', only = ''] = process.argv.slice(2)
-const APP = `http://localhost:${process.env.PREVIEW_PORT || 3199}`
+const APP = `http://127.0.0.1:${process.env.PREVIEW_PORT || 3199}`
 const DB = `http://127.0.0.1:${process.env.PREVIEW_DB_PORT || 54399}`
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 
 const LAPTOP = [1440, 900], PHONE = [390, 844]
 const press = (text) => `(() => { const b = [...document.querySelectorAll('button, a, summary')].find((el) => el.offsetParent && (el.textContent.trim().startsWith(${JSON.stringify(text)}) || (el.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(text)}))); if (!b) throw new Error('No control: ' + ${JSON.stringify(text)}); b.focus(); b.click() })()`
-const type = (text) => `(() => { const i = document.activeElement; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })) })()`
+const type = (text) => `(() => { const i = document.activeElement; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })) })()`
 
 /** name, instructor, size, then optionally: path, steps to run, full page */
 const SHOTS = [
@@ -47,7 +47,12 @@ const SHOTS = [
   ['finished-1440', 'finished', LAPTOP], ['questions-1440', 'questions', LAPTOP], ['questions-390', 'questions', PHONE],
   ['failing-1440', 'failing', LAPTOP], ['slow-1440', 'slow', LAPTOP, { settle: 1500 }], ['dean-account-1440', 'dean', LAPTOP, { steps: [press('Account')] }],
   ['courses-1440', 'class45', LAPTOP, { path: '/instructor/courses' }], ['courses-768', 'class45', [768, 1024], { path: '/instructor/courses' }], ['courses-390', 'class45', PHONE, { path: '/instructor/courses' }],
-  ['questions-page-1440', 'questions', LAPTOP, { path: '/instructor/questions' }], ['questions-page-390', 'questions', PHONE, { path: '/instructor/questions' }],
+  ['questions-page-some-1440', 'questions', LAPTOP, { path: '/instructor/questions' }], ['questions-page-some-390', 'questions', PHONE, { path: '/instructor/questions' }],
+  ['questions-page-none-1440', 'empty', LAPTOP, { path: '/instructor/questions' }], ['questions-page-none-390', 'empty', PHONE, { path: '/instructor/questions' }],
+  ['questions-page-many-1440', 'inbox', LAPTOP, { path: '/instructor/questions', full: true }], ['questions-page-many-390', 'inbox', PHONE, { path: '/instructor/questions' }], ['questions-page-many-768', 'inbox', [768, 1024], { path: '/instructor/questions' }],
+  ['questions-page-sent-1440', 'questions', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 3000 }],
+  ['questions-page-answered-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [press('Answered')] }],
+  ['suspended-1440', 'suspended', LAPTOP], ['unpublished-1440', 'unpublished', LAPTOP], ['gaps-1440', 'gaps', LAPTOP], ['programme-1440-learner', 'programme', LAPTOP, { steps: [press('Ọlámidé')] }],
   ['builder-unchanged-1440', 'class45', LAPTOP, { path: '/instructor/courses/create' }],
 ]
 

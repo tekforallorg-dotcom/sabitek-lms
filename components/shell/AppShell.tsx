@@ -40,7 +40,7 @@ function Who() {
 
 function Menu({ onGo }: { onGo?: () => void }) {
   const pathname = usePathname()
-  const { home } = useHome()
+  const { questions } = useHome()
   return (
     <nav aria-label="Main">
       <ul className={css.menu}>
@@ -48,9 +48,9 @@ function Menu({ onGo }: { onGo?: () => void }) {
           <li key={href}>
             <Link href={href} aria-current={pathname === href ? 'page' : undefined} onClick={onGo}>
               {label}
-              {href === '/instructor/questions' && !!home?.questions && (
+              {href === '/instructor/questions' && !!questions && (
                 <span className={css.menuCount}>
-                  {home.questions}
+                  {questions}
                   <span className={css.srOnly}> to answer</span>
                 </span>
               )}
@@ -70,23 +70,29 @@ function Menu({ onGo }: { onGo?: () => void }) {
  */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth()
+  const pathname = usePathname()
   const [layer, setLayer] = useState<'menu' | 'search' | null>(null)
   const userId = user?.id ?? null
 
-  // The page's own data is asked for alongside the profile, not after it.
+  // The page's own data is asked for alongside the profile, not after it. Only
+  // the home page needs a register; the others need the list of courses.
+  const needs = pathname === '/instructor' ? 'register' : 'list'
   useEffect(() => {
     if (userId || !loading) {
       homeStore.start(userId)
+      homeStore.need(needs)
       return
     }
     let current = true
     supabase.auth.getSession().then(({ data }) => {
-      if (current && data.session) homeStore.start(data.session.user.id)
+      if (!current || !data.session) return
+      homeStore.start(data.session.user.id)
+      homeStore.need(needs)
     })
     return () => {
       current = false
     }
-  }, [userId, loading])
+  }, [userId, loading, needs])
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
