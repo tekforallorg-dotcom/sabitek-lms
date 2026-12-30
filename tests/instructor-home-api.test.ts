@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { ACCOUNT_CLOSED, ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
-import type { CourseList, Inbox, InstructorHome, LearnerDetail, LessonDetail } from '@/lib/instructor-home/types'
+import type { CourseList, Inbox, InstructorHome } from '@/lib/instructor-home/types'
 
 /**
  * The home routes against a made-up database that speaks Supabase's own query
@@ -29,7 +29,6 @@ vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'made-up')
 
 type Handler = (request: NextRequest) => Promise<Response>
 let home: Handler
-let detail: Handler
 let list: Handler
 let questions: Handler
 let answerQuestion: Handler
@@ -52,7 +51,6 @@ beforeAll(async () => {
     })
   })
   home = (await import('@/app/api/instructor/home/route')).GET
-  detail = (await import('@/app/api/instructor/home/detail/route')).GET
   list = (await import('@/app/api/instructor/courses/route')).GET
   questions = (await import('@/app/api/instructor/questions/route')).GET
   answerQuestion = (await import('@/app/api/instructor/answer-question/route')).POST
@@ -93,15 +91,14 @@ const courseOf = (who: string) => db.courses.find((course) => course.instructor_
 
 describe('who gets in', () => {
   it('nobody who is not signed in', async () => {
-    for (const handler of [home, detail, list, questions]) expect((await ask(handler, null)).status).toBe(401)
+    for (const handler of [home, list, questions]) expect((await ask(handler, null)).status).toBe(401)
   })
 
   it('no account that is not active, however good its session', async () => {
     const course = `?courseId=${courseOf('class45')}`
-    const learner = `${course}&learnerId=${db.course_enrollments.find((e) => e.course_id === courseOf('class45'))!.user_id}`
     for (const status of ['suspended', 'deactivated', 'soft_deleted']) {
       await withRow(personOf('class45'), { status }, async () => {
-        for (const [handler, query] of [[home, ''], [home, course], [list, ''], [questions, ''], [detail, learner]] as const) {
+        for (const [handler, query] of [[home, ''], [home, course], [list, ''], [questions, '']] as const) {
           const got = await ask(handler, people.class45.id, query)
           expect([status, got.status]).toEqual([status, 403])
           expect(got.body).toEqual({ error: 'This account is not active', code: ACCOUNT_CLOSED })
@@ -198,7 +195,6 @@ describe('GET /api/instructor/home', () => {
       expect(selected?.lessons).toHaveLength(1001)
       // 1,000 of 1,001: not finished.
       expect(selected?.learners[0].next).toBe(1000)
-      expect(selected?.changes.some((change) => change.kind === 'finished')).toBe(false)
     } finally {
       db.courses.pop()
       db.lessons.splice(-1001)
@@ -215,9 +211,7 @@ describe('GET /api/instructor/home', () => {
     db.user_progress.push({ ...stray, completed_at: '2026-10-01T09:00:00Z' })
     db.quiz_attempts.push({ ...stray, passed: true as unknown as string, created_at: '2026-10-01T09:00:00Z' })
     const { body } = await ask(home, people.one.id)
-    expect((body as InstructorHome).selected?.learners[0]).toMatchObject({ states: 'o', last: null })
-    const record = (await ask(detail, people.one.id, `?courseId=${mine}&learnerId=${learner}`)).body as LearnerDetail
-    expect(record).toMatchObject({ completed: [], attempts: [] })
+    expect((body as InstructorHome).selected?.learners[0]).toMatchObject({ states: 'o' })
     db.user_progress.pop()
     db.quiz_attempts.pop()
   })
@@ -232,16 +226,9 @@ describe('GET /api/instructor/home', () => {
     expect(courses.find((course) => course.id === selected?.course.id)?.learners).toBe(45)
     expect(JSON.stringify(body)).not.toMatch(/Deleted Pupil|Mariam Bello/)
     expect([waiting, selected?.questions]).toEqual([0, 0])
-    expect(selected?.changes.some((change) => change.kind === 'asked')).toBe(false)
 
     const inbox = (await ask(questions, people.class45.id)).body as Inbox
     expect(inbox).toMatchObject({ questions: [], waiting: 0, answered: 0 })
-
-    const gone = db.users.find((user) => user.full_name === 'Deleted Pupil')!.id
-    for (const id of [gone, people.class45.id]) {
-      const query = `?courseId=${courseOf('class45')}&learnerId=${id}`
-      expect((await ask(detail, people.class45.id, query)).status).toBe(404)
-    }
   })
 
   it('gives a learner with older gaps one place', async () => {
@@ -251,15 +238,6 @@ describe('GET /api/instructor/home', () => {
       { states: 'ddddd', next: -1, quizOnly: false },
       { states: 'ollll', next: 0, quizOnly: true },
     ])
-  })
-
-  it('dates a finish by the quiz passed last, not the lesson completed last', async () => {
-    const { selected } = (await ask(home, people.gaps.id)).body as InstructorHome
-    const course = courseOf('gaps')
-    const passes = db.quiz_attempts.filter((attempt) => attempt.course_id === course).map((attempt) => attempt.created_at!)
-    const finish = selected?.changes.filter((change) => change.kind === 'finished')
-    expect(finish).toHaveLength(1)
-    expect(finish?.[0].at).toBe(passes.sort()[passes.length - 1])
   })
 
   it('says what state a course is really in', async () => {
@@ -288,75 +266,6 @@ describe('GET /api/instructor/home', () => {
     const { body } = await ask(home, people.one.id)
     expect((body as InstructorHome).selected?.learners[0].name).toBe('Name not given')
     learner.full_name = name
-  })
-})
-
-describe('GET /api/instructor/home/detail', () => {
-  const learnerOf = (who: string, n = 0) => db.course_enrollments.filter((e) => e.course_id === courseOf(who))[n].user_id!
-  const lessonOf = (who: string) => db.lessons.find((lesson) => lesson.course_id === courseOf(who))!.id!
-
-  it('refuses another instructor’s course for a learner and for a lesson', async () => {
-    const course = `?courseId=${courseOf('class45')}`
-    expect((await ask(detail, people.nlp13.id, `${course}&learnerId=${learnerOf('class45')}`)).status).toBe(403)
-    expect((await ask(detail, people.nlp13.id, `${course}&lessonId=${lessonOf('class45')}`)).status).toBe(403)
-  })
-
-  it('refuses a learner or a lesson that is not on the instructor’s own course', async () => {
-    const own = `?courseId=${courseOf('one')}`
-    expect((await ask(detail, people.one.id, `${own}&learnerId=${learnerOf('class45', 40)}`)).status).toBe(404)
-    expect((await ask(detail, people.one.id, `${own}&lessonId=${lessonOf('class45')}`)).status).toBe(404)
-  })
-
-  it('wants one learner or one lesson, not both and not neither', async () => {
-    const own = `?courseId=${courseOf('one')}`
-    expect((await ask(detail, people.one.id, own)).status).toBe(400)
-    expect((await ask(detail, people.one.id, `${own}&learnerId=a&lessonId=b`)).status).toBe(400)
-  })
-
-  it('counts a lesson’s results for the people in the register only', async () => {
-    const [course, lesson] = [courseOf('class45'), lessonOf('class45')]
-    const all = db.quiz_attempts.filter((attempt) => attempt.lesson_id === lesson)
-    const outside = all.filter((attempt) =>
-      [people.class45.id, db.users.find((user) => user.full_name === 'Deleted Pupil')!.id].includes(attempt.user_id!)
-    )
-    expect(outside).toHaveLength(2)
-    const { attempts, people: tried } = (
-      await ask(detail, people.class45.id, `?courseId=${course}&lessonId=${lesson}`)
-    ).body as LessonDetail
-    expect(attempts).toBe(all.length - 2)
-    expect(tried).toBeLessThanOrEqual(45)
-  })
-
-  it('leaves out answers from before the quiz was changed, and says so', async () => {
-    const [course, lesson] = [courseOf('class45'), lessonOf('class45')]
-    const quiz = db.quizzes.find((row) => row.lesson_id === lesson)!
-    await withRow(quiz, { updated_at: new Date().toISOString() }, async () => {
-      const got = (await ask(detail, people.class45.id, `?courseId=${course}&lessonId=${lesson}`)).body as LessonDetail
-      expect(got.attempts).toBeGreaterThan(0)
-      expect(got.counted).toBe(0)
-      expect(got.questions.every((question) => question.answers === 0)).toBe(true)
-    })
-  })
-
-  it('says when a learner’s programme holds the course back', async () => {
-    const course = db.courses.find((row) => row.title === 'Writing with care')!.id
-    const [sponsored, buyer] = db.course_enrollments.filter((e) => e.course_id === course).map((e) => e.user_id)
-    const record = async (learner: string | null) =>
-      (await ask(detail, people.programme.id, `?courseId=${course}&learnerId=${learner}`)).body as LearnerDetail
-    expect((await record(sponsored)).behind).toBe('Reading with care')
-    expect((await record(buyer)).behind).toBeNull()
-  })
-
-  it('gives a learner’s attempts, newest first, and a lesson’s results', async () => {
-    const course = `?courseId=${courseOf('class45')}`
-    const learner = (await ask(detail, people.class45.id, `${course}&learnerId=${learnerOf('class45')}`)).body as LearnerDetail
-    expect(learner.completed).toHaveLength(8)
-    const dates = learner.attempts.map((attempt) => attempt.at)
-    expect(dates).toEqual([...dates].sort().reverse())
-
-    const lesson = (await ask(detail, people.class45.id, `${course}&lessonId=${lessonOf('class45')}`)).body as LessonDetail
-    expect(lesson.attempts).toBeGreaterThan(lesson.people)
-    expect(JSON.stringify(lesson)).not.toContain('correct_answer')
   })
 })
 

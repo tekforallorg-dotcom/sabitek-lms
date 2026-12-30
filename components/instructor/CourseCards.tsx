@@ -2,6 +2,7 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { useState } from 'react'
+import { resolveImage } from '@/lib/image-loader'
 import { coverFor } from '@/lib/instructor-home/covers'
 import { inUseFirst } from '@/lib/instructor-home/plain'
 import type { HomeCourse, HomeSelected } from '@/lib/instructor-home/types'
@@ -44,14 +45,7 @@ export default function CourseCards({
               className="group flex h-full overflow-hidden sm:block rounded-xl border border-gray-200 bg-white text-gray-900 transition-colors hover:border-gray-400 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
             >
               <span className="relative block min-h-28 w-2/5 shrink-0 bg-gray-100 sm:h-44 sm:w-auto">
-                <Image
-                  src={course.cover ?? coverFor(course.title)}
-                  alt=""
-                  fill
-                  unoptimized={!course.cover}
-                  sizes="(max-width: 640px) 100vw, 400px"
-                  className="object-cover"
-                />
+                <Cover course={course} />
               </span>
               <span className="block min-w-0 flex-1 p-4 sm:p-5">
                 <span className="line-clamp-2 text-lg font-medium leading-snug group-hover:underline group-hover:underline-offset-4">
@@ -81,5 +75,21 @@ export default function CourseCards({
         </button>
       )}
     </section>
+  )
+}
+
+/** The course's own picture, or a drawn one when it has none, may not be loaded or does not load. */
+function Cover({ course }: { course: HomeCourse }) {
+  const [broken, setBroken] = useState(false)
+  const own = course.cover && !broken ? resolveImage(course.cover) : null
+  return (
+    <Image
+      src={own ?? coverFor(course.title)}
+      alt=""
+      fill
+      sizes="(max-width: 640px) 40vw, 400px"
+      onError={() => setBroken(true)}
+      className="object-cover"
+    />
   )
 }

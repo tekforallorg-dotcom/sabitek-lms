@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
-import { recentChanges } from '@/lib/instructor-home/changes'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
 import { addAnswer, addPage, answersOnTheWay, draftIsSpent, recounted } from '@/lib/instructor-home/inbox'
-import { summariseQuiz } from '@/lib/instructor-home/quiz-summary'
 import { coverFor } from '@/lib/instructor-home/covers'
 import { greeting, initials, inUseFirst, plainLead, plainLearner } from '@/lib/instructor-home/plain'
 import { buildLessonSequence, lessonStates, surveyCourse } from '@/lib/instructor-home/states'
@@ -28,7 +26,6 @@ const learner = (states: string, name = 'Aisha'): HomeLearner => ({
   states,
   next: states.search(/[^d]/),
   quizOnly: false,
-  last: null,
 })
 const course = (over: Partial<HomeCourse> = {}): HomeCourse => ({
   id: 'c1',
@@ -47,12 +44,9 @@ const selected = (states: string[], over: Partial<HomeSelected> = {}): HomeSelec
   lessons: Array.from({ length: states[0]?.length ?? 3 }, (_, i) => ({
     id: `l${i + 1}`,
     title: `Title ${i + 1}`,
-    module: null,
-    passMark: 70,
   })),
   learners: states.map((s, i) => learner(s, `Person ${i}`)),
   questions: 0,
-  changes: [],
   ...over,
 })
 
@@ -133,7 +127,7 @@ describe('the class as a whole', () => {
       facts(['a', 'b', 'c', 'd'], [], ['b'])
     )
     expect(after).toEqual({ states: 'orod', next: 0, quizOnly: true })
-    const one: HomeLearner = { id: 'x', name: 'Ada', last: null, ...after }
+    const one: HomeLearner = { id: 'x', name: 'Ada', ...after }
 
     const survey = surveyCourse([one], 4)
     const waiting = survey.retry.map((n, i) => n + survey.next[i])
@@ -369,90 +363,6 @@ describe('what is held on the Questions page', () => {
 
   it('keeps what was written until there is an answer', () => {
     expect((['sent', 'too-late', 'refused', 'failed'] as const).filter(draftIsSpent)).toEqual(['sent', 'too-late'])
-  })
-})
-
-describe('recent changes', () => {
-  const nameOf = (user: string) => user
-  const base = { enrolments: [], completions: [], questions: [], nameOf, finished: new Map<string, string>() }
-
-  it('groups people who joined on one day and one person’s work on one day', () => {
-    const changes = recentChanges({
-      ...base,
-      enrolments: ['Ada', 'Bola'].map((user) => ({ user, at: '2026-10-01T09:00:00Z' })),
-      completions: [
-        { user: 'Ada', lesson: 1, at: '2026-10-02T09:30:00Z' },
-        { user: 'Ada', lesson: 0, at: '2026-10-02T09:00:00Z' },
-      ],
-    })
-    expect(changes).toEqual([
-      { kind: 'completed', at: '2026-10-02T09:30:00Z', name: 'Ada', lesson: 1, count: 2 },
-      { kind: 'joined', at: '2026-10-01T09:00:00Z', name: 'Ada', count: 2 },
-    ])
-  })
-
-  it('dates a finish by the last requirement met, not the last lesson', () => {
-    const changes = recentChanges({
-      ...base,
-      // The last lesson was in October; a quiz added later was passed in December.
-      finished: new Map([['Ada', '2026-12-12T09:00:00Z']]),
-      completions: [{ user: 'Ada', lesson: 1, at: '2026-10-03T09:00:00Z' }],
-    })
-    expect(changes).toEqual([
-      { kind: 'finished', at: '2026-12-12T09:00:00Z', name: 'Ada' },
-      { kind: 'completed', at: '2026-10-03T09:00:00Z', name: 'Ada', lesson: 1, count: 1 },
-    ])
-  })
-
-  it('tells the day somebody finished once', () => {
-    const changes = recentChanges({
-      ...base,
-      finished: new Map([['Ada', '2026-10-03T09:00:00Z']]),
-      completions: [{ user: 'Ada', lesson: 1, at: '2026-10-03T09:00:00Z' }],
-    })
-    expect(changes.map((c) => c.kind)).toEqual(['finished'])
-  })
-
-  it('keeps the newest few', () => {
-    const questions = Array.from({ length: 9 }, (_, i) => ({ user: 'Ada', lesson: 0, at: `2026-10-0${i + 1}T09:00:00Z` }))
-    const changes = recentChanges({ ...base, questions })
-    expect(changes).toHaveLength(6)
-    expect(changes[0].at).toBe('2026-10-09T09:00:00Z')
-  })
-})
-
-describe('quiz results', () => {
-  const attempt = (user_id: string, right: boolean, created_at = '2026-10-10T09:00:00+00:00') => ({
-    user_id,
-    score_percentage: right ? 100 : 0,
-    passed: right,
-    answers: [{ question_id: 'q-0', is_correct: right }],
-    created_at,
-  })
-
-  it('counts attempts and people separately', () => {
-    const result = summariseQuiz(
-      [{ question: 'Which is greater?' }],
-      '2026-10-01T09:00:00Z',
-      [attempt('ada', false), attempt('ada', false), attempt('ada', true), attempt('bola', true)]
-    )
-    expect(result).toMatchObject({ attempts: 4, people: 2, peoplePassed: 2, averageScore: 50, counted: 4 })
-    expect(result.questions).toEqual([{ text: 'Which is greater?', answers: 4, correct: 2, people: 2 }])
-  })
-
-  it('leaves out answers given before the quiz was last changed, and says how many are left', () => {
-    const result = summariseQuiz(
-      [{ question: 'New words, same id' }],
-      '2026-10-09T09:00:00Z',
-      [attempt('ada', false, '2026-10-02T09:00:00+00:00'), attempt('bola', true)]
-    )
-    // They did try, whatever the question said then.
-    expect(result).toMatchObject({ attempts: 2, people: 2, counted: 1, changedAt: '2026-10-09T09:00:00Z' })
-    expect(result.questions).toEqual([{ text: 'New words, same id', answers: 1, correct: 1, people: 1 }])
-  })
-
-  it('has no average when nobody has tried', () => {
-    expect(summariseQuiz([{ question: 'Q' }], null, [])).toMatchObject({ attempts: 0, averageScore: null })
   })
 })
 

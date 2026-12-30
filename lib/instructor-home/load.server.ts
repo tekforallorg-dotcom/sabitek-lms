@@ -1,13 +1,9 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { getDefaultTerminology, type InstitutionVerticalType } from '@/lib/vertical-packs'
-import { checkCourseAccess } from '@/lib/course-access'
-import { getProgramLockForCourse } from '@/lib/access/program-sequence'
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
 import { instructorSteps } from '@/lib/onboarding/instructor-steps'
 import { COURSE_REFUSED } from '@/lib/api-refusals'
-import { recentChanges } from './changes'
 import { readAll } from './paging'
-import { summariseQuiz, type AttemptRow } from './quiz-summary'
 import { buildLessonSequence, lessonStates, type LearnerFacts } from './states'
 import type {
   CourseList,
@@ -16,8 +12,6 @@ import type {
   HomeSelected,
   Inbox,
   InstructorHome,
-  LearnerDetail,
-  LessonDetail,
 } from './types'
 
 /**
@@ -50,10 +44,7 @@ export class HomeError extends Error {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const DEFAULT_PASS_MARK = 70
 const DELETED = 'soft_deleted'
-/** How many recent questions are enough to write six lines from. */
-const RECENT_QUESTIONS = 6
 const INBOX_PAGE = 20
 
 const COURSE_COLUMNS =
@@ -299,148 +290,70 @@ async function wordsFor(institutionId: string | null): Promise<{ one: string; ma
  * sorted (the two columns are separate in the database and can disagree).
  */
 async function readCourse(row: CourseRow): Promise<HomeSelected> {
-  const [lessonRows, moduleRows, quizRows, enrolments, words, asked, completions, passes, misses] = await Promise.all([
+  const [lessonRows, moduleRows, quizRows, enrolments, words, questions, completions, attempts] = await Promise.all([
     readAll((options) =>
       supabaseAdmin.from('lessons').select('id, title, lesson_order, module_id', options).eq('course_id', row.id)
     ),
     readAll((options) =>
-      supabaseAdmin.from('modules').select('id, title, order_index', options).eq('course_id', row.id)
+      supabaseAdmin.from('modules').select('id, order_index', options).eq('course_id', row.id)
     ),
     readAll((options) =>
       supabaseAdmin
         .from('quizzes')
-        .select('id, lesson_id, pass_percentage, questions, lessons!inner(course_id)', options)
+        .select('id, lesson_id, questions, lessons!inner(course_id)', options)
         .eq('lessons.course_id', row.id)
     ),
     enrolmentsOf(row),
     wordsFor(row.institution_id),
-    supabaseAdmin
-      .from('lesson_questions')
-      .select(
-        `user_id, lesson_id, created_at, lessons!inner(course_id),
-         users!lesson_questions_user_id_fkey!inner(full_name, status)`,
-        { count: 'exact' }
-      )
-      .eq('lessons.course_id', row.id)
-      .is('answer', null)
-      .neq('user_id', row.instructor_id)
-      .neq('users.status', DELETED)
-      .order('created_at', { ascending: false })
-      .limit(RECENT_QUESTIONS),
+    waitingQuestions([row.id], row.instructor_id),
     readAll((options) =>
       supabaseAdmin
         .from('user_progress')
-        .select('id, user_id, lesson_id, completed_at', options)
+        .select('id, user_id, lesson_id', options)
         .eq('course_id', row.id)
         .not('completed_at', 'is', null)
     ),
-    // Passes and misses separately: a pass is needed with its date, a miss
-    // only as "tried", and the two are read side by side.
     readAll((options) =>
       supabaseAdmin
         .from('quiz_attempts')
-        .select('id, user_id, lesson_id, created_at', options)
+        .select('id, user_id, lesson_id, passed', options)
         .eq('course_id', row.id)
-        .eq('passed', true)
-    ),
-    readAll((options) =>
-      supabaseAdmin
-        .from('quiz_attempts')
-        .select('id, user_id, lesson_id', options)
-        .eq('course_id', row.id)
-        .eq('passed', false)
     ),
   ])
-  const questions = mustCount(asked)
-  const questionRows = mustRows(asked)
 
   const sequence = buildLessonSequence(lessonRows, moduleRows)
-  const indexOf = new Map(sequence.map((lesson, i) => [lesson.id, i]))
+  const ours = new Set(sequence.map((lesson) => lesson.id))
 
-  const passMarks = new Map<string, number>()
-  for (const quiz of quizRows) {
-    if (quiz.lesson_id && parseQuizQuestions(quiz.questions).length > 0) {
-      passMarks.set(quiz.lesson_id, quiz.pass_percentage ?? DEFAULT_PASS_MARK)
-    }
-  }
-  const quizLessons = new Set(passMarks.keys())
+  const quizLessons = new Set(
+    quizRows.flatMap((quiz) => (quiz.lesson_id && parseQuizQuestions(quiz.questions).length > 0 ? [quiz.lesson_id] : []))
+  )
 
-  interface Record extends LearnerFacts {
-    completedAt: Map<string, string>
-    passedAt: Map<string, string>
-  }
-  const records = new Map<string, Record>(
-    enrolments.map((e) => [
-      e.user_id,
-      { completed: new Set(), passed: new Set(), attempted: new Set(), completedAt: new Map(), passedAt: new Map() },
-    ])
+  const records = new Map<string, LearnerFacts>(
+    enrolments.map((e) => [e.user_id, { completed: new Set(), passed: new Set(), attempted: new Set() }])
   )
   /** The record a row belongs to; none for people and lessons outside this register. */
   const recordFor = (r: { user_id: string; lesson_id: string }) =>
-    indexOf.has(r.lesson_id) ? records.get(r.user_id) : undefined
+    ours.has(r.lesson_id) ? records.get(r.user_id) : undefined
 
-  for (const r of completions) {
+  for (const r of completions) recordFor(r)?.completed.add(r.lesson_id)
+  for (const r of attempts) {
     const record = recordFor(r)
-    if (!record || !r.completed_at) continue
-    record.completed.add(r.lesson_id)
-    record.completedAt.set(r.lesson_id, r.completed_at)
+    record?.attempted.add(r.lesson_id)
+    if (r.passed) record?.passed.add(r.lesson_id)
   }
-  for (const r of passes) {
-    const record = recordFor(r)
-    if (!record) continue
-    record.attempted.add(r.lesson_id)
-    record.passed.add(r.lesson_id)
-    const earlier = record.passedAt.get(r.lesson_id)
-    if (!earlier || r.created_at < earlier) record.passedAt.set(r.lesson_id, r.created_at)
-  }
-  for (const r of misses) recordFor(r)?.attempted.add(r.lesson_id)
 
-  const finished = new Map<string, string>()
-  const learners = enrolments.map((enrolment) => {
-    const record = records.get(enrolment.user_id)!
-    const states = lessonStates(sequence, quizLessons, record)
-    if (states.next < 0 && sequence.length > 0) {
-      const met = sequence.flatMap((lesson) => [
-        record.completedAt.get(lesson.id) ?? '',
-        ...(quizLessons.has(lesson.id) ? [record.passedAt.get(lesson.id) ?? ''] : []),
-      ])
-      finished.set(enrolment.user_id, met.sort()[met.length - 1])
-    }
-    const dates = [...record.completedAt.values()].sort()
-    return {
-      id: enrolment.user_id,
-      name: showName(enrolment.users.full_name),
-      ...states,
-      last: dates[dates.length - 1] ?? null,
-    }
-  })
+  const learners = enrolments.map((enrolment) => ({
+    id: enrolment.user_id,
+    name: showName(enrolment.users.full_name),
+    ...lessonStates(sequence, quizLessons, records.get(enrolment.user_id)!),
+  }))
 
-  const names = new Map(learners.map((learner) => [learner.id, learner.name]))
-  for (const q of questionRows) if (!names.has(q.user_id)) names.set(q.user_id, showName(q.users.full_name))
-
-  const moduleTitles = new Map(moduleRows.map((m) => [m.id, m.title]))
   return {
     course: { ...toCourse(row, learners.length), lessons: sequence.length },
     words,
-    lessons: sequence.map((lesson) => ({
-      id: lesson.id,
-      title: lesson.title,
-      module: (lesson.module_id && moduleTitles.get(lesson.module_id)) || null,
-      passMark: passMarks.get(lesson.id) ?? null,
-    })),
+    lessons: sequence.map(({ id, title }) => ({ id, title })),
     learners,
     questions,
-    changes: recentChanges({
-      enrolments: enrolments.flatMap((e) => (e.enrolled_at ? [{ user: e.user_id, at: e.enrolled_at }] : [])),
-      completions: [...records].flatMap(([user, record]) =>
-        [...record.completedAt].map(([lesson, at]) => ({ user, lesson: indexOf.get(lesson)!, at }))
-      ),
-      questions: questionRows.flatMap((q) =>
-        indexOf.has(q.lesson_id) ? [{ user: q.user_id, lesson: indexOf.get(q.lesson_id)!, at: q.created_at }] : []
-      ),
-      nameOf: (user) => names.get(user) ?? 'Name not given',
-      finished,
-    }),
   }
 }
 
@@ -476,106 +389,6 @@ export async function loadInstructorHome(viewer: Viewer, courseId: string | null
         : list.courses,
     selected,
   }
-}
-
-/** One learner on one course: when they joined, what they completed, every quiz attempt. */
-export async function loadLearnerDetail(viewer: Viewer, courseId: string, learnerId: string): Promise<LearnerDetail> {
-  const course = await courseFor(viewer, courseId)
-  if (!UUID.test(learnerId)) throw new HomeError('Not a learner id', 400)
-
-  const enrolment = must(
-    await supabaseAdmin
-      .from('course_enrollments')
-      .select('enrolled_at, users!inner(status)')
-      .eq('course_id', courseId)
-      .eq('user_id', learnerId)
-      .neq('user_id', course.instructor_id)
-      .neq('users.status', DELETED)
-      .maybeSingle()
-  )
-  // Without this, an instructor could read anybody's record by their id.
-  if (!enrolment) throw new HomeError('Not on this course', 404)
-
-  const [lessons, completed, attempts, behind] = await Promise.all([
-    readAll((options) =>
-      supabaseAdmin.from('lessons').select('id', options).eq('course_id', courseId)
-    ),
-    readAll((options) =>
-      supabaseAdmin
-        .from('user_progress')
-        .select('id, lesson_id, completed_at', options)
-        .eq('course_id', courseId)
-        .eq('user_id', learnerId)
-        .not('completed_at', 'is', null)
-    ),
-    readAll((options) =>
-        supabaseAdmin
-          .from('quiz_attempts')
-          .select('id, lesson_id, score_percentage, passed, created_at', options)
-          .eq('course_id', courseId)
-          .eq('user_id', learnerId)
-    ),
-    behindInProgramme(learnerId, courseId),
-  ])
-  const ours = new Set(lessons.map((lesson) => lesson.id))
-
-  return {
-    joined: enrolment.enrolled_at,
-    completed: completed.flatMap((c) =>
-      c.completed_at && ours.has(c.lesson_id) ? [{ lesson: c.lesson_id, at: c.completed_at }] : []
-    ),
-    attempts: attempts
-      .filter((a) => ours.has(a.lesson_id))
-      .map((a) => ({ lesson: a.lesson_id, score: a.score_percentage, passed: a.passed, at: a.created_at }))
-      .sort((a, b) => (a.at < b.at ? 1 : -1)),
-    behind,
-  }
-}
-
-/**
- * The register is about this course's own lessons. A learner sponsored through
- * a programme can also be held back by a course that comes before this one;
- * the product works that out per person, the same way the lesson page does.
- */
-async function behindInProgramme(learnerId: string, courseId: string): Promise<string | null> {
-  const access = await checkCourseAccess(supabaseAdmin, learnerId, courseId)
-  if (access.accessType !== 'cohort_sponsored') return null
-  const { locked, blocking } = await getProgramLockForCourse(learnerId, courseId)
-  return locked ? (blocking?.title ?? 'an earlier course') : null
-}
-
-/** One lesson's quiz results, for the people in the register. No learner is named here. */
-export async function loadLessonDetail(viewer: Viewer, courseId: string, lessonId: string): Promise<LessonDetail> {
-  const course = await courseFor(viewer, courseId)
-  if (!UUID.test(lessonId)) throw new HomeError('Not a lesson id', 400)
-
-  const lesson = must(
-    await supabaseAdmin.from('lessons').select('id').eq('id', lessonId).eq('course_id', courseId).maybeSingle()
-  )
-  if (!lesson) throw new HomeError('Lesson not found', 404)
-
-  const [quiz, enrolments, attempts] = await Promise.all([
-    supabaseAdmin
-      .from('quizzes')
-      .select('questions, created_at, updated_at')
-      .eq('lesson_id', lessonId)
-      .limit(1)
-      .then(mustRows),
-    enrolmentsOf(course),
-    readAll<AttemptRow & { id: string }>((options) =>
-      supabaseAdmin
-        .from('quiz_attempts')
-        .select('id, user_id, score_percentage, passed, answers, created_at', options)
-        .eq('course_id', courseId)
-        .eq('lesson_id', lessonId)
-    ),
-  ])
-  const learners = new Set(enrolments.map((e) => e.user_id))
-  return summariseQuiz(
-    parseQuizQuestions(quiz[0]?.questions),
-    quiz[0]?.updated_at ?? quiz[0]?.created_at ?? null,
-    attempts.filter((attempt) => learners.has(attempt.user_id))
-  )
 }
 
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/

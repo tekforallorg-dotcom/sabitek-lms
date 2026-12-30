@@ -37,10 +37,6 @@ export interface HomeCourse {
 export interface HomeLesson {
   id: string
   title: string
-  /** Null for a legacy lesson that belongs to no module. */
-  module: string | null
-  /** Pass mark in percent, or null when the lesson has no quiz. */
-  passMark: number | null
 }
 
 export interface HomeLearner {
@@ -55,15 +51,7 @@ export interface HomeLearner {
   next: number
   /** The next step is a quiz: the lesson itself is already completed. */
   quizOnly: boolean
-  /** Date of the last recorded lesson completion, or null. */
-  last: string | null
 }
-
-export type HomeChange =
-  | { kind: 'joined'; at: string; name: string; count: number }
-  | { kind: 'completed'; at: string; name: string; lesson: number; count: number }
-  | { kind: 'finished'; at: string; name: string }
-  | { kind: 'asked'; at: string; name: string; lesson: number }
 
 export interface HomeSelected {
   course: HomeCourse
@@ -73,7 +61,6 @@ export interface HomeSelected {
   learners: HomeLearner[]
   /** Unanswered questions from learners on this course. */
   questions: number
-  changes: HomeChange[]
 }
 
 export interface SetupStep {
@@ -96,34 +83,6 @@ export interface CourseList {
 export interface InstructorHome extends CourseList {
   /** Null only when the instructor has no course at all. */
   selected: HomeSelected | null
-}
-
-/** One learner's record: what the side column adds to the register row. */
-export interface LearnerDetail {
-  joined: string | null
-  completed: { lesson: string; at: string }[]
-  attempts: { lesson: string; score: number; passed: boolean; at: string }[]
-  /** The course that comes first in the learner's programme, while it still locks this one. */
-  behind: string | null
-}
-
-/** One lesson's quiz results, for the learners in the register. */
-export interface LessonDetail {
-  attempts: number
-  people: number
-  peoplePassed: number
-  averageScore: number | null
-  /** When the quiz was last saved. Answers given before that are not counted per question. */
-  changedAt: string | null
-  /** How many of the attempts the figures per question are counted from. */
-  counted: number
-  questions: {
-    text: string
-    /** Answers recorded, one for each counted attempt that included the question. */
-    answers: number
-    correct: number
-    people: number
-  }[]
 }
 
 export interface InboxQuestion {

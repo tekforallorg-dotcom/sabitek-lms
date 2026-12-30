@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { useAuth } from '@/hooks/useAuth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { authFetch } from '@/lib/auth-fetch'
-import type { CourseList, HomeSelected, Inbox, InstructorHome, LearnerDetail, LessonDetail } from './types'
+import type { CourseList, HomeSelected, Inbox, InstructorHome } from './types'
 
 /**
  * The browser's copy of the instructor's data, in two parts that load and fail
@@ -324,11 +324,6 @@ async function ask<T>(path: string, courseId: string | null): Promise<T> {
   if (res.ok) return res.json()
   throw new RequestError(res.status, await act(res, courseId, asker))
 }
-
-export const fetchLearner = (courseId: string, learnerId: string) =>
-  ask<LearnerDetail>(`/api/instructor/home/detail?courseId=${courseId}&learnerId=${learnerId}`, courseId)
-export const fetchLesson = (courseId: string, lessonId: string) =>
-  ask<LessonDetail>(`/api/instructor/home/detail?courseId=${courseId}&lessonId=${lessonId}`, courseId)
 
 export function fetchInbox(courseId: string | null, answered: boolean, after: string | null) {
   const query = new URLSearchParams()

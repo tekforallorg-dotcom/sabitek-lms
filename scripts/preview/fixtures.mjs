@@ -122,6 +122,8 @@ export function buildWorld() {
   course({ instructor: c45, title: NLP_TITLE, modules: NLP, learners: 13, stops: spread, seed: 5, createdDaysAgo: 90 })
   course({ instructor: c45, title: 'Basic science', modules: modulesOf(2, 6, 'Living things'), status: 'draft', createdDaysAgo: 12 })
   course({ instructor: c45, title: 'Basic science', modules: modulesOf(2, 5, 'Matter'), createdDaysAgo: 200 })
+  // A picture on an address the site does not load from: the drawn cover stands in.
+  Object.assign(db.courses[1], { cover_image_url: 'https://pictures.example.test/not-ours.png' })
   db.notifications.push(
     { id: id(10), user_id: c45, type: 'cohort', title: '12 pupils joined JSS 1B', body: 'They can start Fractions in everyday life.', href: '/instructor', read_at: null, created_at: ago(0.1) },
     { id: id(10), user_id: c45, type: 'system', title: 'Your course was published', body: null, href: '/instructor/courses', read_at: ago(3), created_at: ago(4) }
