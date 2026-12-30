@@ -17,7 +17,7 @@ import Welcome, { redButton } from './Welcome'
 export default function TeacherHome() {
   const router = useRouter()
   const { user, userProfile } = useAuth()
-  const { courses, selected, setup, status, opening } = useHome()
+  const { courses, questions, selected, setup, status, opening } = useHome()
   const [show, setShow] = useState<Show>('all')
   const [note, setNote] = useState<string | null>(null)
   const userId = user?.id ?? null
@@ -57,7 +57,7 @@ export default function TeacherHome() {
     )
   }
 
-  const lead = plainLead(selected)
+  const lead = plainLead(selected, questions)
   const nobodyYet = courses?.every((course) => course.learners === 0)
   const press = async () => {
     setNote(null)
@@ -67,7 +67,7 @@ export default function TeacherHome() {
       case 'course':
         return router.push(`/instructor/courses/${selected!.course.slug}`)
       case 'questions':
-        return router.push(`/instructor/questions?course=${selected!.course.id}`)
+        return router.push(questions ? '/instructor/questions' : `/instructor/questions?course=${selected!.course.id}`)
       case 'pupils': {
         setShow(lead.people.length ? 'help' : 'all')
         const heading = document.getElementById('pupils')

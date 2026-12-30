@@ -14,7 +14,7 @@ const STATUS: Record<HomeCourse['status'], string | null> = {
   published: null,
   draft: 'Not published yet',
   unpublished: 'Closed to new learners',
-  archived: 'Put away',
+  archived: 'Archived',
 }
 
 export default function CourseCards({

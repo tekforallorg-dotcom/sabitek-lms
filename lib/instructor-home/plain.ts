@@ -22,7 +22,8 @@ export interface Lead {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
-export function plainLead(selected: HomeSelected | null): Lead {
+/** `waiting`: unanswered questions in all their courses, or null when that is not known. */
+export function plainLead(selected: HomeSelected | null, waiting: number | null = null): Lead {
   if (!selected) {
     return {
       title: 'Create your first course.',
@@ -33,7 +34,9 @@ export function plainLead(selected: HomeSelected | null): Lead {
       people: [],
     }
   }
-  const { course, words, lessons, learners, questions } = selected
+  const { course, words, lessons, learners } = selected
+  // At least this course's own: they may not be in the list of all of them.
+  const questions = Math.max(waiting ?? 0, selected.questions)
 
   if (questions > 0) {
     return {
@@ -84,6 +87,17 @@ export function plainLead(selected: HomeSelected | null): Lead {
     }
   }
 
+  if (lessons.length === 0) {
+    return {
+      title: 'Add your first lesson.',
+      support: `${count(learners.length, words.one, words.many)} joined “${course.title}”, but it has no lessons yet.`,
+      button: 'Add a lesson',
+      action: 'course',
+      picture: 'write',
+      people: [],
+    }
+  }
+
   const survey = surveyCourse(learners, lessons.length)
   let stuckAt = -1
   survey.retry.forEach((n, i) => {
@@ -107,7 +121,7 @@ export function plainLead(selected: HomeSelected | null): Lead {
     }
   }
 
-  if (lessons.length > 0 && survey.finished === learners.length) {
+  if (survey.finished === learners.length) {
     return {
       title: learners.length === 1 ? `Your ${words.one} has finished. Well done!` : 'Everyone has finished. Well done!',
       support: `${count(learners.length, words.one, words.many)} completed “${course.title}”.`,

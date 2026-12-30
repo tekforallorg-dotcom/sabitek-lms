@@ -671,6 +671,19 @@ describe('the one thing to do next, in plain words', () => {
     })
   })
 
+  it('mentions questions waiting in another course too', () => {
+    const quiet = selected(['ddr'])
+    expect(plainLead(quiet, 1)).toMatchObject({ title: '1 question is waiting for your answer.', action: 'questions' })
+    expect(plainLead(quiet, null).action).toBe('pupils')
+    expect(plainLead({ ...quiet, questions: 2 }, null).title).toBe('2 questions are waiting for your answer.')
+  })
+
+  it('never sends learners to a lesson that is not there', () => {
+    const lead = plainLead({ ...selected(['', '']), lessons: [] })
+    expect(lead).toMatchObject({ title: 'Add your first lesson.', action: 'course' })
+    expect(lead.support).toBe('2 learners joined “Basic science”, but it has no lessons yet.')
+  })
+
   it('names exactly the people the list calls "Need help"', () => {
     const { learners, lessons } = selected(['ddr', 'rll', 'ddd', 'dol', 'oll'])
     const lead = plainLead(selected(['ddr', 'rll', 'ddd', 'dol', 'oll']))
