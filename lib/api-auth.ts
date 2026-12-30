@@ -1,7 +1,8 @@
-import { NextRequest } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import type { User } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { ApiErrors } from '@/lib/api-response'
+import { ACCOUNT_CLOSED } from '@/lib/api-refusals'
 
 function extractBearer(header: string | null): string | null {
   if (!header) return null
@@ -41,6 +42,42 @@ export async function requireInstitutionAdmin(
   }
 
   return { userId: user.id }
+}
+
+/**
+ * Guard for routes that answer with other people's records: the caller must be
+ * signed in to an ACTIVE account. A session outlives a suspension, a
+ * deactivation or a deletion, so the account is looked up on every request,
+ * before anything is read for it. Says as well whether the caller is a super
+ * admin, which is only ever true for an active one.
+ *
+ * A lookup that fails is a 500, not a 403: browsers drop what they hold about
+ * learners on a 403, and a database hiccup should not look like a dismissal.
+ *
+ *   const auth = await requireActiveUser(request)
+ *   if ('error' in auth) return auth.error
+ */
+export async function requireActiveUser(
+  request: Request
+): Promise<{ error: ReturnType<typeof ApiErrors.unauthorized> } | { userId: string; isSuperAdmin: boolean }> {
+  const user = await getRequestUser(request)
+  if (!user) return { error: ApiErrors.unauthorized('Sign in required') }
+
+  const { data: account, error } = await supabaseAdmin
+    .from('users')
+    .select('is_super_admin, status')
+    .eq('id', user.id)
+    .maybeSingle()
+
+  if (error) {
+    console.error('account lookup failed:', error.message)
+    return { error: ApiErrors.internal('Could not check your account') }
+  }
+  if (account?.status !== 'active') {
+    // The code tells the browser this is about the person, not about one course.
+    return { error: NextResponse.json({ error: 'This account is not active', code: ACCOUNT_CLOSED }, { status: 403 }) }
+  }
+  return { userId: user.id, isSuperAdmin: account.is_super_admin === true }
 }
 
 /**

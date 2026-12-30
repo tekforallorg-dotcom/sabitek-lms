@@ -1,0 +1,192 @@
+/**
+ * The part of Supabase's REST query language that the instructor pages use,
+ * answered from plain arrays, with the same 1,000-row limit as the real one.
+ * Shared by fake-supabase.mjs and tests/instructor-home-api.test.ts.
+ */
+
+import { randomUUID } from 'node:crypto'
+
+const MAX_ROWS = 1000
+
+const ONE = {
+  users: { table: 'users', key: 'user_id' }, lessons: { table: 'lessons', key: 'lesson_id' },
+  courses: { table: 'courses', key: 'course_id' }, institution: { table: 'institutions', key: 'institution_id' },
+  institutions: { table: 'institutions', key: 'institution_id' },
+}
+
+/** "alias:table!hint!inner(columns)" */
+const EMBED = /^(?:(\w+):)?(\w+)((?:!\w+)*)\((.*)\)$/s
+
+/** Split "a,b(c,d),e" at the top level. A comma inside double quotes is part of the value. */
+function split(text) {
+  const parts = []
+  let depth = 0
+  let quoted = false
+  let part = ''
+  for (const ch of text) {
+    if (ch === '"') quoted = !quoted
+    if (!quoted) {
+      if (ch === ',' && depth === 0) { parts.push(part); part = ''; continue }
+      if (ch === '(') depth++
+      if (ch === ')') depth--
+    }
+    part += ch
+  }
+  return part ? [...parts, part] : parts
+}
+
+/**
+ * A value inside a list, `in.(...)` or `or=(...)`. There, and only there, the
+ * real one reads double quotes as quotes; anywhere else they are part of the
+ * value. What it would refuse is refused here.
+ */
+function listed(value) {
+  if (!value.startsWith('"')) return value
+  if (value.length < 2 || !value.endsWith('"')) throw new Error(`A quote is not closed in ${value}`)
+  return value.slice(1, -1)
+}
+
+function project(db, table, row, select) {
+  const out = {}
+  for (const raw of split(select)) {
+    const item = raw.trim()
+    const embed = item.match(EMBED)
+    if (!embed) {
+      if (item === '*') Object.assign(out, row)
+      else out[item] = row[item] ?? null
+      continue
+    }
+    const [, alias, name, , inner] = embed
+    if (inner === 'count') {
+      const key = `${table.replace(/s$/, '')}_id`
+      out[alias ?? name] = [{ count: db[name].filter((other) => other[key] === row.id).length }]
+    } else {
+      const { table: target, key } = ONE[name]
+      const found = db[target].find((other) => other.id === row[key])
+      out[alias ?? name] = found ? project(db, target, found, inner) : null
+    }
+  }
+  return out
+}
+
+/** "not.in.(a,b)" as a function that says whether a value passes. */
+function filter(text) {
+  const not = text.startsWith('not.')
+  const [, op, arg] = (not ? text.slice(4) : text).match(/^(\w+)\.(.*)$/s)
+  const list = op === 'in' ? new Set(split(arg.slice(1, -1)).map(listed)) : null
+  const passes = {
+    eq: (value) => String(value) === arg,
+    // A json column is compared as json.
+    neq: (value) => (value !== null && /^[[{"]/.test(arg) ? JSON.stringify(value) : String(value)) !== arg,
+    is: (value) => (arg === 'null' ? value == null : String(value) === arg),
+    in: (value) => list.has(String(value)),
+    gt: (value) => value != null && String(value) > arg,
+    lt: (value) => value != null && String(value) < arg,
+  }[op]
+  if (!passes) throw new Error(`The preview does not know the filter "${text}"`)
+  return not ? (value) => !passes(value) : passes
+}
+
+/** "a.gt.1,and(a.eq.1,b.gt.2)": true when any part is. Values may be in double quotes. */
+function either(text) {
+  const parts = split(text).map((part) => {
+    if (part.startsWith('and(')) {
+      const all = split(part.slice(4, -1)).map(comparison)
+      return (row) => all.every((passes) => passes(row))
+    }
+    return comparison(part)
+  })
+  return (row) => parts.some((passes) => passes(row))
+}
+
+function comparison(text) {
+  const [, column, not, op, value] = text.match(/^(\w+)\.(not\.)?(\w+)\.(.*)$/s)
+  const passes = filter(`${not ?? ''}${op}.${op === 'in' ? value : listed(value)}`)
+  return (row) => passes(row[column])
+}
+
+function query(db, table, params, person) {
+  let rows = db[table] ?? []
+  if (table === 'notifications') rows = rows.filter((row) => row.user_id === person)
+  const select = params.get('select') ?? '*'
+  for (const [column, text] of params) {
+    if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(column)) continue
+    if (column === 'or') {
+      rows = rows.filter(either(text.slice(1, -1)))
+      continue
+    }
+    const passes = filter(text)
+    const [name, nested] = column.split('.')
+    if (!nested) {
+      rows = rows.filter((row) => passes(row[column]))
+      continue
+    }
+    // As in the real one: without "!inner" this filter would empty the embedded
+    // row and keep the outer one, which is never what the caller meant.
+    const embed = split(select).map((item) => item.trim().match(EMBED)).find((match) => match?.[2] === name)
+    if (!embed?.[3].includes('!inner')) throw new Error(`Filter on ${column} needs ${name}!inner(...) in the select`)
+    const { table: target, key } = ONE[name]
+    const byId = new Map(db[target].map((other) => [other.id, other]))
+    rows = rows.filter((row) => byId.has(row[key]) && passes(byId.get(row[key])[nested]))
+  }
+  for (const order of (params.get('order') ?? '').split(',').filter(Boolean).reverse()) {
+    const [column, direction] = order.split('.')
+    rows = [...rows].sort((a, b) => (a[column] < b[column] ? -1 : a[column] > b[column] ? 1 : 0) * (direction === 'desc' ? -1 : 1))
+  }
+  return rows
+}
+
+/** Tokens are made up too: only the user id inside is read. */
+export function userFor(db, authorization) {
+  const token = (authorization ?? '').replace(/^Bearer /, '')
+  try {
+    const { sub } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString())
+    return db.users.find((user) => user.id === sub) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** As the real one does: 'now' sent for a date is the database's own clock. */
+const clock = (row) =>
+  Object.fromEntries(Object.entries(row).map(([key, value]) => [key, key.endsWith('_at') && value === 'now' ? new Date().toISOString() : value]))
+
+/** @returns {{ status: number, body?: unknown, headers?: Record<string, string> }} */
+export function answer(db, { method, url, headers, body }) {
+  const person = userFor(db, headers.authorization)
+  if (url.pathname === '/auth/v1/user') {
+    if (!person) return { status: 401, body: { message: 'invalid token' } }
+    const { id, email } = person
+    return { status: 200, body: { id, email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {} } }
+  }
+  const table = url.pathname.match(/^\/rest\/v1\/(\w+)$/)?.[1]
+  if (!table || !db[table]) return { status: 404, body: { message: `The preview has no ${url.pathname}` } }
+  const params = url.searchParams
+  let all
+  if (method === 'GET' || method === 'HEAD') {
+    all = query(db, table, params, person?.id)
+  } else {
+    // Written to the arrays, so it lasts as long as this process.
+    if (method === 'POST') {
+      all = [body].flat().map((row) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...clock(row) }))
+      db[table].push(...all)
+    } else if (method === 'PATCH') {
+      all = query(db, table, params, person?.id)
+      for (const row of all) Object.assign(row, clock(body))
+    } else {
+      return { status: 405, body: { message: `The preview does not ${method}` } }
+    }
+    if (!(headers.prefer ?? '').includes('return=representation')) return { status: 204 }
+  }
+  const offset = Number(params.get('offset') ?? 0)
+  const limit = Math.min(Number(params.get('limit') ?? MAX_ROWS), MAX_ROWS)
+  const rows = all.slice(offset, offset + limit).map((row) => project(db, table, row, params.get('select') ?? '*'))
+  if ((headers.accept ?? '').includes('vnd.pgrst.object')) {
+    return rows.length === 1
+      ? { status: 200, body: rows[0] }
+      : { status: 406, body: { code: 'PGRST116', details: `The result contains ${rows.length} rows`, message: 'Not one row' } }
+  }
+  const total = (headers.prefer ?? '').includes('count=exact') ? all.length : '*'
+  const span = rows.length ? `${offset}-${offset + rows.length - 1}` : '*'
+  return { status: 200, body: rows, headers: { 'Content-Range': `${span}/${total}` } }
+}

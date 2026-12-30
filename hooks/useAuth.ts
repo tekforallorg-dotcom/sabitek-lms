@@ -90,6 +90,17 @@ const authStore = createAuthStore({
 })
 
 /**
+ * Tell `listener` who is signed in, now and at every change, for as long as the
+ * tab is open. For data kept outside React: a page that unmounts at sign-out
+ * hears of it too late, or not at all.
+ */
+export function watchPerson(listener: (userId: string | null) => void) {
+  const tell = () => listener(authStore.getSnapshot().user?.id ?? null)
+  authStore.subscribe(tell)
+  tell()
+}
+
+/**
  * Ask the server for the home route again if the last answer is over a minute
  * old. Route guards call this when they mount.
  */

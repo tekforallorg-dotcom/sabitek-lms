@@ -1,0 +1,175 @@
+/**
+ * Pictures of the instructor pages in every size and data case, taken with a
+ * headless Chrome of its own (a temporary profile, closed at the end).
+ *
+ *   node scripts/preview/fake-supabase.mjs & node scripts/preview/dev.mjs &
+ *   (Two of the pictures answer a question. Start the database again before a
+ *   second run, or those will already be answered.)
+ *   node scripts/preview/shoot.mjs <output folder> [part of a shot's name]
+ */
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const [out = 'preview-shots', only = ''] = process.argv.slice(2)
+const APP = `http://127.0.0.1:${process.env.PREVIEW_PORT || 3199}`
+const DB = `http://127.0.0.1:${process.env.PREVIEW_DB_PORT || 54399}`
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+
+const LAPTOP = [1440, 900], PHONE = [390, 844]
+const press = (text) => `(() => { const b = [...document.querySelectorAll('button, a, summary')].find((el) => el.offsetParent && (el.textContent.trim().startsWith(${JSON.stringify(text)}) || (el.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(text)}))); if (!b) throw new Error('No control: ' + ${JSON.stringify(text)}); b.focus(); b.click() })()`
+const type = (text) => `(() => { const i = document.activeElement; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })) })()`
+
+/** name, instructor, size, then optionally: path, steps to run, full page */
+const SHOTS = [
+  ['home-1440', 'class45', LAPTOP, { full: true }], ['home-1024', 'class45', [1024, 768]], ['home-768', 'class45', [768, 1024], { full: true }],
+  ['home-390', 'class45', PHONE, { full: true }], ['home-360', 'class45', [360, 740]],
+  ['help-1440', 'class45', LAPTOP, { steps: [press('See who needs help')] }], ['help-390', 'class45', PHONE, { steps: [press('See who needs help')] }],
+  ['none-1440', 'none', LAPTOP], ['none-390', 'none', PHONE], ['draft-1440', 'draft', LAPTOP], ['empty-1440', 'empty', LAPTOP], ['blank-1440', 'blank', LAPTOP],
+  ['finished-1440', 'finished', LAPTOP, { full: true }], ['big-1440', 'big400', LAPTOP, { full: true }], ['asked-1440', 'questions', LAPTOP], ['closed-1440', 'unpublished', LAPTOP],
+  ['failing-1440', 'failing', LAPTOP], ['halfway-1440', 'halfway', LAPTOP, { full: true }], ['halfway-other-1440', 'halfway', LAPTOP, { full: true, steps: [`(() => { const s = document.querySelector('#pupils').parentElement.querySelector('select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, [...s.options].find((o) => o.text === 'Basic science').value); s.dispatchEvent(new Event('change', { bubbles: true })) })()`], settle: 2500 }], ['home-320', 'class45', [320, 700], { full: true }], ['home-1024-list', 'class45', [1024, 768], { full: true }], ['suspended-1440', 'suspended', LAPTOP],
+  ['questions-some-1440', 'questions', LAPTOP, { path: '/instructor/questions' }], ['questions-some-390', 'questions', PHONE, { path: '/instructor/questions' }],
+  ['questions-none-1440', 'empty', LAPTOP, { path: '/instructor/questions' }], ['questions-many-1440', 'inbox', LAPTOP, { path: '/instructor/questions' }],
+  // An old bookmark for somebody else's course: asked at most once, and all of theirs is shown.
+  ['questions-notmine-1440', 'questions', LAPTOP, { path: '/instructor/questions', steps: [
+    `fetch('${DB}/rest/v1/courses?select=id&limit=1').then((r) => r.json()).then(([c]) => { location.href = '/instructor/questions?course=' + c.id })`,
+    `new Promise((r) => setTimeout(r, 5000))`,
+    `(() => { const n = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/instructor/questions')).length; if (n > 3) throw new Error('asked ' + n + ' times'); if (!document.body.innerText.includes('3 questions to answer')) throw new Error('their own are not shown') })()`] }],
+  // Sent, and the other list opened before it is saved ("early": saved after that
+  // list is read; "late": saved before, and heard of after).
+  ...['early', 'late'].map((who) => [`questions-${who}-1440`, who, LAPTOP, { path: '/instructor/questions', steps: [
+    `(() => { const real = window.fetch; const wait = () => new Promise((r) => setTimeout(r, 2500)); window.fetch = async (...a) => { const slow = String(a[0]).includes('answer-question'); if (slow && ${who === 'early'}) await wait(); const res = await real(...a); if (slow && ${who === 'late'}) await wait(); return res } })()`,
+    `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'), press('Answered'),
+    `new Promise((r) => setTimeout(r, 4500))`,
+    `(() => { for (const words of ['To answer (2)', 'Answered (1)', 'Yes, it can.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
+    press('To answer'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { if (!document.body.innerText.includes('2 questions to answer') || [...document.querySelectorAll('textarea')].some((t) => t.value)) throw new Error('still asks for the saved one') })()`] }]),
+  // Sent, and the page left before word of it is back: "leaving" returns to
+  // Questions before it is saved, "going" stays on the dashboard after it is.
+  ...['leaving', 'going'].map((who) => [`questions-${who}-1440`, who, LAPTOP, { path: '/instructor/questions', steps: [
+    `(() => { const real = window.fetch; const wait = () => new Promise((r) => setTimeout(r, ${who === 'leaving' ? 9000 : 5000})); window.fetch = async (...a) => { const slow = String(a[0]).includes('answer-question'); if (slow && ${who === 'leaving'}) await wait(); const res = await real(...a); if (slow && ${who === 'going'}) await wait(); return res } })()`,
+    `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'), press('Dashboard'), `new Promise((r) => setTimeout(r, 2000))`,
+    ...(who === 'leaving' ? [press('Questions'), `new Promise((r) => setTimeout(r, 1200))`, `(() => { if (!document.body.innerText.includes('Sending...')) throw new Error('does not say it is on its way') })()`] : []),
+    `new Promise((r) => setTimeout(r, 6000))`,
+    `(() => { const words = ${JSON.stringify(who === 'leaving' ? '2 questions to answer' : '2 questions are waiting')}; if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words + ' in ' + document.querySelector('main').innerText.slice(0, 200)) })()`] }]),
+  // The connection drops, the dashboard is read, and only then is the answer saved
+  // (on the phone it never is): the figure is not called certain until it is.
+  ...[LAPTOP, PHONE].map((size) => [`questions-lost-${size[0]}`, 'lost', size, { path: '/instructor/questions', steps: [
+    `(() => { const real = window.fetch; window.fetch = async (...a) => { if (!String(a[0]).includes('answer-question')) return real(...a); throw new TypeError('Failed to fetch') }; sessionStorage.asked = document.querySelector('textarea').id.slice(6) })()`,
+    `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'),
+    `(() => { const go = [...document.querySelectorAll('a')].find((a) => a.getAttribute('href') === '/instructor'); go.click() })()`, `new Promise((r) => setTimeout(r, 3000))`,
+    `(() => { for (const words of ['${size === LAPTOP ? 3 : ''} questions are waiting', 'We are still checking']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
+    // Loaded again, and only then saved: right as soon as somebody looks again.
+    `(() => { location.reload() })()`, `new Promise((r) => setTimeout(r, 2500))`,
+    ...(size === LAPTOP ? [`(async () => { for (let i = 0; i < 40; i++) { if (document.body.innerText.includes('3 questions are waiting')) return; await new Promise((r) => setTimeout(r, 200)) } throw new Error('not 3 after loading again') })()`, `fetch('${DB}/rest/v1/lesson_questions?id=eq.' + sessionStorage.asked, { method: 'PATCH', body: JSON.stringify({ answer: 'Yes, it can.', answered_at: 'now' }) }).then(() => 0)`, `(() => { document.dispatchEvent(new Event('visibilitychange')) })()`, `new Promise((r) => setTimeout(r, 1500))`, `(() => { if (!document.body.innerText.includes('2 questions are waiting') || document.body.innerText.includes('We are still checking')) throw new Error('not settled') })()`] : [])] }]),
+  // 45 waiting: more is shown, and one far down is answered.
+  ['questions-more-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [
+    press('Show more'), `new Promise((r) => setTimeout(r, 1500))`, press('Show more'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { const n = document.querySelectorAll('article').length; if (n !== 45) throw new Error(n + ' shown, not 45'); if (document.body.innerText.includes('Show more')) throw new Error('still offers more') })()`,
+    `(() => { const all = [...document.querySelectorAll('article')]; [...all[40].querySelectorAll('button')].find((b) => b.textContent === 'Answer').click() })()`,
+    type('Far down.'), press('Send answer'), `new Promise((r) => setTimeout(r, 2000))`,
+    `(() => { for (const words of ['44 questions to answer', 'Answered (31)', 'Far down.', 'Your answer is saved.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }],
+  // Answered by somebody else first: what was written is still there after looking at the other list.
+  ['questions-kept-1440', 'overtaken', LAPTOP, { path: '/instructor/questions', full: true, steps: [
+    `(async () => { const t = document.querySelector('textarea'); await fetch('${DB}/rest/v1/lesson_questions?id=eq.' + t.id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Theirs.', answered_at: 'now' }) }); t.focus() })()`,
+    type('What I wrote myself.'), press('Send answer'), press('Answered'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { for (const words of ['Theirs.', 'What I wrote myself.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }],
+  ['questions-sent-1440', 'sending', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 2000 }],
+]
+
+const profile = mkdtempSync(join(tmpdir(), 'instructor-shots-'))
+const port = 9400 + Math.floor(Math.random() * 400)
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--hide-scrollbars', '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' })
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function connect() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
+      const page = pages.find((p) => p.type === 'page')
+      if (page) return new WebSocket(page.webSocketDebuggerUrl)
+    } catch { /* not up yet */ }
+    await sleep(500)
+  }
+  throw new Error('Chrome did not start')
+}
+
+const problems = []
+try {
+  mkdirSync(out, { recursive: true })
+  const people = await (await fetch(`${DB}/preview/people`)).json()
+  const socket = await connect()
+  await new Promise((resolve) => socket.addEventListener('open', resolve))
+  let id = 0
+  const waiting = new Map()
+  let shot = ''
+  socket.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(data)
+    if (message.id) {
+      waiting.get(message.id)?.(message)
+      waiting.delete(message.id)
+    } else if (message.method === 'Runtime.exceptionThrown') {
+      problems.push(`${shot}: ${message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text}`)
+    } else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
+      problems.push(`${shot}: ${message.params.args.map((arg) => arg.value ?? arg.description).join(' ').slice(0, 400)}`)
+    }
+  })
+  const send = (method, params = {}) =>
+    new Promise((resolve) => {
+      waiting.set(++id, resolve)
+      socket.send(JSON.stringify({ id, method, params }))
+    })
+  const evaluate = async (expression) => {
+    const { result } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (result?.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'failed')
+    return result?.result?.value
+  }
+  await send('Page.enable')
+  await send('Runtime.enable')
+
+  for (const [name, who, [width, height], options = {}] of SHOTS.filter(([shotName]) => only.split(',').some((part) => shotName.includes(part)))) {
+    shot = name
+    const { id: sub, email } = people[who]
+    const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+    const expires = Math.floor(Date.now() / 1000) + 36000
+    const token = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub, exp: expires, aud: 'authenticated', role: 'authenticated' })}.${part('made-up')}`
+    const session = { access_token: token, refresh_token: 'made-up', token_type: 'bearer', expires_in: 36000, expires_at: expires, user: { id: sub, email, aud: 'authenticated', app_metadata: {}, user_metadata: {} } }
+    await send('Network.clearBrowserCookies')
+    await send('Network.setCookie', { name: 'sb-127-auth-token', value: `base64-${part(session)}`, url: APP })
+    const phone = width < 700
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: phone ? 2 : 1, mobile: phone })
+    await send('Page.navigate', { url: 'about:blank' })
+    await send('Page.navigate', { url: APP + (options.path ?? '/instructor') })
+    const settled = `!!document.querySelector('h1') && !document.querySelector('[class*=wait]') && !document.querySelector('.sabi-loader-head')`
+    if (options.settle && !options.steps) await sleep(options.settle + 3000)
+    else for (let i = 0; i < 120 && !(await evaluate(settled).catch(() => false)); i++) await sleep(250)
+    await sleep(500)
+    try {
+      for (const step of options.steps ?? []) {
+        await evaluate(step)
+        await sleep(700)
+      }
+      if (options.steps && options.settle) await sleep(options.settle)
+    } catch (error) {
+      problems.push(`${name}: ${error.message}`)
+    }
+    await evaluate(`document.querySelectorAll('nextjs-portal').forEach((el) => el.remove())`)
+    const sideways = await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')
+    if (sideways > 0) problems.push(`${name}: scrolls sideways by ${sideways}px`)
+    if (options.full) {
+      const tall = await evaluate('document.documentElement.scrollHeight')
+      await send('Emulation.setDeviceMetricsOverride', { width, height: Math.min(tall, 3200), deviceScaleFactor: 1, mobile: phone })
+      await sleep(400)
+    }
+    const { result } = await send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(join(out, `${name}.png`), Buffer.from(result.data, 'base64'))
+    console.log(name)
+  }
+  socket.close()
+} finally {
+  chrome.kill()
+  await sleep(1000)
+  try { rmSync(profile, { recursive: true, force: true }) } catch { /* Windows may still hold a file */ }
+}
+console.log(problems.length ? `\nProblems:\n${[...new Set(problems)].join('\n')}` : '\nNo problems')

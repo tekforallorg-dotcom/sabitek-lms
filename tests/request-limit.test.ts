@@ -847,7 +847,7 @@ describe('calls that are always counted by address', () => {
     // This looks at each exported method on its own: a file can hold a public
     // GET next to a signed-in POST.
     const checksCaller =
-      /authorization|requireUser|getRequestUser|requireInstitutionAdmin|requireSuperAdmin|requireAdmin|requireInstitutionRole|requireCohortAccess/i
+      /authorization|requireUser|requireActiveUser|getRequestUser|requireInstitutionAdmin|requireSuperAdmin|requireAdmin|requireInstitutionRole|requireCohortAccess/i
     const missing: string[] = []
     let methods = 0
     for (const file of routeFiles()) {

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { requireActiveUser } from '@/lib/api-auth'
+import { loadCourseList } from '@/lib/instructor-home/load.server'
 
 interface Step {
   key: string
@@ -10,6 +12,16 @@ interface Step {
 }
 
 /**
+ * The results of several reads, or an error if any of them failed. A count that
+ * could not be read is not 0: it would tell somebody to do again what they have
+ * already done.
+ */
+function allRead<T extends { error?: { message: string } | null }[]>(results: [...T]): [...T] {
+  for (const { error } of results) if (error) throw new Error(error.message)
+  return results
+}
+
+/**
  * Persona onboarding checklists ("2/5 done"), computed entirely from live
  * rows - steps check themselves off as the user actually does the thing.
  * ?persona=learner|instructor|institution (the dashboard passing it knows
@@ -17,27 +29,22 @@ interface Step {
  */
 export async function GET(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization') || ''
-    const token = authHeader.replace(/^Bearer\s+/i, '')
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const { data: userData, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !userData?.user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-    const userId = userData.user.id
+    const auth = await requireActiveUser(request)
+    if ('error' in auth) return auth.error
+    const { userId } = auth
     const persona = new URL(request.url).searchParams.get('persona') || 'learner'
 
     let steps: Step[] = []
 
     if (persona === 'learner') {
-      const [profileRes, enrollRes, cohortRes, progressRes, quizRes, streakRes] = await Promise.all([
-        supabaseAdmin.from('users').select('full_name').eq('id', userId).single(),
+      const [profileRes, enrollRes, cohortRes, progressRes, quizRes, streakRes] = allRead(await Promise.all([
+        supabaseAdmin.from('users').select('full_name').eq('id', userId).maybeSingle(),
         supabaseAdmin.from('course_enrollments').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabaseAdmin.from('cohort_members').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'active'),
         supabaseAdmin.from('user_progress').select('id', { count: 'exact', head: true }).eq('user_id', userId).not('completed_at', 'is', null),
         supabaseAdmin.from('quiz_attempts').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('passed', true),
         supabaseAdmin.from('study_streaks').select('user_id').eq('user_id', userId).maybeSingle(),
-      ])
+      ]))
       steps = [
         {
           key: 'profile',
@@ -76,95 +83,38 @@ export async function GET(request: NextRequest) {
         },
       ]
     } else if (persona === 'instructor') {
-      const { data: myCourses } = await supabaseAdmin
-        .from('courses')
-        .select('id, status')
-        .eq('instructor_id', userId)
-      const courseIds = (myCourses || []).map((c) => c.id)
-      const [lessonsRes, enrollRes] = await Promise.all([
-        courseIds.length > 0
-          ? supabaseAdmin.from('lessons').select('id', { count: 'exact', head: true }).in('course_id', courseIds)
-          : Promise.resolve({ count: 0 } as any),
-        courseIds.length > 0
-          ? supabaseAdmin.from('course_enrollments').select('id', { count: 'exact', head: true }).in('course_id', courseIds)
-          : Promise.resolve({ count: 0 } as any),
-      ])
-      let quizCount = 0
-      if (courseIds.length > 0) {
-        const { data: lessonRows } = await supabaseAdmin.from('lessons').select('id').in('course_id', courseIds)
-        const lessonIds = (lessonRows || []).map((l) => l.id)
-        if (lessonIds.length > 0) {
-          const { count } = await supabaseAdmin
-            .from('quizzes')
-            .select('id', { count: 'exact', head: true })
-            .in('lesson_id', lessonIds)
-          quizCount = count ?? 0
-        }
-      }
-      steps = [
-        {
-          key: 'create_course',
-          label: 'Create your first course',
-          description: 'Title, description, cover - 5 minutes',
-          href: '/instructor/courses/create',
-          done: (myCourses || []).length > 0,
-        },
-        {
-          key: 'add_lessons',
-          label: 'Add your lessons',
-          description: 'Text, video, or slides',
-          href: '/instructor',
-          done: (lessonsRes.count ?? 0) > 0,
-        },
-        {
-          key: 'add_quiz',
-          label: 'Add a quiz',
-          description: 'Checkpoints keep learners honest',
-          href: '/instructor',
-          done: quizCount > 0,
-        },
-        {
-          key: 'publish',
-          label: 'Publish your course',
-          description: 'Go live when you are ready',
-          href: '/instructor',
-          done: (myCourses || []).some((c) => c.status === 'published'),
-        },
-        {
-          key: 'first_learner',
-          label: 'Get your first learner',
-          description: 'Share your course or join a cohort program',
-          href: '/instructor',
-          done: (enrollRes.count ?? 0) > 0,
-        },
-      ]
+      // The same steps, worked out from the same rows, as the instructor's pages.
+      const { setup } = await loadCourseList({ userId })
+      if (!setup) throw new Error('The instructor steps could not be counted')
+      steps = setup
     } else if (persona === 'institution') {
-      const { data: membership } = await supabaseAdmin
+      const { data: membership, error: membershipError } = await supabaseAdmin
         .from('institution_members')
         .select('institution_id')
         .eq('user_id', userId)
         .eq('status', 'active')
         .limit(1)
         .maybeSingle()
+      if (membershipError) throw new Error(membershipError.message)
       const instId = membership?.institution_id
       if (!instId) {
         return NextResponse.json({ steps: [], completed: 0, total: 0 })
       }
-      const [instRes, membersRes, invitesRes, programsRes] = await Promise.all([
+      const [instRes, membersRes, invitesRes, programsRes] = allRead(await Promise.all([
         supabaseAdmin.from('institutions').select('logo_url').eq('id', instId).single(),
         supabaseAdmin.from('institution_members').select('id', { count: 'exact', head: true }).eq('institution_id', instId),
         supabaseAdmin.from('institution_invites').select('id', { count: 'exact', head: true }).eq('institution_id', instId),
         supabaseAdmin.from('programs').select('id').eq('institution_id', instId),
-      ])
+      ]))
       const programIds = (programsRes.data || []).map((p) => p.id)
-      const [attachRes, cohortRes2] = await Promise.all([
+      const [attachRes, cohortRes2] = allRead(await Promise.all([
         programIds.length > 0
           ? supabaseAdmin.from('program_courses').select('id', { count: 'exact', head: true }).in('program_id', programIds)
           : Promise.resolve({ count: 0 } as any),
         programIds.length > 0
           ? supabaseAdmin.from('cohorts').select('id', { count: 'exact', head: true }).in('program_id', programIds)
           : Promise.resolve({ count: 0 } as any),
-      ])
+      ]))
       steps = [
         {
           key: 'brand',
