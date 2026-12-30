@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, ALREADY_ANSWERED } from '@/lib/api-refusals'
-import { homeStore, sendAnswer, SETTLED_AFTER } from '@/lib/instructor-home/client'
+import { FRESH_FOR, homeStore, keepFresh, sendAnswer, SETTLED_AFTER } from '@/lib/instructor-home/client'
 
 const browser = vi.hoisted(() => ({ signedIn: 'mariam' }))
 vi.mock('@/lib/supabase', () => ({
@@ -21,27 +21,12 @@ describe('what the dashboard says after an answer', () => {
     browser.signedIn = person
     homeStore.start(person)
   }
-  /** The page is loaded again: what was in memory is gone, and the browser's storage is not. */
-  const loadAgain = async () => {
-    homeStore.start(null)
-    become('mariam')
-    homeStore.reload('register')
-    await settle()
-  }
   const lost = async () => Promise.reject(new TypeError('no connection'))
   const unsure = () => homeStore.getSnapshot().unsure
   const says = () => [homeStore.getSnapshot().questions, homeStore.getSnapshot().selected?.questions]
 
   beforeEach(async () => {
     vi.useFakeTimers()
-    const stored = new Map<string, string>()
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => stored.get(key) ?? null,
-        setItem: (key: string, value: string) => stored.set(key, value),
-        removeItem: (key: string) => stored.delete(key),
-      },
-    })
     waiting = 3
     online = true
     vi.stubGlobal('fetch', async (path: string) => {
@@ -98,28 +83,59 @@ describe('what the dashboard says after an answer', () => {
     expect([says(), unsure()]).toEqual([[1, 1], false])
   })
 
-  // As reproduced in review: the page is loaded again before the answer is saved.
-  it.each([
-    ['after the connection dropped', lost],
-    ['while the answer is on its way', () => new Promise<Response>(() => {})],
-  ])('is not called certain when the page is loaded again %s', async (_, reply) => {
-    word = reply
-    void sendAnswer('q1', 'c1', 'Yes')
-    await settle()
-    await loadAgain()
-    expect([says(), unsure()]).toEqual([[3, 3], true])
+  /** A page with the figures on it. */
+  const openPage = () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+    const close = keepFresh(homeStore.refresh, page as unknown as Document)
+    const turn = (visibilityState: string) => {
+      page.visibilityState = visibilityState
+      page.dispatchEvent(new Event('visibilitychange'))
+    }
+    return { close, turn }
+  }
+
+  // As reproduced in review: the page is loaded again before the answer is
+  // saved, or it was sent from another tab. Nothing here knows of it.
+  it('puts itself right within a minute, whatever changed the figures', async () => {
+    const { close, turn } = openPage()
     waiting = 2
-    await settle(SETTLED_AFTER)
-    expect([says(), unsure()]).toEqual([[2, 2], false])
-    await loadAgain()
-    expect([says(), unsure()]).toEqual([[2, 2], false])
+    await settle(FRESH_FOR)
+    expect(homeStore.getSnapshot().questions).toBe(2)
+    turn('hidden')
+    reads = 0
+    waiting = 1
+    await settle(FRESH_FOR * 5)
+    expect(reads).toBe(0)
+    turn('visible')
+    await settle()
+    expect(homeStore.getSnapshot().questions).toBe(1)
+    close()
+    reads = 0
+    turn('visible')
+    await settle(FRESH_FOR * 5)
+    expect(reads).toBe(0)
   })
 
-  it('is nobody else’s doubt on a shared computer', async () => {
-    word = lost
-    await sendAnswer('q1', 'c1', 'Yes')
-    become('bola')
-    expect(unsure()).toBe(false)
+  it('keeps what it has, and says nothing, when it cannot be read again', async () => {
+    const { close } = openPage()
+    online = false
+    await settle(FRESH_FOR)
+    expect(reads).toBe(1)
+    expect(homeStore.getSnapshot()).toMatchObject({ status: 'ready', listStatus: 'ready', questions: 3 })
+    online = true
+    waiting = 2
+    await settle(FRESH_FOR)
+    expect(homeStore.getSnapshot().questions).toBe(2)
+    // Also after a read somebody did ask for has failed.
+    online = false
+    homeStore.reload('list')
+    await settle()
+    expect(homeStore.getSnapshot().listStatus).toBe('failed')
+    online = true
+    waiting = 1
+    await settle(FRESH_FOR)
+    expect(homeStore.getSnapshot()).toMatchObject({ listStatus: 'ready', questions: 1 })
+    close()
   })
 
   it('stays uncertain until the figures have been read again', async () => {

@@ -60,10 +60,9 @@ const SHOTS = [
     `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'),
     `(() => { const go = [...document.querySelectorAll('a')].find((a) => a.getAttribute('href') === '/instructor'); go.click() })()`, `new Promise((r) => setTimeout(r, 3000))`,
     `(() => { for (const words of ['${size === LAPTOP ? 3 : ''} questions are waiting', 'We are still checking']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
-    // Loaded again meanwhile: still not certain.
+    // Loaded again, and only then saved: right as soon as somebody looks again.
     `(() => { location.reload() })()`, `new Promise((r) => setTimeout(r, 2500))`,
-    `(() => { if (!document.body.innerText.includes('We are still checking')) throw new Error('forgotten when the page was loaded again') })()`,
-    ...(size === LAPTOP ? [`fetch('${DB}/rest/v1/lesson_questions?id=eq.' + sessionStorage.asked, { method: 'PATCH', body: JSON.stringify({ answer: 'Yes, it can.', answered_at: 'now' }) }).then(() => 0)`, `new Promise((r) => setTimeout(r, 31000))`, `(() => { if (!document.body.innerText.includes('2 questions are waiting') || document.body.innerText.includes('We are still checking')) throw new Error('not settled') })()`] : [])] }]),
+    ...(size === LAPTOP ? [`fetch('${DB}/rest/v1/lesson_questions?id=eq.' + sessionStorage.asked, { method: 'PATCH', body: JSON.stringify({ answer: 'Yes, it can.', answered_at: 'now' }) }).then(() => 0)`, `(() => { document.dispatchEvent(new Event('visibilitychange')) })()`, `new Promise((r) => setTimeout(r, 1500))`, `(() => { if (!document.body.innerText.includes('2 questions are waiting') || document.body.innerText.includes('We are still checking')) throw new Error('not settled') })()`] : [])] }]),
   // 45 waiting: more is shown, and one far down is answered.
   ['questions-more-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [
     press('Show more'), `new Promise((r) => setTimeout(r, 1500))`, press('Show more'), `new Promise((r) => setTimeout(r, 1500))`,

@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
-import { homeStore, useHome } from '@/lib/instructor-home/client'
+import { homeStore, keepFresh, useHome } from '@/lib/instructor-home/client'
 import { greeting, plainLead } from '@/lib/instructor-home/plain'
 import CourseCards from './CourseCards'
 import Pupils, { Register, type Show } from './Pupils'
@@ -27,6 +27,7 @@ export default function TeacherHome() {
 
   useEffect(() => {
     homeStore.reload('register')
+    return keepFresh()
   }, [])
 
   const name = userProfile?.full_name?.trim().split(/\s+/)[0]
