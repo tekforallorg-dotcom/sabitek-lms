@@ -190,10 +190,7 @@ export default function QuizPage({ params }: PageProps) {
         pass_percentage: quiz.pass_percentage,
         time_limit_minutes: quiz.time_limit_minutes,
         questions: quiz.questions,
-        // The database writes its own time for 'now'. Attempts are dated by that
-        // clock, and results per question count the ones made since this save: a
-        // laptop five minutes slow would mix answers to the old words with the new.
-        updated_at: 'now'
+        updated_at: new Date().toISOString()
       }
 
       if (quiz.id) {

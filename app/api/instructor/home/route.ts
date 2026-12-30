@@ -5,8 +5,7 @@ import { respond } from '@/lib/instructor-home/respond.server'
 
 /**
  * Everything the instructor's home page draws, in one answer: their courses,
- * and for the selected course its lessons in order, each learner's place, and
- * what changed recently.
+ * and for the selected course its lessons in order and each learner's place.
  *
  * GET /api/instructor/home?courseId=  (no courseId: the course learners used last)
  *

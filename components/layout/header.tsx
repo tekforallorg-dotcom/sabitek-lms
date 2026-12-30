@@ -47,6 +47,9 @@ export default function Header() {
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
 
 
+  // As the route guard has it: a school's instructor can have another platform role.
+  const isInstructor = userProfile?.role === 'instructor' || homeRoute === '/instructor'
+
   const handleLogout = async () => {
     try {
       await signOut()
@@ -93,7 +96,7 @@ export default function Header() {
               </>
             )}
 
-            {userProfile?.role === 'instructor' && (
+            {isInstructor && (
               <NavLink href="/instructor/questions" active={pathname === '/instructor/questions'}>
                 Questions
               </NavLink>
@@ -291,7 +294,7 @@ export default function Header() {
                 </>
               )}
 
-              {userProfile?.role === 'instructor' && (
+              {isInstructor && (
                 <Link
                   href="/instructor/questions"
                   className="px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-red-600 rounded-xl transition-colors"

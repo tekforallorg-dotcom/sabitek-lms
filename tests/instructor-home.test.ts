@@ -5,12 +5,11 @@ import { readAll } from '@/lib/instructor-home/paging'
 import { addAnswer, addPage, answersOnTheWay, draftIsSpent, recounted } from '@/lib/instructor-home/inbox'
 import { coverFor } from '@/lib/instructor-home/covers'
 import { greeting, initials, inUseFirst, plainLead, plainLearner } from '@/lib/instructor-home/plain'
-import { buildLessonSequence, lessonStates, surveyCourse } from '@/lib/instructor-home/states'
+import { buildLessonSequence, lessonStates, mostRetried } from '@/lib/instructor-home/states'
 import type { CourseStatus, HomeCourse, HomeLearner, HomeSelected, Inbox, InstructorHome } from '@/lib/instructor-home/types'
 
-vi.mock('@/lib/auth-fetch', () => ({ authFetch: vi.fn() }))
 vi.mock('@/lib/supabase', () => ({ supabase: {} }))
-vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ user: null }) }))
+vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ user: null }), watchPerson: vi.fn() }))
 
 const lesson = (id: string, lesson_order = 0, module_id: string | null = null) => ({ id, lesson_order, module_id })
 const facts = (completed: string[] = [], passed: string[] = [], attempted: string[] = passed) => ({
@@ -33,6 +32,7 @@ const course = (over: Partial<HomeCourse> = {}): HomeCourse => ({
   slug: 'basic-science',
   status: 'published',
   createdAt: '2026-03-03T10:00:00Z',
+  school: false,
   cover: null,
   lessons: 3,
   learners: 0,
@@ -102,39 +102,17 @@ describe('the state of each lesson for one learner', () => {
 
 })
 
-describe('the class as a whole', () => {
-  it('counts people past a lesson apart from marks for completing it', () => {
-    // Two have completed lesson 4; one of them still has a gap before it.
-    const survey = surveyCourse(['ooodd', 'ddddd', 'ollll'].map((s) => learner(s)), 5)
-    expect(survey.past[3]).toBe(1)
-    expect(survey.earlier[3]).toBe(2)
+describe('where most learners are retrying a quiz', () => {
+  it('counts each learner once, at their one place', () => {
+    expect(mostRetried(['ddr', 'ddr', 'rll', 'ddd', 'dol'].map((states, i) => learner(states, `P${i}`)))).toEqual({ lesson: 2, learners: 2 })
+    // Older gaps at other lessons are not a second place.
+    expect(mostRetried([learner('orod')])).toBeNull()
+    expect(mostRetried([])).toBeNull()
   })
 
-  it('puts every learner in exactly one group at every lesson', () => {
-    const learners = ['ddd', 'dod', 'drl', 'oll', 'dol'].map((s) => learner(s))
-    const survey = surveyCourse(learners, 3)
-    for (let i = 0; i < 3; i++) {
-      expect(survey.past[i] + survey.retry[i] + survey.next[i] + survey.earlier[i]).toBe(5)
-    }
-    expect(survey.finished).toBe(1)
+  it('takes the earlier lesson on a tie', () => {
+    expect(mostRetried([learner('ddr', 'A'), learner('rll', 'B')])).toEqual({ lesson: 0, learners: 1 })
   })
-
-  it('gives a learner with several older gaps one place, and counts them once', () => {
-    // Three lessons were completed, then a quiz was added to each of them.
-    const after = lessonStates(
-      ['a', 'b', 'c', 'd'].map((id, i) => lesson(id, i)),
-      new Set(['a', 'b', 'c']),
-      facts(['a', 'b', 'c', 'd'], [], ['b'])
-    )
-    expect(after).toEqual({ states: 'orod', next: 0, quizOnly: true })
-    const one: HomeLearner = { id: 'x', name: 'Ada', ...after }
-
-    const survey = surveyCourse([one], 4)
-    const waiting = survey.retry.map((n, i) => n + survey.next[i])
-    expect(waiting).toEqual([1, 0, 0, 0])
-    expect(survey.earlier).toEqual([0, 1, 1, 1])
-  })
-
 })
 
 describe('reading more rows than one request may answer', () => {
@@ -308,8 +286,28 @@ describe('what is held on the Questions page', () => {
   })
 
   it('never says fewer are waiting than it shows', () => {
+    // q1 came with a page read after the recount was asked for, so its absence there says nothing.
     const held = addPage(null, page([1, 2], null, { waiting: 2 }))
-    expect(recounted(held, page([2], null, { waiting: 1, answered: 1 }))).toMatchObject({ waiting: 2, answered: 1 })
+    expect(recounted(held, page([2], null, { waiting: 1, answered: 1 }), new Set(['q2']))).toMatchObject({ waiting: 2, answered: 1 })
+  })
+
+  it('lets go of a question answered in another tab, unless something is written to it', () => {
+    // As reproduced in review: the first answered in tab A, the second here in tab B.
+    const held = addAnswer(addPage(null, page([1, 2], null, { waiting: 2 })), 'q2', sent('Mine'))
+    const now = page([], null, { waiting: 0, answered: 2 })
+    const asOf = new Set(['q1', 'q2'])
+    const after = recounted(held, now, asOf)
+    expect(after).toMatchObject({ waiting: 0, answered: 2 })
+    expect(after?.questions.map(({ id }) => id)).toEqual(['q2'])
+    const kept = recounted(held, now, asOf, (id) => id === 'q1')
+    expect(kept).toMatchObject({ waiting: 0, answered: 2 })
+    expect(kept?.questions.map(({ id }) => id)).toEqual(['q1', 'q2'])
+  })
+
+  it('does not drop a question that stands after what the page covers', () => {
+    const held = addPage(addPage(null, page([1, 2], 'two')), page([3, 4], null))
+    const after = recounted(held, page([1, 2], 'two'), new Set(['q1', 'q2', 'q3', 'q4']))
+    expect(after?.questions).toHaveLength(4)
   })
 
   it('counts somebody else’s answer once, whether or not the counts had it already', () => {
@@ -497,6 +495,7 @@ describe('the browser’s copy', () => {
     store.choose('c1')
     store.choose('c2')
     await answer('c1', notTheirCourse())
+    expect(store.getSnapshot().courses?.map(({ id }) => id)).toEqual(['c2'])
     // The other course stays on screen, undisturbed...
     expect(names(store)).toEqual(['Learner of c2'])
     expect(store.getSnapshot().status).toBe('ready')
@@ -578,6 +577,61 @@ describe('the browser’s copy', () => {
     await settle()
     expect(store.getSnapshot().status).toBe('failed')
     expect(names(store)).toEqual(['Learner of c1'])
+  })
+
+  it('takes a refused course off the list at once, and no older list brings it back', async () => {
+    const { store, answer } = await openBoth()
+    store.reload('list')
+    store.refused('course', 'c1')
+    const ids = () => store.getSnapshot().courses?.map(({ id }) => id)
+    expect(ids()).toEqual(['c2'])
+    expect(store.getSnapshot().questions).toBeNull()
+    await answer('/courses', reply(200, listOnly))
+    expect(ids()).toEqual(['c2'])
+    await answer('/courses', reply(500))
+    expect(ids()).toEqual(['c2'])
+  })
+
+  it('drops the learners of a course that is no longer on the list', async () => {
+    // As reproduced in review: the course is given to somebody else, the list
+    // says so, and the register cannot be read after that.
+    const deps = server()
+    const storage = memory()
+    const store = await signIn(deps, storage)
+    store.choose('c2')
+    await settle()
+    store.choose('c1')
+    await settle()
+    deps.on.list = () => reply(200, { ...listOnly, courses: [course({ id: 'c2' })] })
+    deps.on.register = () => reply(500)
+    store.reload('list')
+    await settle()
+    expect(store.getSnapshot()).toMatchObject({ selected: null, status: 'failed' })
+    expect([...storage.values.keys()]).toEqual([])
+    store.choose('c1')
+    expect(names(store)).toEqual([])
+    store.choose('c2')
+    expect(names(store)).toEqual(['Learner of c2'])
+  })
+
+  it('sends every request as the person it is for', async () => {
+    const deps = server()
+    const store = await signIn(deps)
+    store.start('bola')
+    store.need('register')
+    await settle()
+    expect(deps.request.mock.calls.map((call) => (call as unknown[])[1])).toEqual(['mariam', 'bola'])
+  })
+
+  it('does nothing for the next person when a refusal comes after a sign-out', async () => {
+    const { store, answer, waiting } = await openBoth()
+    store.choose('c1')
+    const before = store.visit()
+    store.start(null)
+    expect(store.visit()).not.toBe(before)
+    await answer('c1', notTheirCourse())
+    expect(waiting).toEqual([])
+    expect(store.getSnapshot()).toMatchObject({ person: null, selected: null, courses: null })
   })
 
   it('says it failed, and never shows an empty course instead', async () => {
@@ -702,10 +756,16 @@ describe('the one thing to do next, in plain words', () => {
 
   it('says all is well only when nobody is stuck', () => {
     expect(plainLead(selected(['ddo', 'oll']))).toMatchObject({
-      title: 'Nobody is stuck. Your class is moving.',
-      support: '1 of 2 learners have finished at least one lesson.',
+      title: 'Nobody needs help with a quiz right now.',
+      support: '1 of 2 learners has finished at least one lesson.',
     })
-    expect(plainLead(selected(['oll', 'oll'])).title).toBe('Your learners have joined.')
+    expect(plainLead(selected(['oll', 'oll']))).toMatchObject({ title: '2 learners have joined.', support: 'No lesson is finished yet.' })
+    expect(plainLead(selected(['oll'])).title).toBe('1 learner has joined.')
+    expect(plainLead(selected(['dol'])).support).toBe('Your learner has finished at least one lesson.')
+    // Finished, and then a quiz was added to it.
+    const later = selected(['oll'])
+    later.learners[0].quizOnly = true
+    expect(plainLead(later).support).toBe('Your learner has finished at least one lesson.')
     expect(plainLead(selected(['ddd', 'ddd'])).title).toBe('Everyone has finished. Well done!')
   })
 
@@ -716,6 +776,18 @@ describe('the one thing to do next, in plain words', () => {
       expect(plainLead({ ...none, course: course({ status }) }).action).toBe('course')
     }
     expect(plainLead(null).action).toBe('create')
+    // It names the course, and a school's course is not joined by a link to it.
+    expect(plainLead(none).support).toContain('“Basic science”')
+    expect(plainLead({ ...none, course: course({ school: true }) })).toMatchObject({ title: 'Your course is ready.', action: 'course' })
+    // Nobody is invited to a course with nothing in it.
+    expect(plainLead({ ...none, lessons: [] }).title).toBe('Add your first lesson.')
+  })
+
+  it('says so when a course with learners is not open to others', () => {
+    expect(plainLead(selected(['dol'], { course: course({ status: 'draft' }) }))).toMatchObject({ title: 'This course is not published.' })
+    expect(plainLead(selected(['ddr'], { course: course({ status: 'archived' }) }))).toMatchObject({ title: 'This course is archived.' })
+    // Somebody who needs help comes before that.
+    expect(plainLead(selected(['ddr'], { course: course({ status: 'draft' }) })).action).toBe('pupils')
   })
 
   it('uses the school’s own word', () => {
@@ -730,8 +802,9 @@ describe('each learner, in plain words', () => {
     expect(words('ddd')).toEqual({ standing: 'finished', done: 3, words: 'Finished' })
     expect(words('drl')).toEqual({ standing: 'help', done: 1, words: 'Needs help with lesson 2' })
     expect(words('dol')).toEqual({ standing: 'learning', done: 1, words: 'On lesson 2' })
-    expect(words('oll')).toEqual({ standing: 'waiting', done: 0, words: 'Not started yet' })
-    expect(plainLearner(learner(''), 0).standing).not.toBe('finished')
+    expect(words('oll')).toEqual({ standing: 'waiting', done: 0, words: 'No lesson finished yet' })
+    expect(plainLearner({ ...learner('oll'), quizOnly: true }, 3)).toMatchObject({ standing: 'learning', words: 'Quiz left in lesson 1' })
+    expect(plainLearner(learner(''), 0)).toMatchObject({ standing: 'waiting', words: 'Joined' })
   })
 
   it('makes initials from any name', () => {

@@ -4,7 +4,7 @@ import type { SetupStep } from '@/lib/instructor-home/types'
 
 /** For a teacher with no learners yet: what there is to do, and what is done. */
 export default function Steps({ steps }: { steps: SetupStep[] }) {
-  const next = steps.findIndex((step) => !step.done)
+  const next = steps.findIndex((step) => !step.done && !step.optional)
   if (next < 0) return null
   return (
     <section aria-labelledby="steps" className="mt-10 sm:mt-12">
@@ -24,6 +24,7 @@ export default function Steps({ steps }: { steps: SetupStep[] }) {
             <span className="min-w-0 flex-1">
               <span className={`block text-base font-medium ${step.done ? 'text-gray-500' : 'text-gray-900'}`}>
                 {step.label}
+                {step.optional && !step.done && ' (optional)'}
               </span>
               {!step.done && <span className="block text-base text-gray-600">{step.description}</span>}
             </span>

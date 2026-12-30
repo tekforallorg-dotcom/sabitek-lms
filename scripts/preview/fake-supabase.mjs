@@ -17,6 +17,7 @@ import { answer } from './postgrest.mjs'
 
 const PORT = Number(process.env.PREVIEW_DB_PORT || 54399)
 const { db, people } = buildWorld()
+const halfway = `course_id=eq.${db.courses.find((course) => course.instructor_id === people.halfway.id).id}`
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -37,6 +38,8 @@ createServer(async (request, response) => {
   const reads = (person) => url.pathname.endsWith('/courses') && url.search.includes(person.id)
   if (reads(people.failing)) return send({ status: 500, body: { message: 'made-up failure' } })
   if (reads(people.slow)) await wait(6000)
+  // "halfway": the courses can be read, and the learners of the first one cannot.
+  if (url.pathname.endsWith('/user_progress') && url.search.includes(halfway)) return send({ status: 500, body: { message: 'made-up failure' } })
 
   let text = ''
   for await (const chunk of request) text += chunk

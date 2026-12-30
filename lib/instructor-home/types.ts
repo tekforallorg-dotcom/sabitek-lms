@@ -27,6 +27,8 @@ export interface HomeCourse {
   slug: string
   status: CourseStatus
   createdAt: string | null
+  /** It belongs to a school: learners join by their class link, not by themselves. */
+  school: boolean
   /** The course's own picture, or null when it has none. */
   cover: string | null
   lessons: number
@@ -69,6 +71,8 @@ export interface SetupStep {
   description: string
   href: string
   done: boolean
+  /** Not needed to go on. */
+  optional?: boolean
 }
 
 /** What the menu, the search and the course list need. No learner is in it. */

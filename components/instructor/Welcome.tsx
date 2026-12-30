@@ -27,6 +27,7 @@ export default function Welcome({ lead, onPress, note }: { lead: Lead; onPress: 
         />
       </div>
       <div className="relative p-6 sm:p-8 lg:w-1/2 lg:p-10">
+        {lead.course && <p className="mb-2 text-base text-gray-600">{lead.course}</p>}
         <h2 id="lead" className="text-balance text-2xl font-medium leading-tight tracking-tight sm:text-3xl">
           {lead.title}
         </h2>

@@ -58,50 +58,18 @@ export function lessonStates(
   return { states, next, quizOnly: next >= 0 && facts.completed.has(sequence[next].id) }
 }
 
-/**
- * Where a learner stands seen from one lesson. All of these come from the
- * learner's one place, so at any lesson everybody is in exactly one group, and
- * nobody is waiting at two lessons.
- */
-const place = (learner: HomeLearner) => (learner.next < 0 ? Number.MAX_SAFE_INTEGER : learner.next)
-
+/** The learner's one place is a quiz they have tried and not passed. */
 export const isRetrying = (learner: HomeLearner) => learner.next >= 0 && learner.states[learner.next] === 'r'
-/** Past this lesson: it, and everything before it, is done. */
-export const isPast = (learner: HomeLearner, lesson: number) => place(learner) > lesson
-export const isEarlier = (learner: HomeLearner, lesson: number) => place(learner) < lesson
 
-export interface CourseSurvey {
-  /**
-   * Per lesson: learners past it, needing another try at its quiz, having it
-   * next, still on an earlier lesson. `past` is about where people are, not
-   * about marks: somebody with an older gap can have completed this lesson and
-   * be counted as on an earlier one.
-   */
-  past: number[]
-  retry: number[]
-  next: number[]
-  earlier: number[]
-  /** Learners who have finished every lesson. */
-  finished: number
-}
-
-export function surveyCourse(learners: HomeLearner[], lessonCount: number): CourseSurvey {
-  const row = () => new Array<number>(lessonCount).fill(0)
-  const survey: CourseSurvey = { past: row(), retry: row(), next: row(), earlier: row(), finished: 0 }
-  for (const learner of learners) {
-    if (lessonCount > 0 && learner.next < 0) survey.finished++
-    for (let i = 0; i < lessonCount; i++) {
-      const group = isPast(learner, i)
-        ? survey.past
-        : isEarlier(learner, i)
-          ? survey.earlier
-          : isRetrying(learner)
-            ? survey.retry
-            : survey.next
-      group[i]++
-    }
+/** The lesson where most learners are retrying the quiz (the earliest on a tie), or null when nobody is. */
+export function mostRetried(learners: HomeLearner[]): { lesson: number; learners: number } | null {
+  const at = new Map<number, number>()
+  for (const learner of learners) if (isRetrying(learner)) at.set(learner.next, (at.get(learner.next) ?? 0) + 1)
+  let most: { lesson: number; learners: number } | null = null
+  for (const [lesson, n] of at) {
+    if (!most || n > most.learners || (n === most.learners && lesson < most.lesson)) most = { lesson, learners: n }
   }
-  return survey
+  return most
 }
 
 const byName = new Intl.Collator('en', { sensitivity: 'base', numeric: true })

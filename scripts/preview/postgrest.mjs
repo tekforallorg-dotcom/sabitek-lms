@@ -76,7 +76,8 @@ function filter(text) {
   const list = op === 'in' ? new Set(split(arg.slice(1, -1)).map(listed)) : null
   const passes = {
     eq: (value) => String(value) === arg,
-    neq: (value) => String(value) !== arg,
+    // A json column is compared as json.
+    neq: (value) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value)) !== arg,
     is: (value) => (arg === 'null' ? value == null : String(value) === arg),
     in: (value) => list.has(String(value)),
     gt: (value) => value != null && String(value) > arg,

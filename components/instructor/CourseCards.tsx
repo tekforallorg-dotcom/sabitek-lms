@@ -12,8 +12,8 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 const STATUS: Record<HomeCourse['status'], string | null> = {
   published: null,
-  draft: 'Not published yet',
-  unpublished: 'Closed to new learners',
+  draft: 'Not published',
+  unpublished: 'Not published',
   archived: 'Archived',
 }
 

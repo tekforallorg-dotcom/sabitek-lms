@@ -95,6 +95,7 @@ const toCourse = (row: CourseRow, learners: number | null): HomeCourse => ({
   slug: row.slug,
   status: row.status ?? 'draft',
   createdAt: row.created_at,
+  school: row.institution_id !== null,
   cover: row.cover_image_url || null,
   lessons: row.lessons[0]?.count ?? 0,
   learners,
@@ -204,6 +205,8 @@ async function listOf(viewer: Viewer, rows: CourseRow[]): Promise<CourseList> {
           .from('quizzes')
           .select('id, lessons!inner(course_id)', { count: 'exact', head: true })
           .in('lessons.course_id', ids)
+          // A quiz without a question is not one to a learner.
+          .neq('questions', '[]')
           .then(mustCount)
       )
     ),
@@ -227,7 +230,7 @@ async function listOf(viewer: Viewer, rows: CourseRow[]): Promise<CourseList> {
   }
 }
 
-/** Courses, for the menu, the search and the course list. Reads no learner's record. */
+/** The course list. Reads no learner's record. */
 export async function loadCourseList(viewer: Viewer): Promise<CourseList> {
   return listOf(viewer, await coursesOf(viewer))
 }

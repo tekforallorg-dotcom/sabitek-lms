@@ -1,67 +1,77 @@
 'use client'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
-import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
 import { homeStore, useHome } from '@/lib/instructor-home/client'
 import { greeting, plainLead } from '@/lib/instructor-home/plain'
 import CourseCards from './CourseCards'
-import Pupils, { type Show } from './Pupils'
+import Pupils, { Register, type Show } from './Pupils'
 import Steps from './Steps'
 import Welcome, { redButton } from './Welcome'
 
 /**
  * The teacher's home page: the one thing to do next, their courses, and how
  * each learner is doing. Three areas, in everyday words.
+ *
+ * The courses and one course's learners load and fail apart: when the learners
+ * cannot be read, the courses are still there, and so is every other course.
  */
 export default function TeacherHome() {
   const router = useRouter()
-  const { user, userProfile } = useAuth()
-  const { courses, questions, selected, setup, status, opening } = useHome()
+  const { userProfile } = useAuth()
+  const { courses, questions, selected, setup, status, listStatus, opening } = useHome()
   const [show, setShow] = useState<Show>('all')
   const [note, setNote] = useState<string | null>(null)
-  const userId = user?.id ?? null
+  const failed = status === 'failed' && !selected
 
   useEffect(() => {
-    homeStore.start(userId)
-    if (userId) homeStore.need('register')
-  }, [userId])
-
-  const waiting = status === 'loading' && !selected
-  // Choosing another course keeps the page and changes only the parts about it.
-  if (waiting && !(opening && courses)) return <SabiPageLoader text="Opening your dashboard..." />
+    homeStore.need('register')
+  }, [])
+  useEffect(() => {
+    if (failed) homeStore.need('list')
+  }, [failed])
 
   const name = userProfile?.full_name?.trim().split(/\s+/)[0]
   const known = name && !name.includes('@') ? name : null
+  const retry = () => homeStore.reload('register')
 
-  // A refresh that failed leaves the last copy on the page.
-  if (status === 'denied' || (status === 'failed' && !selected)) {
+  if (status === 'denied' || (failed && !courses && listStatus === 'failed')) {
     return (
       <div className="min-h-screen bg-gray-50">
         <div role="alert" className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
           <h1 className="text-3xl font-medium tracking-tight">We could not open your dashboard.</h1>
           <p className="mb-6 mt-3 text-lg text-gray-600">
-            {status === 'failed'
-              ? 'Check your internet connection, then try again.'
-              : 'This account cannot see it. Sign in again, or ask your school for help.'}
+            {status === 'denied'
+              ? 'This account cannot see it. Sign in again, or ask your school for help.'
+              : 'Check your internet connection, then try again.'}
           </p>
           <button
             type="button"
             className={redButton}
-            onClick={() => (status === 'failed' ? homeStore.reload('register') : router.push('/auth/login'))}
+            onClick={() => (status === 'denied' ? router.push('/auth/login') : retry())}
           >
-            {status === 'failed' ? 'Try again' : 'Sign in'}
+            {status === 'denied' ? 'Sign in' : 'Try again'}
           </button>
         </div>
       </div>
     )
   }
 
-  const lead = plainLead(selected, questions)
-  const nobodyYet = courses?.every((course) => course.learners === 0)
+  const loading = status === 'loading' && !selected
+  if (!courses) return <SabiPageLoader text="Opening your dashboard..." />
+
+  // Known to have no course, and not merely still on the way.
+  const ready = selected !== null || (status === 'ready' && courses.length === 0)
+  const lead = ready ? plainLead(selected, questions) : null
+  const nobodyYet = courses.every((course) => course.learners === 0)
+  const about = selected?.course.id ?? opening
+  const title = selected?.course.title ?? courses.find((course) => course.id === about)?.title ?? null
+  const showPupils = (selected?.learners.length ?? 0) > 0 || !nobodyYet
+
   const press = async () => {
     setNote(null)
-    switch (lead.action) {
+    switch (lead?.action) {
       case 'create':
         return router.push('/instructor/courses/create')
       case 'course':
@@ -98,27 +108,48 @@ export default function TeacherHome() {
             </>
           )}
         </h1>
-        {!waiting && <Welcome lead={lead} note={note} onPress={press} />}
+        {status === 'failed' && selected && (
+          <div role="alert" className="mb-6 flex flex-wrap items-center gap-x-4 rounded-xl border border-gray-200 bg-white px-5 py-2 text-base text-gray-700">
+            This may be out of date. We could not get the latest.
+            <button
+              type="button"
+              onClick={retry}
+              className="min-h-12 font-medium text-red-600 underline underline-offset-4 hover:text-red-700 cursor-pointer"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+        {lead && <Welcome lead={lead} note={note} onPress={press} />}
         {nobodyYet && setup && <Steps steps={setup} />}
-        {courses && courses.length > 0 && <CourseCards courses={courses} words={selected?.words} />}
-        {waiting ? (
-          <SabiPageLoader text="Opening the course..." />
-        ) : (
-          selected &&
-          selected.learners.length > 0 && (
-            <Pupils
-              key={selected.course.id}
-              selected={selected}
-              courses={courses ?? []}
-              show={show}
-              onShow={setShow}
-              onCourse={(id) => {
-                setShow('all')
-                setNote(null)
-                homeStore.choose(id)
-              }}
-            />
-          )
+        {courses.length > 0 && <CourseCards courses={courses} words={selected?.words} />}
+        {showPupils && (
+          <Pupils
+            course={about}
+            title={title}
+            courses={courses}
+            many={selected?.words.many ?? 'learners'}
+            onCourse={(id) => {
+              setShow('all')
+              setNote(null)
+              homeStore.choose(id)
+            }}
+          >
+            {selected ? (
+              <Register key={selected.course.id} selected={selected} show={show} onShow={setShow} />
+            ) : loading ? (
+              <SabiLoader text="Opening the course..." className="py-16" />
+            ) : (
+              <div role="alert" className="rounded-xl border border-gray-200 bg-white px-5 py-8 sm:px-6">
+                <p className="mb-4 text-base text-gray-900">
+                  We could not open this list. Your courses are not affected.
+                </p>
+                <button type="button" className={redButton} onClick={retry}>
+                  Try again
+                </button>
+              </div>
+            )}
+          </Pupils>
         )}
       </div>
     </div>

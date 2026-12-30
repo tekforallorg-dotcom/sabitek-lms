@@ -183,6 +183,8 @@ export function buildWorld() {
   )
 
   course({ instructor: instructor('failing'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread })
+  course({ instructor: instructor('halfway'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread, createdDaysAgo: 1 })
+  course({ instructor: people_by_key.halfway.id, title: 'Basic science', modules: modulesOf(1, 4, 'Part'), learners: 5, stops: spread })
   course({ instructor: instructor('slow'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread })
   const dean = instructor('dean', { full_name: 'Bola Adeniran' })
   db.institution_members.push({ id: id(12), user_id: dean, institution_id: uuid(5, 1), role: 'institution_admin', status: 'active' })

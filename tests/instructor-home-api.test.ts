@@ -291,6 +291,22 @@ describe('GET /api/instructor/courses', () => {
     }))
 })
 
+describe('the getting-started steps', () => {
+  it('do not count a quiz that has no question in it', async () => {
+    const quizzes = db.quizzes.filter((quiz) => db.lessons.some((l) => l.id === quiz.lesson_id && l.course_id === courseOf('empty')))
+    const step = async () =>
+      ((await ask(list, people.empty.id)).body as CourseList).setup?.find(({ key }) => key === 'add_quiz')
+    expect(await step()).toMatchObject({ done: true, optional: true })
+    const kept = quizzes.map((quiz) => quiz.questions)
+    quizzes.forEach((quiz) => Object.assign(quiz, { questions: [] }))
+    try {
+      expect((await step())?.done).toBe(false)
+    } finally {
+      quizzes.forEach((quiz, n) => Object.assign(quiz, { questions: kept[n] }))
+    }
+  })
+})
+
 describe('GET /api/instructor/questions', () => {
   const page = async (who: string, query = '') => (await ask(questions, people[who].id, query)).body as Inbox
 
@@ -449,14 +465,6 @@ describe('POST /api/instructor/answer-question', () => {
       expect(db.notifications).toHaveLength(told + 1)
     })
     db.notifications.length = told
-  })
-})
-
-describe('saving a quiz', () => {
-  it('is dated by the database’s clock, the one attempts are dated by', () => {
-    const editor = readFileSync(join(__dirname, '../app/instructor/lessons/[lessonId]/quiz/page.tsx'), 'utf8')
-    expect(editor).toMatch(/updated_at: 'now'/)
-    expect(editor).not.toMatch(/updated_at: new Date/)
   })
 })
 

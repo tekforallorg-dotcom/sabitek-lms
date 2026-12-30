@@ -1,14 +1,14 @@
 'use client'
 import { useSyncExternalStore } from 'react'
-import { useAuth } from '@/hooks/useAuth'
+import { useAuth, watchPerson } from '@/hooks/useAuth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
-import { authFetch } from '@/lib/auth-fetch'
+import { supabase } from '@/lib/supabase'
 import type { CourseList, HomeSelected, Inbox, InstructorHome } from './types'
 
 /**
  * The browser's copy of the instructor's data, in two parts that load and fail
- * apart: the course list (menu, search, Courses page) and one course's register
- * (the home page). A request for a register brings the list with it.
+ * apart: the course list and one course's learners (the register). A request for
+ * a register brings the list with it.
  *
  * The last register of each course is kept in memory, so coming back to it is
  * instant while a fresh one is fetched behind it. That copy is only ever shown
@@ -71,12 +71,13 @@ const EMPTY: HomeSnapshot = {
   status: 'loading',
   refusals: 0,
 }
-/** Moving between pages inside this time does not ask the server again. */
-const FRESH_MS = 15_000
+/** Two parts of one page asking at the same moment ask once. Coming back to the page always asks. */
+const FRESH_MS = 2_000
 const REMEMBER = 'sabitek-instructor-course'
 
 interface Deps {
-  request: (path: string) => Promise<Response>
+  /** Sent as `person`, or not at all: see `fetchAs`. */
+  request: (path: string, person: string | null) => Promise<Response>
   storage: () => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
 }
 
@@ -136,14 +137,31 @@ export function createHomeStore({ request, storage }: Deps) {
   function forgetCourse(courseId: string) {
     byCourse.delete(courseId)
     if (remembered() === courseId) remember(null)
+    // A list on its way was put together before this, and may still have it.
+    list.latest++
+    list.asking = false
+    // The figures over all courses had this one in them.
+    if (snapshot.courses?.some((course) => course.id === courseId)) {
+      set({ courses: snapshot.courses.filter((course) => course.id !== courseId), questions: null, setup: null })
+    }
     const onItsWay = register.asking && (register.about === null || register.about === courseId)
     if (snapshot.selected?.course.id === courseId || snapshot.opening === courseId || onItsWay) {
       set({ selected: null, opening: null, status: 'loading' })
       loadRegister(null)
-    } else if (!register.asking) {
-      // The menu and the search should stop offering it.
+    } else if (register.asking) {
+      // Another course's register: the list that comes with it is as old.
+      loadRegister(register.about)
+    } else {
       loadList()
     }
+  }
+
+  /** The list says which courses are theirs now. Learners of any other course are not kept. */
+  function keepOnly(courses: CourseList['courses']) {
+    const theirs = new Set(courses.map((course) => course.id))
+    for (const id of byCourse.keys()) if (!theirs.has(id)) byCourse.delete(id)
+    const last = remembered()
+    if (last && !theirs.has(last)) remember(null)
   }
 
   function refused(refusal: Refusal, courseId: string | null) {
@@ -159,7 +177,7 @@ export function createHomeStore({ request, storage }: Deps) {
     let answer: CourseList | null = null
     let refusal: Refusal | null = null
     try {
-      const res = await request('/api/instructor/courses')
+      const res = await request('/api/instructor/courses', person)
       if (res.ok) answer = await res.json()
       else refusal = await refusalIn(res)
     } catch {
@@ -171,7 +189,14 @@ export function createHomeStore({ request, storage }: Deps) {
     list.asking = false
     if (!answer) return set({ listStatus: 'failed' })
     list.at = Date.now()
-    set({ ...answer, listStatus: 'ready' })
+    keepOnly(answer.courses)
+    const gone = (id?: string | null) => !!id && !answer.courses.some((course) => course.id === id)
+    if (gone(snapshot.selected?.course.id) || gone(snapshot.opening)) {
+      set({ ...answer, listStatus: 'ready', selected: null, opening: null, status: 'loading' })
+      loadRegister(null)
+    } else {
+      set({ ...answer, listStatus: 'ready' })
+    }
   }
 
   async function loadRegister(courseId: string | null): Promise<void> {
@@ -182,7 +207,7 @@ export function createHomeStore({ request, storage }: Deps) {
     let answer: InstructorHome | null = null
     let refusal: Refusal | null = null
     try {
-      const res = await request(`/api/instructor/home${courseId ? `?courseId=${courseId}` : ''}`)
+      const res = await request(`/api/instructor/home${courseId ? `?courseId=${courseId}` : ''}`, person)
       if (res.ok) answer = await res.json()
       else refusal = courseId && [400, 404].includes(res.status) ? 'course' : await refusalIn(res)
     } catch {
@@ -193,6 +218,7 @@ export function createHomeStore({ request, storage }: Deps) {
     if (mine !== register.latest) return
     if (!answer) return set({ status: 'failed' })
     const { selected, ...rest } = answer
+    keepOnly(rest.courses)
     if (selected) byCourse.set(selected.course.id, selected)
     register.at = list.at = Date.now()
     // It carries a newer list than any request still on its way.
@@ -226,7 +252,9 @@ export function createHomeStore({ request, storage }: Deps) {
       return () => void listeners.delete(listener)
     },
     getSnapshot: () => snapshot,
-    /** Called by the shell with whoever is signed in. */
+    /** Goes up at every sign-in and sign-out. An answer from an earlier visit changes nothing. */
+    visit: () => visit,
+    /** Whoever is signed in, now and at every change. */
     start(userId: string | null) {
       if (userId === person) return
       person = userId
@@ -288,16 +316,30 @@ export function createHomeStore({ request, storage }: Deps) {
   }
 }
 
+/**
+ * Sent with the session of the person the answer is for, or not at all. The
+ * browser has one session: between somebody signing in and this copy hearing of
+ * it, a request made for the last person would carry the new one's.
+ */
+async function fetchAs(person: string | null, path: string, init: RequestInit = {}): Promise<Response> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession()
+  if (!session || session.user.id !== person) return new Response(null, { status: 401 })
+  return fetch(path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${session.access_token}` } })
+}
+
 export const homeStore = createHomeStore({
-  request: (path) => authFetch(path),
+  request: (path, person) => fetchAs(person, path),
   storage: () => (typeof window === 'undefined' ? null : window.localStorage),
 })
+// For the life of the tab, whichever page is open: nothing outlives a sign-out.
+if (typeof window !== 'undefined') watchPerson(homeStore.start)
 
 export function useHome(): HomeSnapshot {
   const { user } = useAuth()
   const snapshot = useSyncExternalStore(homeStore.subscribe, homeStore.getSnapshot, () => EMPTY)
-  // Somebody else has just signed in on this tab and the shell has not told the
-  // store yet: the last person's learners are not drawn, not even for a moment.
+  // Never drawn for anybody but the person it was read for.
   return user && snapshot.person !== user.id ? EMPTY : snapshot
 }
 
@@ -311,18 +353,18 @@ export class RequestError extends Error {
   }
 }
 
-/** Act on a refusal at once, unless somebody else has signed in since. */
-async function act(res: Response, courseId: string | null, asker: string | null): Promise<Refusal | null> {
+/** Act on a refusal at once, unless somebody has signed in or out since. */
+async function act(res: Response, courseId: string | null, visit: number): Promise<Refusal | null> {
   const refusal = await refusalIn(res)
-  if (refusal && homeStore.getSnapshot().person === asker) homeStore.refused(refusal, courseId)
+  if (refusal && homeStore.visit() === visit) homeStore.refused(refusal, courseId)
   return refusal
 }
 
 async function ask<T>(path: string, courseId: string | null): Promise<T> {
-  const asker = homeStore.getSnapshot().person
-  const res = await authFetch(path)
+  const visit = homeStore.visit()
+  const res = await fetchAs(homeStore.getSnapshot().person, path)
   if (res.ok) return res.json()
-  throw new RequestError(res.status, await act(res, courseId, asker))
+  throw new RequestError(res.status, await act(res, courseId, visit))
 }
 
 export function fetchInbox(courseId: string | null, answered: boolean, after: string | null) {
@@ -341,31 +383,34 @@ export type AnswerResult =
   | { kind: 'failed'; reason: string }
 
 export async function sendAnswer(questionId: string, courseId: string, answer: string): Promise<AnswerResult> {
-  const asker = homeStore.getSnapshot().person
+  const visit = homeStore.visit()
+  const stillHere = () => homeStore.visit() === visit
   try {
-    const res = await authFetch('/api/instructor/answer-question', {
+    const res = await fetchAs(homeStore.getSnapshot().person, '/api/instructor/answer-question', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ questionId, answer }),
     })
     if (res.ok) {
-      homeStore.answered(courseId)
+      if (stillHere()) homeStore.answered(courseId)
       return { kind: 'sent', at: (await res.json()).answeredAt ?? null }
     }
     if (res.status === 409) {
       const standing = await res.json()
       if (standing.code === ALREADY_ANSWERED) {
-        homeStore.recount()
+        if (stillHere()) homeStore.recount()
+        // Sent before, and saved, though word of it never came back.
+        if (standing.answer === answer) return { kind: 'sent', at: standing.answeredAt ?? null }
         return { kind: 'too-late', answer: standing.answer, at: standing.answeredAt ?? null }
       }
     }
-    if (await act(res, courseId, asker)) return { kind: 'refused' }
+    if (await act(res, courseId, visit)) return { kind: 'refused' }
     if (res.status === 404) return { kind: 'failed', reason: 'This question has been removed.' }
   } catch {
     // No answer from the server.
   }
   return {
     kind: 'failed',
-    reason: 'Your answer was not sent. It is still here: check your connection and send it again.',
+    reason: 'We could not check that your answer was sent. It is still here: check your internet and send it again.',
   }
 }

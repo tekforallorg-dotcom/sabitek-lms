@@ -42,11 +42,9 @@ export default function Questions() {
   const courseId = params.get('course')
   const answered = params.get('show') === 'answered'
 
-  const userId = user?.id ?? null
   useEffect(() => {
-    homeStore.start(userId)
-    if (userId) homeStore.need('list')
-  }, [userId])
+    homeStore.need('list')
+  }, [])
 
   const show = useCallback(
     (next: { course: string | null; answered: boolean }) => {
@@ -94,12 +92,20 @@ export default function Questions() {
           </select>
         </label>
       )}
+      {listStatus === 'failed' && !courses && (
+        <p role="alert" className="mb-6 text-base text-gray-700">
+          We could not load the names of your courses.{' '}
+          <button type="button" className={textButton} onClick={() => homeStore.reload('list')}>
+            Try again
+          </button>
+        </p>
+      )}
       {/* Another person, course or list is another inbox, and so is the same one
           after a refusal of any kind: nothing carries over. */}
       <List
         key={`${user?.id} ${courseId} ${answered} ${refusals}`}
         courseId={courseId}
-        severalCourses={options.length > 2}
+        severalCourses={!courses || options.length > 2}
         answered={answered}
         onAnswered={(next) => show({ course: courseId, answered: next })}
         onRefused={() => show({ course: null, answered })}
@@ -129,6 +135,7 @@ function List({
   onAnswered: (answered: boolean) => void
   onRefused: () => void
 }) {
+  const { user } = useAuth()
   const [inbox, setInbox] = useState<HeldInbox | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   // Undefined until somebody chooses: then the first unanswered one is open.
@@ -195,10 +202,12 @@ function List({
 
   const recount = async () => {
     const countsHold = onTheWay.mark()
+    const asOf = new Set(inbox.questions.map((question) => question.id))
+    const writing = (id: string) => !!drafts.get(`${user?.id} ${id}`)?.trim()
     try {
       const page = await fetchInbox(courseId, answered, null)
       // Another answer has gone out since: its own recount follows.
-      if (countsHold()) setInbox((held) => recounted(held, page))
+      if (countsHold()) setInbox((held) => recounted(held, page, asOf, writing))
     } catch {
       // The counts stay as they are; a refusal has been acted on already.
     }
@@ -232,7 +241,7 @@ function List({
       )}
 
       {inbox.waiting + inbox.answered > 0 && (
-        <div className="mt-6 flex gap-6 border-b border-gray-200" role="group" aria-label="Show">
+        <div className="mt-6 flex flex-wrap gap-x-6 border-b border-gray-200" role="group" aria-label="Show">
           <button type="button" aria-pressed={!answered} className={`-mb-px min-h-12 border-b-2 text-base font-medium cursor-pointer ${!answered ? 'border-red-600 text-red-600' : 'border-transparent text-gray-600 hover:text-gray-900'}`} onClick={() => onAnswered(false)}>
             To answer ({inbox.waiting})
           </button>
@@ -335,6 +344,7 @@ function Question({
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (sending) return
     const clean = text.trim()
     if (!clean) {
       setProblem('Write an answer first.')
@@ -391,6 +401,8 @@ function Question({
               className="w-full rounded-xl border border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
               maxLength={LONGEST_ANSWER}
               value={text}
+              // What was sent is what is saved: no changes while it is on its way.
+              readOnly={sending}
               aria-invalid={problem ? true : undefined}
               aria-describedby={problem ? `problem-${id}` : undefined}
               onChange={(event) => {
@@ -404,8 +416,8 @@ function Question({
               </p>
             )}
             <div className="mt-3 flex items-center gap-6">
-              <button type="submit" className={redButton} disabled={sending}>
-                {sending ? 'Sending' : 'Send answer'}
+              <button type="submit" className={redButton} aria-disabled={sending}>
+                {sending ? 'Sending...' : 'Send answer'}
               </button>
               <button type="button" className={textButton} onClick={() => onOpen(false)}>
                 Not now
@@ -416,7 +428,7 @@ function Question({
           <button
             type="button"
             className={textButton}
-            aria-label={`Answer ${name}`}
+            aria-label={`${text.trim() ? 'Finish your answer' : 'Answer'}: ${name}`}
             onClick={() => {
               pressed.current = true
               onOpen(true)
@@ -430,16 +442,17 @@ function Question({
   )
 }
 
-/** Said where the answer was written, and given the focus the field had. */
+/** Said where the answer was written, and given the focus the field had, if it still had it. */
 function Outcome({ outcome }: { outcome: 'sent' | 'too-late' }) {
   const note = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
-    note.current?.focus()
+    // The field has gone. Somebody writing another answer by now stays there.
+    if (!document.activeElement || document.activeElement === document.body) note.current?.focus()
   }, [])
   return (
     <p ref={note} tabIndex={-1} className={`text-base font-medium outline-none ${outcome === 'sent' ? 'text-green-700' : 'text-amber-700'}`} role="status">
       {outcome === 'sent'
-        ? 'Sent. It is in the lesson now, under the question.'
+        ? 'Your answer is saved.'
         : 'This question had already been answered, with the answer above. Yours was not sent.'}
     </p>
   )

@@ -17,6 +17,8 @@ import type { Inbox, InboxQuestion } from './types'
 export interface HeldQuestion extends InboxQuestion {
   /** Answered on this page: by this person just now, or found answered already. */
   outcome?: 'sent' | 'too-late'
+  /** Answered or removed elsewhere, and still here because something is being written to it. */
+  gone?: boolean
 }
 
 export interface HeldInbox extends Omit<Inbox, 'questions'> {
@@ -41,7 +43,7 @@ export function answersOnTheWay() {
 
 /** The server's counts. The page never says fewer are waiting than it shows waiting. */
 function withCounts(held: HeldInbox, { waiting, answered }: Pick<Inbox, 'waiting' | 'answered'>): HeldInbox {
-  const shown = held.questions.filter((question) => question.answer === null).length
+  const shown = held.questions.filter((question) => question.answer === null && !question.gone).length
   return { ...held, answered, waiting: Math.max(waiting, shown) }
 }
 
@@ -57,15 +59,47 @@ export function addPage(held: HeldInbox | null, page: Inbox, counts = true): Hel
   return withCounts({ ...held, questions, after: page.after }, counts ? page : held)
 }
 
+/** Unanswered questions stand in this order: first asked first. */
+const before = (a: InboxQuestion, b: InboxQuestion) =>
+  a.askedAt < b.askedAt || (a.askedAt === b.askedAt && a.id <= b.id)
+
 /**
- * The first page read again, for its counts. When everything had been shown and
+ * The first page read again. A question that was held when it was asked for,
+ * stands inside what the page covers and is not on it, has been answered or
+ * removed somewhere else: it goes, unless `writing` says something is being
+ * written to it.
+ */
+function withoutAnswered(held: HeldInbox, page: Inbox, asOf: Set<string>, writing: (id: string) => boolean): HeldInbox {
+  const on = new Set(page.questions.map((question) => question.id))
+  const last = page.questions[page.questions.length - 1]
+  const missing = (question: HeldQuestion) =>
+    question.answer === null &&
+    asOf.has(question.id) &&
+    !on.has(question.id) &&
+    (page.after === null || (last !== undefined && before(question, last)))
+  return {
+    ...held,
+    questions: held.questions
+      .filter((question) => !missing(question) || writing(question.id))
+      .map((question) => (missing(question) ? { ...question, gone: true } : question)),
+  }
+}
+
+/**
+ * The first page read again, for its counts and for what has been answered
+ * elsewhere (`asOf`: what was held when it was asked for). When everything had been shown and
  * more are waiting now, those were asked since: they are added, or the way to
  * them is, so no question is counted that cannot be reached.
  */
-export function recounted(held: HeldInbox | null, page: Inbox): HeldInbox | null {
+export function recounted(
+  held: HeldInbox | null,
+  page: Inbox,
+  asOf: Set<string> = new Set(),
+  writing: (id: string) => boolean = () => false
+): HeldInbox | null {
   if (!held) return held
-  const next = withCounts(held, page)
-  const shown = next.questions.filter((question) => question.answer === null).length
+  const next = withCounts(withoutAnswered(held, page, asOf, writing), page)
+  const shown = next.questions.filter((question) => question.answer === null && !question.gone).length
   return next.after === null && next.waiting > shown ? addPage(held, page) : next
 }
 

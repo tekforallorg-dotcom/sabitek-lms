@@ -29,7 +29,8 @@ export function instructorSteps(facts: {
     {
       key: 'add_quiz',
       label: 'Add a quiz',
-      description: 'Learners pass it to open the next lesson',
+      description: 'You can skip this. A quiz has to be passed before the next lesson opens',
+      optional: true,
       href: '/instructor',
       done: facts.quizzes > 0,
     },
