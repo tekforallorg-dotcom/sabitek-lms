@@ -11,7 +11,9 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Input } from '@/components/ui/input'
-import { isCompletedPlace, isPlace } from '@/lib/cohorts/places'
+import { isPlace } from '@/lib/cohorts/places'
+import { MEMBERS_PER_PAGE, memberListPath, showingRange, type MemberListAnswer } from '@/lib/cohorts/member-list'
+import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
 import { BellRing,
   Users,
   ChevronRight,
@@ -64,7 +66,6 @@ interface Cohort {
     slug: string
     institution_id: string
   }
-  member_count: number
   /** Over the whole cohort; the member list below is one page of it. */
   stats?: { completed_count: number | null; average_progress: number | null }
 }
@@ -162,7 +163,7 @@ const statusFilterOptions = [
   { value: 'invited', label: 'Invited' },
   { value: 'completed', label: 'Completed' },
   { value: 'removed', label: 'Removed' },
-]
+] as const
 
 /* ── Shared button styles ── */
 
@@ -191,7 +192,16 @@ function CohortDetailPageContent() {
   const initialTab = searchParams.get('tab') || 'overview'
 
   const [cohort, setCohort] = useState<Cohort | null>(null)
-  const [members, setMembers] = useState<CohortMember[]>([])
+  /** The last list that came, and the question it answers. */
+  const [answered, setAnswered] = useState<{ question: string; list: MemberListAnswer<CohortMember> } | null>(null)
+  const [failedQuestion, setFailedQuestion] = useState<string | null>(null)
+  const [memberPage, setMemberPage] = useState(1)
+  const [memberReload, setMemberReload] = useState(0)
+  const [fetchedPending, setFetchedPending] = useState<CohortMember[] | null>(null)
+  const [pendingFailed, setPendingFailed] = useState(false)
+  const [pendingTry, setPendingTry] = useState(0)
+  const [exporting, setExporting] = useState(false)
+  const memberTableRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState(initialTab)
   const [inviteEmail, setInviteEmail] = useState('')
@@ -199,6 +209,8 @@ function CohortDetailPageContent() {
   const [inviteError, setInviteError] = useState('')
   const [inviteSuccess, setInviteSuccess] = useState('')
   const [memberSearch, setMemberSearch] = useState('')
+  /** What the list is searched for: `memberSearch` once the typing stops. */
+  const [searchedFor, setSearchedFor] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [openMemberMenu, setOpenMemberMenu] = useState<string | null>(null)
   const [actionLoading, setActionLoading] = useState<string | null>(null)
@@ -206,6 +218,7 @@ function CohortDetailPageContent() {
   // ── Invite Learners panel state ──
   const [invites, setInvites] = useState<CohortInvite[]>([])
   const [invitesLoading, setInvitesLoading] = useState(false)
+  const [invitesFailed, setInvitesFailed] = useState(false)
   const [inviteTab, setInviteTab] = useState<'link' | 'qr' | 'csv'>('link')
   const [generating, setGenerating] = useState(false)
   const [generateError, setGenerateError] = useState<string | null>(null)
@@ -247,7 +260,6 @@ function CohortDetailPageContent() {
   useEffect(() => {
     if (user && cohortId) {
       fetchCohort()
-      fetchMembers()
     }
   }, [user, cohortId])
 
@@ -280,34 +292,91 @@ function CohortDetailPageContent() {
     }
   }
 
-  const fetchMembers = async () => {
-    try {
-      const session = await getSession()
-      if (!session) return
-
-      const urlParams = new URLSearchParams()
-      if (memberSearch) urlParams.set('search', memberSearch)
-
-      const res = await fetch(`/api/cohorts/${cohortId}/members?${urlParams.toString()}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-
-      if (res.ok) {
-        const json = await res.json()
-        const membersData = json.data?.members || json.members || []
-        setMembers(membersData)
-      }
-    } catch (error: unknown) {
-      console.error('Error fetching members:', error)
-    }
+  const loadMembers = async (
+    ask: Parameters<typeof memberListPath>[1]
+  ): Promise<MemberListAnswer<CohortMember>> => {
+    const session = await getSession()
+    if (!session) throw new Error('Not signed in')
+    const res = await fetch(memberListPath(cohortId, ask), {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    })
+    if (!res.ok) throw new Error(`Members could not be loaded (${res.status})`)
+    const json = await res.json()
+    return json.data || json
   }
 
+  /** Ask for the page on screen again, after something in the cohort changed. */
+  const fetchMembers = () => setMemberReload((n) => n + 1)
+
+  const memberAsk = { page: memberPage, limit: MEMBERS_PER_PAGE, status: statusFilter, search: searchedFor }
+  const memberQuestion = (page: number) => `${memberReload} ${memberListPath(cohortId, { ...memberAsk, page })}`
+  const question = memberQuestion(memberPage)
+  const memberList = answered?.list ?? null
+  const memberListState =
+    answered?.question === question ? 'ready' : failedQuestion === question ? 'failed' : 'loading'
+
   useEffect(() => {
-    if (user && cohortId) {
-      const timer = setTimeout(() => { fetchMembers() }, 300)
-      return () => clearTimeout(timer)
-    }
-  }, [memberSearch])
+    if (!user || !cohortId || answered?.question === question) return
+    // An answer that a later question has overtaken is dropped.
+    let overtaken = false
+    setFailedQuestion(null)
+    loadMembers(memberAsk)
+      .then((list) => {
+        if (overtaken) return
+        // A page that is gone is answered with the last one: that is then the
+        // page on screen, and its question has been answered.
+        setAnswered({ question: memberQuestion(list.pagination.page), list })
+        setMemberPage(list.pagination.page)
+      })
+      .catch((error: unknown) => {
+        if (overtaken) return
+        console.error('Error fetching members:', error)
+        setFailedQuestion(question)
+      })
+    return () => { overtaken = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, cohortId, question])
+
+  useEffect(() => {
+    const search = memberSearch.trim()
+    if (search === searchedFor) return
+    const timer = setTimeout(() => { setSearchedFor(search); setMemberPage(1) }, 300)
+    return () => clearTimeout(timer)
+  }, [memberSearch, searchedFor])
+
+  const showStatus = (status: string) => {
+    setStatusFilter(status)
+    setMemberPage(1)
+  }
+
+  const showMemberPage = (page: number) => {
+    setMemberPage(page)
+    memberTableRef.current?.scrollIntoView({ block: 'start' })
+  }
+
+  // The first few people waiting for approval, for the overview. They are in
+  // the list when it holds the whole class, and asked for when it does not.
+  const holdsEveryone = !!memberList && memberList.members.length === memberList.counts.all
+  const pendingMembers = holdsEveryone
+    ? memberList.members.filter((m) => m.status === 'pending_approval').slice(0, 5)
+    : fetchedPending
+
+  // Asked again when the list changes or on "Try again". Every ask goes through
+  // this effect, so a slow answer never replaces a newer one.
+  useEffect(() => {
+    if (activeTab !== 'overview' || holdsEveryone || !memberList?.counts.pending_approval) return
+    let overtaken = false
+    setPendingFailed(false)
+    loadMembers({ page: 1, limit: 5, status: 'pending_approval', search: '' })
+      .then((answer) => { if (!overtaken) setFetchedPending(answer.members) })
+      .catch((error: unknown) => {
+        if (overtaken) return
+        console.error('Error fetching pending members:', error)
+        setPendingFailed(true)
+      })
+    return () => { overtaken = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, memberList, pendingTry])
 
   useEffect(() => {
     if (user && cohortId && activeTab === 'invite') {
@@ -413,19 +482,23 @@ function CohortDetailPageContent() {
     try {
       const session = await getSession()
       if (!session) return
-      const res = await fetch(`/api/cohorts/${cohortId}/invites?status=ACTIVE&limit=50`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
+      const list = await everyPage<CohortInvite>(async (page) => {
+        const res = await fetch(`/api/cohorts/${cohortId}/invites?status=ACTIVE&limit=${MOST_PER_PAGE}&page=${page}`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        })
+        if (!res.ok) throw new Error(`Invites could not be loaded (${res.status})`)
+        const json = await res.json()
+        const answer = json.data || json
+        return { rows: answer.invites, total: answer.total }
       })
-      if (!res.ok) { setInvites([]); return }
-      const json = await res.json()
-      const list: CohortInvite[] = json.data?.invites || json.invites || []
       setInvites(list)
+      setInvitesFailed(false)
       if (list.length > 0 && !selectedQrInviteId) {
         setSelectedQrInviteId(list[0].id)
       }
     } catch (err) {
       console.error('Error fetching invites:', err)
-      setInvites([])
+      setInvitesFailed(true)
     } finally {
       setInvitesLoading(false)
     }
@@ -589,12 +662,33 @@ function CohortDetailPageContent() {
     }
   }
 
-  const progressMissing = cohort?.stats?.average_progress === null || members.some((m) => m.progress_pct === null)
+  const filteredMembers = memberList?.members ?? []
+  const memberCounts = memberList?.counts
+  const pendingCount = memberCounts?.pending_approval ?? 0
+
+  const progressMissing = cohort?.stats?.average_progress === null || filteredMembers.some((m) => m.progress_pct === null)
 
 /* ── Export Members CSV ── */
 
-  const handleExportCSV = () => {
-    const rows = filteredMembers.map((m) => ({
+  /** Everyone who matches the search and the filter, not only the page on screen. */
+  const handleExportCSV = async () => {
+    setExporting(true)
+    try {
+      const matching = await everyPage(async (page) => {
+        const answer = await loadMembers({ page, limit: MOST_PER_PAGE, status: statusFilter, search: searchedFor })
+        return { rows: answer.members, total: answer.pagination.total }
+      })
+      saveMembersCSV(matching)
+    } catch (error: unknown) {
+      console.error('Error exporting members:', error)
+      toast.error('The file could not be made. Try again.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const saveMembersCSV = (matching: CohortMember[]) => {
+    const rows = matching.map((m) => ({
       name: m.user.full_name || 'Unknown',
       email: m.user.email,
       status: m.status,
@@ -666,12 +760,6 @@ function CohortDetailPageContent() {
       setNudging(null)
     }
   }
-
-  const filteredMembers = statusFilter === 'all'
-    ? members
-    : members.filter((m) => (statusFilter === 'completed' ? isCompletedPlace(m) : m.status === statusFilter))
-
-  const pendingCount = members.filter((m) => m.status === 'pending_approval').length
 
   if (authLoading || loading) {
     return (
@@ -774,7 +862,7 @@ function CohortDetailPageContent() {
         <nav className="flex items-center gap-2 p-1 bg-gray-50 border border-gray-200 rounded-full w-fit">
           {[
             { id: 'overview', label: 'Overview', icon: Settings, badge: null as number | null },
-            { id: 'members', label: 'Members', icon: Users, badge: members.length > 0 ? members.length : null },
+            { id: 'members', label: 'Members', icon: Users, badge: memberCounts?.all || null },
             { id: 'invite', label: 'Invite Learners', icon: UserPlus, badge: invites.length > 0 ? invites.length : null },
           ].map((tab) => (
             <button
@@ -813,7 +901,7 @@ function CohortDetailPageContent() {
             <div className="lg:col-span-2 space-y-6">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 {[
-                  { icon: Users, value: cohort.member_count ?? members.length, label: 'Members' },
+                  { icon: Users, value: memberCounts?.all ?? '—', label: 'Members' },
                   { icon: Hash, value: cohort.seat_limit || '∞', label: 'Seat Limit' },
                   { icon: CheckCircle, value: cohort.stats?.completed_count ?? '—', label: 'Completed' },
                   { icon: Target, value: typeof cohort.stats?.average_progress === 'number' ? `${Math.round(cohort.stats.average_progress)}%` : '—', label: 'Avg Progress' },
@@ -888,7 +976,14 @@ function CohortDetailPageContent() {
                     <span className="bg-red-100 text-red-700 text-xs px-2 py-1 rounded-full font-medium">{pendingCount}</span>
                   </h3>
                   <div className="space-y-3">
-                    {members.filter((m) => m.status === 'pending_approval').slice(0, 5).map((member) => (
+                    {!holdsEveryone && pendingFailed ? (
+                      <div role="alert" className="text-sm text-gray-500">
+                        <p className="mb-3">The people waiting could not be loaded.</p>
+                        <Button variant="outline" size="sm" onClick={() => setPendingTry((n) => n + 1)} className={secondaryBtn}>Try again</Button>
+                      </div>
+                    ) : !pendingMembers ? (
+                      <SabiLoader text="Loading..." size="sm" />
+                    ) : pendingMembers.map((member) => (
                       <div key={member.id} className="flex items-center justify-between py-2">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center flex-shrink-0">
@@ -910,7 +1005,7 @@ function CohortDetailPageContent() {
                       </div>
                     ))}
                     {pendingCount > 5 && (
-                      <button onClick={() => { setActiveTab('members'); setStatusFilter('pending_approval') }} className="text-sm text-red-600 hover:text-red-700 font-medium">
+                      <button onClick={() => { setActiveTab('members'); setMemberSearch(''); showStatus('pending_approval') }} className="text-sm text-red-600 hover:text-red-700 font-medium">
                         View all {pendingCount} pending
                       </button>
                     )}
@@ -932,10 +1027,10 @@ function CohortDetailPageContent() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {statusFilterOptions.map((opt) => {
-                    const count = opt.value === 'all' ? members.length : members.filter((m) => m.status === opt.value).length
+                    const count = memberCounts?.[opt.value] ?? 0
                     if (count === 0 && opt.value !== 'all') return null
                     return (
-                      <button key={opt.value} onClick={() => setStatusFilter(opt.value)}
+                      <button key={opt.value} onClick={() => showStatus(opt.value)}
                         className={`px-3 py-2 rounded-full text-xs font-medium transition-colors ${statusFilter === opt.value ? 'bg-white text-red-600 shadow-sm ring-1 ring-gray-200 border border-transparent' : 'bg-gray-50 text-gray-500 border border-gray-200 hover:text-gray-800'}`}
                       >
                         {opt.label}<span className="ml-1 opacity-70">{count}</span>
@@ -945,9 +1040,9 @@ function CohortDetailPageContent() {
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
-                {members.length > 0 && (
-                  <Button variant="outline" onClick={handleExportCSV} className={secondaryBtn}>
-                    <Download className="w-4 h-4 mr-2" />Export CSV
+                {filteredMembers.length > 0 && (
+                  <Button variant="outline" onClick={handleExportCSV} disabled={exporting || memberListState !== 'ready' || memberSearch.trim() !== searchedFor} className={secondaryBtn}>
+                    {exporting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}Export CSV
                   </Button>
                 )}
                 <Button onClick={() => setActiveTab('invite')} className={primaryBtn}>
@@ -955,16 +1050,23 @@ function CohortDetailPageContent() {
                 </Button>
               </div>
             </div>
-            {filteredMembers.length === 0 ? (
+            {memberListState === 'failed' ? (
+              <div role="alert" className="bg-white rounded-xl border border-gray-200 p-12 text-center">
+                <p className="text-gray-500 mb-4">The members could not be loaded.</p>
+                <Button variant="outline" size="sm" onClick={fetchMembers} className={secondaryBtn}>Try again</Button>
+              </div>
+            ) : !memberList ? (
+              <SabiLoader text="Loading members..." size="sm" />
+            ) : filteredMembers.length === 0 ? (
               <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 p-12 text-center">
                 <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
                 <div className="w-16 h-16 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center mx-auto mb-4"><Users className="w-8 h-8 text-red-500" /></div>
-                <h3 className="text-lg font-medium text-gray-900 mb-2">{statusFilter !== 'all' ? `No ${statusFilter.replace('_', ' ')} members` : 'No members yet'}</h3>
-                <p className="text-gray-500 mb-4">{statusFilter !== 'all' ? 'Try a different filter or invite new members' : 'Invite learners to join this cohort'}</p>
-                {statusFilter !== 'all' && <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')} className={secondaryBtn}>Show all members</Button>}
+                <h3 className="text-lg font-medium text-gray-900 mb-2">{searchedFor ? 'Nobody matches this search' : statusFilter !== 'all' ? `No ${statusFilter.replace('_', ' ')} members` : 'No members yet'}</h3>
+                <p className="text-gray-500 mb-4">{searchedFor ? 'Try another name or email address' : statusFilter !== 'all' ? 'Try a different filter or invite new members' : 'Invite learners to join this cohort'}</p>
+                {statusFilter !== 'all' && <Button variant="outline" size="sm" onClick={() => showStatus('all')} className={secondaryBtn}>Show all members</Button>}
               </div>
             ) : (
-              <div className="relative bg-white rounded-xl border border-gray-200 overflow-hidden">
+              <div ref={memberTableRef} aria-busy={memberListState === 'loading'} className={`relative bg-white rounded-xl border border-gray-200 overflow-hidden scroll-mt-24 ${memberListState === 'loading' ? 'opacity-60' : ''}`}>
                 <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
                 <div className="overflow-x-auto">
                   <table className="w-full">
@@ -1067,6 +1169,15 @@ function CohortDetailPageContent() {
                     </tbody>
                   </table>
                 </div>
+                {memberList.pagination.total_pages > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+                    <p role="status" className="text-sm text-gray-500">{showingRange(memberList.pagination)}</p>
+                    <div className="flex items-center gap-2">
+                      <Button variant="outline" size="sm" onClick={() => showMemberPage(memberPage - 1)} disabled={memberListState === 'loading' || memberPage <= 1} className={secondaryBtn}>Previous</Button>
+                      <Button variant="outline" size="sm" onClick={() => showMemberPage(memberPage + 1)} disabled={memberListState === 'loading' || memberPage >= memberList.pagination.total_pages} className={secondaryBtn}>Next</Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1131,6 +1242,13 @@ function CohortDetailPageContent() {
                 </div>
               </div>
 
+              {invitesFailed && !invitesLoading && (inviteTab === 'link' || inviteTab === 'qr') && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 px-5 pt-5 sm:px-6 text-sm text-gray-600">
+                  <span>The invite links could not be loaded{invites.length > 0 ? '. These may be out of date.' : '.'}</span>
+                  <Button variant="outline" size="sm" onClick={fetchInvites} className={secondaryBtn}>Try again</Button>
+                </div>
+              )}
+
               {/* ── LINK SUB-TAB ── */}
               {inviteTab === 'link' && (
                 <div className="p-5 sm:p-6 space-y-5">
@@ -1155,7 +1273,7 @@ function CohortDetailPageContent() {
                     </div>
                     {invitesLoading ? (
                       <SabiLoader text="Loading invites..." size="sm" />
-                    ) : invites.length === 0 ? (
+                    ) : invites.length === 0 && invitesFailed ? null : invites.length === 0 ? (
                       <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-8 text-center">
                         <Link2 className="w-8 h-8 text-red-300 mx-auto mb-2" />
                         <p className="text-sm text-gray-600 font-medium">No active invite links yet</p>
@@ -1208,7 +1326,7 @@ function CohortDetailPageContent() {
                 <div className="p-5 sm:p-6">
                   {invitesLoading ? (
                     <SabiLoader text="Loading invites..." size="sm" />
-                  ) : invites.length === 0 ? (
+                  ) : invites.length === 0 && invitesFailed ? null : invites.length === 0 ? (
                     <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-10 text-center">
                       <QrCode className="w-10 h-10 text-red-300 mx-auto mb-3" />
                       <p className="text-sm text-gray-600 font-medium">No invite link to display</p>

@@ -29,24 +29,76 @@ export function resetFake() {
   fake.failing = new Set()
 }
 
-/** The row's own column, or `users.status` through its user_id. */
+const userOf = (row: FakeRow) => fake.tables.users?.find((u) => u.id === row.user_id)
+
+/** The row's own column, or `users.status` and `user(full_name)` through its user_id. */
 function valueOf(row: FakeRow, column: string): unknown {
-  if (!column.startsWith('users.')) return row[column] ?? null
-  return fake.tables.users?.find((u) => u.id === row.user_id)?.[column.slice(6)] ?? null
+  const ofUser = column.match(/^users?[.(](\w+)\)?$/)
+  return (ofUser ? userOf(row)?.[ofUser[1]] : row[column]) ?? null
 }
 
 const below = (a: unknown, b: unknown) => (a as string) < (b as string)
 
+/** The parts of `a.eq.1,and(b.eq.2,c.eq."x,y")`, split at the outer commas. */
+function parts(filter: string): string[] {
+  const found = ['']
+  let depth = 0
+  let quoted = false
+  for (let i = 0; i < filter.length; i++) {
+    const c = filter[i]
+    if (quoted && c === '\\') {
+      found[found.length - 1] += c + filter[++i]
+      continue
+    }
+    if (c === '"') quoted = !quoted
+    if (!quoted && c === '(') depth++
+    if (!quoted && c === ')') depth--
+    if (c === ',' && !quoted && depth === 0) found.push('')
+    else found[found.length - 1] += c
+  }
+  if (quoted || depth !== 0) throw new Error(`"failed to parse logic tree (${filter})"`)
+  return found
+}
+
+/** One part of an `or` filter, as a check on a row. Only what the routes use. */
+function condition(part: string, prefix: string): (row: FakeRow) => boolean {
+  const all = part.match(/^and\((.*)\)$/)
+  if (all) {
+    const checks = parts(all[1]).map((p) => condition(p, prefix))
+    return (row) => checks.every((check) => check(row))
+  }
+  const [, column, operator, given] = part.match(/^(\w+)\.(eq|ilike|imatch|not\.is)\.([^]*)$/) ?? []
+  if (!column) throw new Error(`"failed to parse logic tree (${part})"`)
+  const value = given.startsWith('"') ? given.slice(1, -1).replace(/\\([^])/g, '$1') : given
+  if (operator === 'not.is' && value === 'null') return (row) => valueOf(row, prefix + column) !== null
+  if (operator === 'eq') return (row) => valueOf(row, prefix + column) === value
+  const matches = (pattern: string) => (row: FakeRow) =>
+    new RegExp(pattern, 'i').test(String(valueOf(row, prefix + column) ?? ''))
+  if (operator === 'imatch') return matches(value)
+  // LIKE: % is anything, _ is one character, a backslash makes the next one
+  // plain. The data API turns every * into % first, after a backslash too.
+  const pattern = value.replaceAll('*', '%').replace(/\\([^])|([^])/g, (_, plain, c) =>
+    c === '%' ? '[^]*' : c === '_' ? '[^]' : (plain ?? c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  )
+  return matches(`^${pattern}$`)
+}
+
+/** Counts the answers, so that rows an order leaves equal do not always come in the same one. */
+let answers = 0
+
 function query(table: string) {
   const checks: ((row: FakeRow) => boolean)[] = []
-  let sortBy: { column: string; ascending: boolean } | null = null
+  const sortBy: { column: string; ascending: boolean }[] = []
+  let withUser = false
   let slice: [number, number] = [0, Infinity]
   let head = false
   let counting = false
   let one: 'single' | 'maybe' | null = null
 
   const chain: Record<string, unknown> = {
-    select: (_columns: string, options?: { count?: string; head?: boolean }) => {
+    select: (columns: string, options?: { count?: string; head?: boolean }) => {
+      withUser = columns?.includes('user:users!') ?? false
+      if (withUser && columns.includes('!inner')) add((row) => !!userOf(row))
       head = !!options?.head
       counting = !!options?.count
       return chain
@@ -60,8 +112,12 @@ function query(table: string) {
       fake.longestIdList = Math.max(fake.longestIdList, list.length)
       return add((row) => list.includes(valueOf(row, c)))
     },
+    or: (filter: string, options?: { referencedTable?: string }) => {
+      const any = parts(filter).map((p) => condition(p, options?.referencedTable ? `${options.referencedTable}.` : ''))
+      return add((row) => any.some((check) => check(row)))
+    },
     order: (column: string, options?: { ascending?: boolean }) => {
-      sortBy = { column, ascending: options?.ascending !== false }
+      sortBy.push({ column, ascending: options?.ascending !== false })
       return chain
     },
     limit: (n: number) => {
@@ -85,13 +141,21 @@ function query(table: string) {
     if (fake.failing.has(table)) return { data: null, count: null, error: { message: `${table} is down` } }
     let rows = (fake.tables[table] ?? []).filter((row) => checks.every((check) => check(row)))
     const count = counting ? rows.length : null
-    if (sortBy) {
-      const { column, ascending } = sortBy
-      rows = [...rows].sort((a, b) => (below(a[column], b[column]) === ascending ? -1 : 1))
-    }
+    if (answers++ % 2) rows.reverse()
+    rows.sort((a, b) => {
+      for (const { column, ascending } of sortBy) {
+        const [x, y] = [valueOf(a, column), valueOf(b, column)]
+        if (x === y) continue
+        // Rows without a value come last, as they do in the database going up.
+        if (x === null || y === null) return (x === null) === ascending ? 1 : -1
+        return below(x, y) === ascending ? -1 : 1
+      }
+      return 0
+    })
     rows = rows.slice(slice[0], slice[0] + Math.min(slice[1], fake.maxRows)).map((row) => ({
       ...row,
       courses: fake.tables.courses?.find((c) => c.id === row.course_id),
+      ...(withUser ? { user: userOf(row) ?? null } : {}),
     }))
     fake.afterRead?.(table)
     if (one) {

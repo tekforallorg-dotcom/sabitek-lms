@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
+import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -101,18 +102,20 @@ export default function ProgramsPage() {
 
       const params = new URLSearchParams({
         institution_id: membership.institution.id,
+        limit: String(MOST_PER_PAGE),
       })
       if (statusFilter) params.append('status', statusFilter)
       if (search) params.append('search', search)
 
-      const programsRes = await fetch(`/api/programs?${params}`, {
-        headers: { 'Authorization': `Bearer ${session.access_token}` },
-      })
-
-      if (programsRes.ok) {
+      setPrograms(await everyPage<Program>(async (page) => {
+        params.set('page', String(page))
+        const programsRes = await fetch(`/api/programs?${params}`, {
+          headers: { 'Authorization': `Bearer ${session.access_token}` },
+        })
+        if (!programsRes.ok) throw new Error('Failed to load programs')
         const data = await programsRes.json()
-        setPrograms(data.programs || [])
-      }
+        return { rows: data.programs || [], total: data.total || 0 }
+      }))
     } catch (err) {
       console.error('Error fetching programs:', err)
       setError('Failed to load programs')

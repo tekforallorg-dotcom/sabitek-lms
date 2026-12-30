@@ -153,7 +153,7 @@ export async function GET(
     if (status) query = query.eq('status', status)
     if (type) query = query.eq('type', type)
 
-    query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1)
+    query = query.order('created_at', { ascending: false }).order('id').range(offset, offset + limit - 1)
 
     const { data: invites, error, count } = await query
 

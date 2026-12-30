@@ -284,9 +284,9 @@ describe('team membership', () => {
     expect(accept).toMatch(/if \(invite\.role === 'instructor'\) \{\s*await supabaseAdmin\s*\.from\('users'\)\s*\.update\(\{ role: 'instructor' \}\)/)
   })
 
-  it("a cohort member who is not staff does not get classmates' email addresses", () => {
+  it("a cohort member who is not staff does not get classmates' rows, names or email addresses", () => {
     const cohort = read('app/api/cohorts/[id]/route.ts')
-    expect(cohort).toContain("(users || []).map(u => [u.id, membership ? u : { ...u, email: null }])")
+    expect(cohort).toContain('.filter((m) => membership || m.user_id === user.id)')
     // `membership` is the caller's active staff membership of the institution.
     expect(cohort).toMatch(/const \{ data: membership \} = await supabaseAdmin\s*\.from\('institution_members'\)/)
   })
