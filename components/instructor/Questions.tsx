@@ -1,6 +1,6 @@
 'use client'
 import Image from 'next/image'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
 import SabiLoader from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
@@ -12,16 +12,7 @@ import {
   useHome,
   type AnswerResult,
 } from '@/lib/instructor-home/client'
-import {
-  addAnswer,
-  addPage,
-  answersOnTheWay,
-  draftIsSpent,
-  readAgain,
-  recounted,
-  type HeldInbox,
-  type HeldQuestion,
-} from '@/lib/instructor-home/inbox'
+import { createAnswers, createInbox, draftIsSpent, NO_INBOX, type Answers, type HeldInbox, type HeldQuestion } from '@/lib/instructor-home/inbox'
 import { shortDate } from '@/lib/instructor-home/dates'
 import type { HomeCourse } from '@/lib/instructor-home/types'
 import { initials } from '@/lib/instructor-home/plain'
@@ -38,6 +29,11 @@ const textButton =
  */
 export default function Questions() {
   const { user } = useAuth()
+  // Another person starts from nothing.
+  return <QuestionsOf key={user?.id} />
+}
+
+function QuestionsOf() {
   const { courses, listStatus, refusals } = useHome()
   const params = useSearchParams()
   const pathname = usePathname()
@@ -69,12 +65,8 @@ export default function Questions() {
       here.current = false
     }
   }, [])
-  // Answers that came in after the list they were sent from had gone (another tab
-  // or course was chosen): the list there now was read before them, and is read again.
-  const [lateAnswers, setLateAnswers] = useState(0)
-  const answeredLate = (visit: number) => {
-    if (here.current && homeStore.visit() === visit) setLateAnswers((n) => n + 1)
-  }
+  // For every list on this page: an answer can be sent, and another list opened before it is saved.
+  const [answers] = useState(createAnswers)
   const leaveCourse = (refused: string) => {
     if (here.current && new URLSearchParams(window.location.search).get('course') === refused) {
       show({ course: null, answered })
@@ -115,7 +107,7 @@ export default function Questions() {
       )}
       {listStatus === 'failed' && (
         <p role="alert" className="mb-6 text-base text-gray-700">
-          We could not load your list of courses.{' '}
+          We could not load your list of courses, so some questions may be missing.{' '}
           <button type="button" className={textButton} onClick={() => homeStore.reload('list')}>
             Try again
           </button>
@@ -129,14 +121,12 @@ export default function Questions() {
         <Opening />
       ) : (
         <List
-          key={`${user?.id} ${courseId} ${answered} ${refusals} ${courses !== null}`}
+          key={`${courseId} ${answered} ${refusals} ${courses !== null}`}
           courseId={courseId}
           answered={answered}
-          onAnswered={(next) => show({ course: courseId, answered: next })}
           courses={courses}
-          listIsNew={listStatus === 'ready'}
-          lateAnswers={lateAnswers}
-          onAnsweredLate={answeredLate}
+          answers={answers}
+          onAnswered={(next) => show({ course: courseId, answered: next })}
           onRefused={leaveCourse}
         />
       )}
@@ -165,101 +155,60 @@ function List({
   courseId,
   answered,
   courses,
-  listIsNew,
-  lateAnswers,
+  answers,
   onAnswered,
-  onAnsweredLate,
   onRefused,
 }: {
   courseId: string | null
-  courses: HomeCourse[] | null
-  /** False when `courses` could not be read again: some may be missing from it. */
-  listIsNew: boolean
-  /** Goes up when an answer sent from an earlier list has come in. */
-  lateAnswers: number
-  onAnsweredLate: (visit: number) => void
   answered: boolean
+  /** The last list of their courses, or null when there has been none. */
+  courses: HomeCourse[] | null
+  answers: Answers
   onAnswered: (answered: boolean) => void
   onRefused: (courseId: string) => void
 }) {
   const { user } = useAuth()
-  const [inbox, setInbox] = useState<HeldInbox | null>(null)
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  // Another course or list is another List (see the key above), so what is given
+  // here at the start holds for as long as it is on the page.
+  const [box] = useState(() => {
+    const visit = homeStore.visit()
+    return createInbox({
+      answers,
+      answered,
+      writing: (id) => !!drafts.get(`${user?.id} ${id}`)?.trim(),
+      read: async (size) => {
+        if (homeStore.visit() !== visit) throw new Error('Somebody else is here now')
+        try {
+          return await fetchInbox(courseId, answered, size)
+        } catch (error) {
+          // This course is not theirs, or not there: the page shows what is.
+          const problem = error instanceof RequestError ? error : null
+          const refused = problem && (problem.refusal === 'course' || [400, 404].includes(problem.status))
+          if (courseId && refused && homeStore.visit() === visit) onRefused(courseId)
+          throw error
+        }
+      },
+    })
+  })
+  const { inbox, state, more } = useSyncExternalStore(box.subscribe, box.get, () => NO_INBOX)
+  useEffect(() => box.open(), [box])
   // Undefined until somebody chooses: then the first unanswered one is open.
   const [chosen, setChosen] = useState<string | null | undefined>(undefined)
-  const [onTheWay] = useState(answersOnTheWay)
-  const refused = useRef(onRefused)
-  useEffect(() => {
-    refused.current = onRefused
-  }, [onRefused])
 
-  // An answer that comes after this inbox has gone (another person, course or
-  // page) changes nothing and asks for nothing.
-  const here = useRef(true)
-  useEffect(() => {
-    here.current = true
-    return () => {
-      here.current = false
-    }
-  }, [])
-
-  // Only the newest reading of the inbox is used.
-  const reading = useRef(0)
-  const load = useCallback(
-    async (after: string | null) => {
-      const mine = ++reading.current
-      const visit = homeStore.visit()
-      const countsHold = onTheWay.mark()
-      try {
-        const page = await fetchInbox(courseId, answered, after)
-        if (!here.current || mine !== reading.current) return
-        const counts = countsHold()
-        setInbox((held) => addPage(after ? held : null, page, counts))
-        setState('ready')
-      } catch (error) {
-        const problem = error instanceof RequestError ? error : null
-        // This course is not theirs, or not there: the page shows what is. By
-        // now the refusal has usually taken this list away already.
-        if (courseId && problem && (problem.refusal === 'course' || [400, 404].includes(problem.status))) {
-          if (homeStore.visit() === visit) refused.current(courseId)
-        } else if (here.current && mine === reading.current) {
-          setState('failed')
-        }
-      }
-    },
-    [courseId, answered, onTheWay]
-  )
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- set when the answer arrives
-    load(null)
-  }, [load, lateAnswers])
-
-  // A question of a course that is not on the newest list is not shown. The
-  // list may be the older of the two, so it is asked for again; if the course is
-  // still not on it, the inbox is.
-  // Once left out it stays out until a list has it, whatever fails meanwhile.
-  const [leftOut, setLeftOut] = useState<string[]>([])
+  // A question of a course that is not on their list is not shown. The list may
+  // be the older of the two, so it is asked for again; if the course is still
+  // not on it, the inbox is.
   const unlisted = (question: HeldQuestion) =>
-    !courseId &&
-    !!courses &&
-    !courses.some((course) => course.id === question.course.id) &&
-    (listIsNew || leftOut.includes(question.course.id))
+    !courseId && !!courses && !courses.some((course) => course.id === question.course.id)
   const stranger = inbox?.questions.find(unlisted)?.course.id ?? null
   const checked = useRef(new Map<string, number>())
   useEffect(() => {
     if (!stranger) return
     const times = checked.current.get(stranger) ?? 0
     checked.current.set(stranger, times + 1)
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- remembered from the newest list
-    setLeftOut((ids) => (ids.includes(stranger) ? ids : [...ids, stranger]))
     if (times === 0) homeStore.reload('list')
-    else if (times === 1) load(null)
-  }, [stranger, courses, load])
-
-  const again = (after: string | null) => {
-    setState('loading')
-    load(after)
-  }
+    else if (times === 1) box.sync()
+  }, [stranger, courses, box])
 
   if (!inbox) {
     if (state === 'failed') {
@@ -267,7 +216,7 @@ function List({
         <div role="alert">
           <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">We couldn’t open the questions.</h1>
           <p className="mt-3 text-pretty text-lg text-gray-600">Check your connection and try again.</p>
-          <button type="button" className={`${redButton} mt-6`} onClick={() => again(null)}>
+          <button type="button" className={`${redButton} mt-6`} onClick={box.retry}>
             Try again
           </button>
         </div>
@@ -281,42 +230,10 @@ function List({
   const open = chosen === undefined ? waiting[0]?.id : chosen
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
-  const recount = async () => {
-    const countsHold = onTheWay.mark()
-    const mine = reading.current
-    const asOf = new Set(inbox.questions.map((question) => question.id))
-    const writing = (id: string) => !!drafts.get(`${user?.id} ${id}`)?.trim()
-    try {
-      const page = await readAgain(inbox, async (after) => {
-        if (!here.current) throw new Error('This list has gone')
-        return fetchInbox(courseId, answered, after)
-      })
-      if (!here.current || mine !== reading.current) return
-      // Another answer has gone out since: its own recount follows.
-      if (countsHold()) setInbox((held) => recounted(held, page, asOf, writing))
-    } catch {
-      // The counts stay as they are; a refusal has been acted on already.
-    }
-  }
-
   const send = async ({ id, course }: HeldQuestion, text: string): Promise<AnswerResult> => {
-    const visit = homeStore.visit()
-    onTheWay.sending()
-    const result = await sendAnswer(id, course.id, text)
-    onTheWay.settled()
-    if (!here.current) {
-      onAnsweredLate(visit)
-      return result
-    }
-    // Refused: this list is on its way out (see the key above).
-    if (result.kind === 'refused') return result
-    if (result.kind !== 'failed') {
-      const { kind: outcome, at } = result
-      setInbox((held) => addAnswer(held, id, { text: outcome === 'sent' ? text : result.answer, at, outcome }))
-      // The next one waiting opens by itself, unless another was opened meanwhile.
-      setChosen((now) => (now === id ? undefined : now))
-    }
-    recount()
+    const result = await answers.send(id, text, () => sendAnswer(id, course.id, text))
+    // The next one waiting opens by itself, unless another was opened meanwhile.
+    if (result.kind === 'sent' || result.kind === 'too-late') setChosen((now) => (now === id ? undefined : now))
     return result
   }
 
@@ -324,6 +241,15 @@ function List({
     <>
       <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">{title}</h1>
       <p className="mt-3 text-pretty text-lg text-gray-600">{support}</p>
+
+      {state === 'failed' && (
+        <p role="alert" className="mt-4 text-base text-gray-700">
+          This may be out of date. We could not get the latest.{' '}
+          <button type="button" className={textButton} onClick={box.retry}>
+            Try again
+          </button>
+        </p>
+      )}
 
       {inbox.waiting + inbox.answered === 0 && (
         <div className="relative mt-8 h-56 overflow-hidden rounded-xl border border-gray-200 bg-white sm:h-96">
@@ -352,27 +278,17 @@ function List({
                 open={question.id === open}
                 onOpen={(value) => setChosen(value ? question.id : null)}
                 onSend={(text) => send(question, text)}
-                onDiscard={() =>
-                  setInbox((held) => held && { ...held, questions: held.questions.filter(({ id }) => id !== question.id) })
-                }
+                onDiscard={() => box.discard(question.id)}
               />
             </li>
           ))}
         </ul>
       )}
 
-      {inbox.after && (
-        <div className="mt-6">
-          {state === 'failed' && <p role="alert">We couldn’t load more questions.</p>}
-          <button
-            type="button"
-            className={textButton}
-            disabled={state === 'loading'}
-            onClick={() => again(inbox.after)}
-          >
-            {state === 'loading' ? 'Loading more' : state === 'failed' ? 'Try again' : 'Show more questions'}
-          </button>
-        </div>
+      {inbox.more && (
+        <button type="button" className={`${textButton} mt-6`} disabled={more} onClick={box.showMore}>
+          {more ? 'Loading more...' : 'Show more questions'}
+        </button>
       )}
     </>
   )

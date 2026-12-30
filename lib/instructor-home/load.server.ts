@@ -3,6 +3,7 @@ import { getDefaultTerminology, type InstitutionVerticalType } from '@/lib/verti
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
 import { instructorSteps } from '@/lib/onboarding/instructor-steps'
 import { COURSE_REFUSED } from '@/lib/api-refusals'
+import { INBOX_PAGE } from './inbox'
 import { readAll } from './paging'
 import { buildLessonSequence, lessonStates, type LearnerFacts } from './states'
 import type {
@@ -45,7 +46,8 @@ export class HomeError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DELETED = 'soft_deleted'
-const INBOX_PAGE = 20
+/** One request answers 1,000 rows at most, and one more than is shown is read. */
+const INBOX_MOST = 980
 
 const COURSE_COLUMNS =
   'id, title, slug, status, created_at, cover_image_url, instructor_id, institution_id, lessons(count), course_enrollments(count)'
@@ -396,25 +398,22 @@ export async function loadInstructorHome(viewer: Viewer, courseId: string | null
   }
 }
 
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/
-
 /**
- * The questions inbox, a page at a time, from the database: the unanswered
- * ones first asked first, or the answered ones last asked first. One course,
- * or all of the instructor's own.
+ * The questions inbox, from the database: the unanswered ones first asked
+ * first, or the answered ones last asked first. One course, or all of the
+ * instructor's own. Both go by when the question was asked, the one date every
+ * question has (`answered_at` can be missing).
  *
- * Both lists go by when the question was asked, the one date every question
- * has (`answered_at` can be missing). A page starts after the last question the
- * browser has, not at a row number: answering takes questions out of the
- * unanswered list, and counting rows would then skip as many as were answered.
+ * Always from the start, `size` questions long: answering takes questions out
+ * of the list, so a page further on would mean something else each time.
  */
 export async function loadInbox(
   viewer: Viewer,
-  { courseId, answered, after }: { courseId: string | null; answered: boolean; after: string | null }
+  { courseId, answered, size }: { courseId: string | null; answered: boolean; size: number }
 ): Promise<Inbox> {
   const course = courseId ? await courseFor(viewer, courseId) : null
   const courseIds = course ? [course.id] : (await coursesOf(viewer)).map((row) => row.id)
-  if (courseIds.length === 0) return { questions: [], waiting: 0, answered: 0, after: null }
+  if (courseIds.length === 0) return { questions: [], waiting: 0, answered: 0, more: false }
   const instructorId = course?.instructor_id ?? viewer.userId
 
   let page = supabaseAdmin
@@ -428,27 +427,20 @@ export async function loadInbox(
     .neq('user_id', instructorId)
     .neq('users.status', DELETED)
   page = answered ? page.not('answer', 'is', null) : page.is('answer', null)
-  if (after) {
-    const [at, id] = after.split('~')
-    if (!TIMESTAMP.test(at) || !UUID.test(id ?? '')) throw new HomeError('Not a place in the list', 400)
-    const past = answered ? 'lt' : 'gt'
-    page = page.or(`created_at.${past}."${at}",and(created_at.eq."${at}",id.${past}.${id})`)
-  }
+  const shown = Math.min(Math.max(Math.trunc(size) || INBOX_PAGE, INBOX_PAGE), INBOX_MOST)
 
   const [rows, waiting, done] = await Promise.all([
     page
       .order('created_at', { ascending: !answered })
       .order('id', { ascending: !answered })
-      .limit(INBOX_PAGE + 1)
+      .limit(shown + 1)
       .then(mustRows),
     waitingQuestions(courseIds, instructorId),
     countQuestions(courseIds, instructorId).not('answer', 'is', null).then(mustCount),
   ])
 
-  const shown = rows.slice(0, INBOX_PAGE)
-  const last = shown[shown.length - 1]
   return {
-    questions: shown.map((row) => ({
+    questions: rows.slice(0, shown).map((row) => ({
       id: row.id,
       question: row.question,
       askedAt: row.created_at,
@@ -460,6 +452,6 @@ export async function loadInbox(
     })),
     waiting,
     answered: done,
-    after: rows.length > INBOX_PAGE && last ? `${last.created_at}~${last.id}` : null,
+    more: rows.length > shown && shown < INBOX_MOST,
   }
 }

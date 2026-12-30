@@ -312,34 +312,15 @@ describe('the getting-started steps', () => {
 describe('GET /api/instructor/questions', () => {
   const page = async (who: string, query = '') => (await ask(questions, people[who].id, query)).body as Inbox
 
-  it('gives every unanswered question, first asked first, a page at a time', async () => {
-    const seen: Inbox['questions'] = []
-    let after: string | null = null
-    let pages = 0
-    do {
-      const inbox: Inbox = await page('inbox', after ? `?after=${encodeURIComponent(after)}` : '')
-      expect(inbox).toMatchObject({ waiting: 45, answered: 30 })
-      seen.push(...inbox.questions)
-      after = inbox.after
-      pages++
-    } while (after)
-    expect(pages).toBe(3)
-    expect(new Set(seen.map((question) => question.id)).size).toBe(45)
-    expect(seen.every((question) => question.answer === null)).toBe(true)
-    const asked = seen.map((question) => question.askedAt)
-    expect(asked).toEqual([...asked].sort())
-  })
-
-  it('misses nobody when questions are answered between pages', async () => {
-    const first = await page('inbox')
-    const row = db.lesson_questions.find((question) => question.id === first.questions[0].id)!
-    await withRow(row, { answer: 'Yes', answered_at: new Date().toISOString() }, async () => {
-      const second = await page('inbox', `?after=${encodeURIComponent(first.after!)}`)
-      const all = db.lesson_questions
-        .filter((question) => question.course_id === courseOf('inbox') && (!question.answer || question === row))
-        .sort((a, b) => (a.created_at! < b.created_at! ? -1 : 1))
-      expect(second.questions[0].id).toBe(all[20].id)
-    })
+  it('gives the unanswered questions, first asked first, as many as are asked for', async () => {
+    for (const [query, shown, more] of [['', 20, true], ['?size=40', 40, true], ['?size=60', 45, false]] as const) {
+      const inbox = await page('inbox', query)
+      expect(inbox).toMatchObject({ waiting: 45, answered: 30, more })
+      expect(new Set(inbox.questions.map((question) => question.id)).size).toBe(shown)
+      expect(inbox.questions.every((question) => question.answer === null)).toBe(true)
+      const asked = inbox.questions.map((question) => question.askedAt)
+      expect(asked).toEqual([...asked].sort())
+    }
   })
 
   it('keeps to one course when asked, and refuses somebody else’s', async () => {
@@ -353,13 +334,8 @@ describe('GET /api/instructor/questions', () => {
     const before = undated.map((row) => row.answered_at)
     undated.forEach((row) => (row.answered_at = null))
     try {
-      const seen: Inbox['questions'] = []
-      let after: string | null = null
-      do {
-        const next: Inbox = await page('inbox', `?show=answered${after ? `&after=${encodeURIComponent(after)}` : ''}`)
-        seen.push(...next.questions)
-        after = next.after
-      } while (after)
+      const { questions: seen, more } = await page('inbox', '?show=answered&size=40')
+      expect(more).toBe(false)
       expect(new Set(seen.map((question) => question.id)).size).toBe(30)
       const asked = seen.map((question) => question.askedAt)
       expect(asked).toEqual([...asked].sort().reverse())
@@ -404,9 +380,11 @@ describe('GET /api/instructor/questions', () => {
       expect(body.questions).toBeUndefined()
     }))
 
-  it('takes no place in the list it did not hand out', async () => {
-    for (const after of ['x', '2026-01-01T00:00:00Z~x', '2026-01-01T00:00:00Z",id.gt.0)~00000001-0000-4000-8000-000000000001']) {
-      expect((await ask(questions, people.inbox.id, `?after=${encodeURIComponent(after)}`)).status).toBe(400)
+  it('reads any other size as a sensible one', async () => {
+    for (const size of ['0', '-5', 'x', '1e99', 'Infinity', '']) {
+      const { status, body } = await ask(questions, people.inbox.id, `?size=${size}`)
+      expect(status).toBe(200)
+      expect((body as Inbox).questions.length).toBeGreaterThanOrEqual(20)
     }
   })
 })

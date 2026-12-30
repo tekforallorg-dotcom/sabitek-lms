@@ -101,11 +101,11 @@ export interface InboxQuestion {
   answeredAt: string | null
 }
 
-/** A page of the questions inbox. */
+/** The questions inbox, from the first question on. */
 export interface Inbox {
   questions: InboxQuestion[]
   waiting: number
   answered: number
-  /** Send this back to get the page after this one; null on the last page. */
-  after: string | null
+  /** There are more than were asked for. */
+  more: boolean
 }

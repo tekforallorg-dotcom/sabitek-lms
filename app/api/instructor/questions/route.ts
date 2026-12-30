@@ -6,13 +6,13 @@ import { respond } from '@/lib/instructor-home/respond.server'
 /**
  * Instructor questions inbox. The database lets an instructor read only
  * answered questions and their own, so the ones that are waiting come from
- * here, twenty at a time.
+ * here, always from the first.
  *
- * GET /api/instructor/questions?courseId=&show=answered&after=
+ * GET /api/instructor/questions?courseId=&show=answered&size=
  *
  *   courseId  one course; without it, all of the instructor's own
  *   show      "answered" for those; otherwise the ones waiting for an answer
- *   after     where the last page ended
+ *   size      how many, twenty or more
  */
 export async function GET(request: NextRequest) {
   const auth = await requireActiveUser(request)
@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     loadInbox(auth, {
       courseId: params.get('courseId'),
       answered: params.get('show') === 'answered',
-      after: params.get('after'),
+      size: Number(params.get('size')),
     })
   )
 }

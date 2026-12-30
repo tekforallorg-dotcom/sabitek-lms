@@ -395,11 +395,10 @@ async function ask<T>(path: string, courseId: string | null): Promise<T> {
   throw new RequestError(res.status, await act(res, courseId, visit))
 }
 
-export function fetchInbox(courseId: string | null, answered: boolean, after: string | null) {
-  const query = new URLSearchParams()
+export function fetchInbox(courseId: string | null, answered: boolean, size: number) {
+  const query = new URLSearchParams({ size: String(size) })
   if (courseId) query.set('courseId', courseId)
   if (answered) query.set('show', 'answered')
-  if (after) query.set('after', after)
   return ask<Inbox>(`/api/instructor/questions?${query}`, courseId)
 }
 

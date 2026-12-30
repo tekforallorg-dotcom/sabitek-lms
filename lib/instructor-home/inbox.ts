@@ -1,17 +1,16 @@
 import type { Inbox, InboxQuestion } from './types'
 
 /**
- * What the Questions page holds, and the only two ways it changes. Both start
- * from what is held at that moment, never from what was drawn when a request
- * was sent, so answers and pages can arrive in any order:
+ * What the Questions page holds, kept outside React so that no order of
+ * requests, answers and clicks can leave it wrong. Three rules do that:
  *
- *  - a page that was read before an answer was sent does not undo the answer;
- *  - an answer that arrives after a page neither drops it nor moves the place
- *    from which the next one is read.
- *
- * The counts are the server's, with one exception: figures read while an answer
- * was being sent may or may not include it, and nobody can tell which. Those are
- * not used (see `answersOnTheWay`); the page asks again once the answer is in.
+ *  1. One reading at a time, always from the start and always of everything
+ *     that is shown. Each one replaces the last. Whatever happens meanwhile
+ *     (an answer, "Show more", "Try again") asks for one more after it.
+ *  2. What has been answered here is written down once (`createAnswers`), for
+ *     every list on the page. No reading can make it wait again.
+ *  3. Figures from a reading that an answer overlapped are not used: they may or
+ *     may not have it. The reading after it says.
  */
 
 export interface HeldQuestion extends InboxQuestion {
@@ -25,115 +24,205 @@ export interface HeldInbox extends Omit<Inbox, 'questions'> {
   questions: HeldQuestion[]
 }
 
-/** Says of each request whether an answer was on its way at any time while it was out. */
-export function answersOnTheWay() {
-  let sending = 0
+export const INBOX_PAGE = 20
+
+type Standing = Required<Pick<HeldQuestion, 'outcome'>> & { text: string; at: string | null }
+export type Sent = { kind: 'sent' | 'too-late' | 'refused' | 'failed'; answer?: string; at?: string | null }
+
+/** Written text is let go only once it is saved, or by its writer. After somebody else's answer it is theirs to copy. */
+export const draftIsSpent = (kind: Sent['kind']) => kind === 'sent'
+
+/** The answers sent from this page, whichever list they were sent from. */
+export function createAnswers() {
+  const standing = new Map<string, Standing>()
+  const onTheWay = new Set<string>()
+  const listeners = new Set<(id: string) => void>()
   let moves = 0
   return {
-    sending: () => void (sending++, moves++),
-    settled: () => void (sending--, moves++),
-    /** Call as a request goes out, and what it returns when the answer is here: may its counts be used? */
+    standing: (id: string) => standing.get(id),
+    isOnTheWay: (id: string) => onTheWay.has(id),
+    /** Call before reading, and what it returns after: did no answer overlap it? */
     mark() {
       const before = moves
-      const quiet = sending === 0
+      const quiet = onTheWay.size === 0
       return () => quiet && moves === before
+    },
+    quiet: () => onTheWay.size === 0,
+    subscribe(listener: (id: string) => void) {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    async send<T extends Sent>(id: string, text: string, post: () => Promise<T>): Promise<T> {
+      onTheWay.add(id)
+      moves++
+      try {
+        const result = await post()
+        if (result.kind === 'sent') standing.set(id, { text, at: result.at ?? null, outcome: 'sent' })
+        if (result.kind === 'too-late') standing.set(id, { text: result.answer ?? '', at: result.at ?? null, outcome: 'too-late' })
+        return result
+      } finally {
+        onTheWay.delete(id)
+        moves++
+        listeners.forEach((listener) => listener(id))
+      }
     },
   }
 }
+export type Answers = ReturnType<typeof createAnswers>
 
-/** The server's counts. The page never says fewer are waiting than it shows waiting. */
-function withCounts(held: HeldInbox, { waiting, answered }: Pick<Inbox, 'waiting' | 'answered'>): HeldInbox {
-  const shown = held.questions.filter((question) => question.answer === null && !question.gone).length
-  return { ...held, answered, waiting: Math.max(waiting, shown) }
+export interface InboxView {
+  inbox: HeldInbox | null
+  /** "failed" with an inbox: what is shown may be out of date. */
+  state: 'loading' | 'ready' | 'failed'
+  /** More has been asked for and is not here yet. */
+  more: boolean
 }
+export const NO_INBOX: InboxView = { inbox: null, state: 'loading', more: false }
 
-/** Written text is let go only once it is saved, or by its writer. After somebody else's answer it is theirs to copy. */
-export const draftIsSpent = (outcome: 'sent' | 'too-late' | 'refused' | 'failed') => outcome === 'sent'
+const stillWaiting = (questions: HeldQuestion[]) => questions.filter((q) => q.answer === null && !q.gone).length
 
-/**
- * Reads the inbox again from the start, as far as it is held: a question on the
- * third page can have been answered elsewhere as well as one on the first.
- */
-export async function readAgain(held: HeldInbox, read: (after: string | null) => Promise<Inbox>): Promise<Inbox> {
-  const open = held.questions.filter((question) => question.answer === null && !question.gone)
-  const furthest = open[open.length - 1]
-  let all = await read(null)
-  while (furthest && all.after && !before(furthest, all.questions[all.questions.length - 1])) {
-    const next = await read(all.after)
-    all = { ...next, questions: [...all.questions, ...next.questions] }
+const inOrder = (a: InboxQuestion, b: InboxQuestion) =>
+  a.askedAt < b.askedAt ? -1 : a.askedAt > b.askedAt ? 1 : a.id < b.id ? -1 : 1
+
+export function createInbox({
+  read,
+  answers,
+  answered,
+  writing,
+}: {
+  /** The first `size` questions of this list, and the figures. */
+  read: (size: number) => Promise<Inbox>
+  answers: Answers
+  /** The list of answered questions, instead of the ones that wait. */
+  answered: boolean
+  /** Is something written to this question and not sent? */
+  writing: (id: string) => boolean
+}) {
+  let view = NO_INBOX
+  let size = INBOX_PAGE
+  // Goes up at every opening and closing. A reading from an earlier one is dropped.
+  let opening = 0
+  let isOpen = false
+  let reading = false
+  let again = false
+  let leave = () => {}
+  const listeners = new Set<() => void>()
+
+  const set = (next: Partial<InboxView>) => {
+    view = { ...view, ...next }
+    listeners.forEach((listener) => listener())
   }
-  return all
-}
 
-/** The next page. `counts`: whether the figures that came with it may be used. */
-export function addPage(held: HeldInbox | null, page: Inbox, counts = true): HeldInbox {
-  if (!held) return page
-  const have = new Set(held.questions.map((question) => question.id))
-  const questions = [...held.questions, ...page.questions.filter((question) => !have.has(question.id))]
-  return withCounts({ ...held, questions, after: page.after }, counts ? page : held)
-}
+  function merge(page: Inbox, figuresHold: boolean): HeldInbox {
+    const held = view.inbox
+    if (answered) return figuresHold || !held ? page : { ...page, waiting: held.waiting, answered: held.answered }
 
-/** Unanswered questions stand in this order: first asked first. */
-const before = (a: InboxQuestion, b: InboxQuestion) =>
-  a.askedAt < b.askedAt || (a.askedAt === b.askedAt && a.id <= b.id)
-
-/**
- * The inbox read again. A question that was held when it was asked for,
- * stands inside what the page covers and is not on it, has been answered or
- * removed somewhere else: it goes, unless `writing` says something is being
- * written to it.
- */
-function withoutAnswered(held: HeldInbox, page: Inbox, asOf: Set<string>, writing: (id: string) => boolean): HeldInbox {
-  const on = new Set(page.questions.map((question) => question.id))
-  const last = page.questions[page.questions.length - 1]
-  const missing = (question: HeldQuestion) =>
-    question.answer === null &&
-    asOf.has(question.id) &&
-    !on.has(question.id) &&
-    (page.after === null || (last !== undefined && before(question, last)))
-  return {
-    ...held,
-    questions: held.questions
-      .filter((question) => !missing(question) || writing(question.id))
-      .map((question) => (missing(question) ? { ...question, gone: true } : question)),
+    const fresh = page.questions.filter((question) => !answers.standing(question.id))
+    const waiting = new Set(fresh.map((question) => question.id))
+    // Everything that was shown has been read again. A question that is not
+    // there any more was answered here (it stays, with its answer), is being
+    // answered, or was answered or removed somewhere else.
+    const kept = (held?.questions ?? []).flatMap((question): HeldQuestion[] => {
+      if (waiting.has(question.id)) return []
+      if (question.answer !== null || answers.isOnTheWay(question.id)) return [question]
+      return writing(question.id) ? [{ ...question, gone: true }] : []
+    })
+    // Read before they were answered here, and counted as waiting with the rest.
+    const since = page.questions.length - fresh.length
+    const figures = figuresHold || !held ? { waiting: page.waiting - since, answered: page.answered + since } : held
+    const questions = [...fresh, ...kept].sort(inOrder)
+    return {
+      questions,
+      // Never fewer than are shown waiting.
+      waiting: Math.max(figures.waiting, stillWaiting(questions)),
+      answered: figures.answered,
+      more: page.more,
+    }
   }
-}
 
-/**
- * The inbox read again, for its counts and for what has been answered
- * elsewhere (`asOf`: what was held when it was asked for). When everything had been shown and
- * more are waiting now, those were asked since: they are added, or the way to
- * them is, so no question is counted that cannot be reached.
- */
-export function recounted(
-  held: HeldInbox | null,
-  page: Inbox,
-  asOf: Set<string> = new Set(),
-  writing: (id: string) => boolean = () => false
-): HeldInbox | null {
-  if (!held) return held
-  const next = withCounts(withoutAnswered(held, page, asOf, writing), page)
-  const shown = next.questions.filter((question) => question.answer === null && !question.gone).length
-  return next.after === null && next.waiting > shown ? addPage(next, page) : next
-}
+  async function sync(): Promise<void> {
+    if (!isOpen) return
+    if (reading) {
+      again = true
+      return
+    }
+    reading = true
+    const mine = opening
+    do {
+      again = false
+      const wanted = size
+      const noAnswerSince = answers.mark()
+      let page: Inbox | null = null
+      try {
+        page = await read(wanted)
+      } catch {
+        // Told apart below: no page.
+      }
+      if (mine !== opening) return
+      if (page) {
+        const figuresHold = noAnswerSince()
+        set({ inbox: merge(page, figuresHold), state: 'ready', more: size > wanted })
+        // With one still on its way, its arrival asks again (see `settled`).
+        if (!figuresHold && answers.quiet()) again = true
+      } else if (!again) {
+        size = Math.max(INBOX_PAGE, Math.min(size, view.inbox?.questions.length ?? 0))
+        set({ state: 'failed', more: false })
+      }
+    } while (again)
+    reading = false
+  }
 
-export function addAnswer(
-  held: HeldInbox | null,
-  id: string,
-  answer: { text: string; at: string | null; outcome: 'sent' | 'too-late' }
-): HeldInbox | null {
-  // Not there, or answered already: nothing to change, and nothing to count twice.
-  if (!held?.questions.some((question) => question.id === id && question.answer === null)) return held
-  // Somebody else's answer may be in the counts already.
-  const counted = answer.outcome === 'sent' ? 1 : 0
+  /** An answer has come back, for a question here or on another list: shown at once, and read again. */
+  function settled(id: string) {
+    const known = answers.standing(id)
+    const held = view.inbox
+    if (held && known && !answered && held.questions.some((question) => question.id === id && question.answer === null)) {
+      const questions = held.questions.map((question) =>
+        question.id === id
+          ? { ...question, answer: known.text, answeredAt: known.at, outcome: known.outcome, gone: false }
+          : question
+      )
+      // Somebody else's answer may be in the figures already; one's own is not.
+      const counted = known.outcome === 'sent' ? 1 : 0
+      set({
+        inbox: { ...held, questions, waiting: Math.max(held.waiting - counted, stillWaiting(questions)), answered: held.answered + counted },
+      })
+    }
+    sync()
+  }
+
   return {
-    ...held,
-    waiting: Math.max(0, held.waiting - counted),
-    answered: held.answered + counted,
-    questions: held.questions.map((question) =>
-      question.id === id
-        ? { ...question, answer: answer.text, answeredAt: answer.at, outcome: answer.outcome }
-        : question
-    ),
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    get: () => view,
+    open() {
+      opening++
+      isOpen = true
+      reading = false
+      leave = answers.subscribe(settled)
+      sync()
+      return () => {
+        opening++
+        isOpen = false
+        leave()
+      }
+    },
+    /** Read again. What is shown stays meanwhile. */
+    sync,
+    retry() {
+      set({ state: 'loading' })
+      sync()
+    },
+    showMore() {
+      size += INBOX_PAGE
+      set({ more: true })
+      sync()
+    },
+    /** The writer has let go of what they wrote to a question that is gone. */
+    discard(id: string) {
+      if (view.inbox) set({ inbox: { ...view.inbox, questions: view.inbox.questions.filter((q) => q.id !== id || !q.gone) } })
+    },
   }
 }

@@ -45,6 +45,13 @@ const SHOTS = [
     `(() => { for (const words of ['To answer (2)', 'Answered (1)', 'Yes, it can.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
     press('To answer'), `new Promise((r) => setTimeout(r, 1500))`,
     `(() => { if (!document.body.innerText.includes('2 questions to answer') || [...document.querySelectorAll('textarea')].some((t) => t.value)) throw new Error('still asks for the saved one') })()`] }]),
+  // 45 waiting: more is shown, and one far down is answered.
+  ['questions-more-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [
+    press('Show more'), `new Promise((r) => setTimeout(r, 1500))`, press('Show more'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { const n = document.querySelectorAll('article').length; if (n !== 45) throw new Error(n + ' shown, not 45'); if (document.body.innerText.includes('Show more')) throw new Error('still offers more') })()`,
+    `(() => { const all = [...document.querySelectorAll('article')]; [...all[40].querySelectorAll('button')].find((b) => b.textContent === 'Answer').click() })()`,
+    type('Far down.'), press('Send answer'), `new Promise((r) => setTimeout(r, 2000))`,
+    `(() => { for (const words of ['44 questions to answer', 'Answered (31)', 'Far down.', 'Your answer is saved.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }],
   // Answered by somebody else first: what was written is still there after looking at the other list.
   ['questions-kept-1440', 'overtaken', LAPTOP, { path: '/instructor/questions', full: true, steps: [
     `(async () => { const t = document.querySelector('textarea'); await fetch('${DB}/rest/v1/lesson_questions?id=eq.' + t.id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Theirs.', answered_at: 'now' }) }); t.focus() })()`,
