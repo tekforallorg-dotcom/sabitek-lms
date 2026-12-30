@@ -9,7 +9,10 @@ export async function respond(what: string, answer: () => Promise<unknown>): Pro
   try {
     return NextResponse.json(await answer(), { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
-    if (error instanceof HomeError) return NextResponse.json({ error: error.message }, { status: error.status })
+    if (error instanceof HomeError) {
+      const { message, status, code } = error
+      return NextResponse.json({ error: message, ...(code && { code }) }, { status })
+    }
     console.error(`${what} error:`, error)
     return NextResponse.json({ error: `Failed to load ${what}` }, { status: 500 })
   }

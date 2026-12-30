@@ -1,7 +1,8 @@
-import { NextRequest } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import type { User } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { ApiErrors } from '@/lib/api-response'
+import { ACCOUNT_CLOSED } from '@/lib/api-refusals'
 
 function extractBearer(header: string | null): string | null {
   if (!header) return null
@@ -72,7 +73,10 @@ export async function requireActiveUser(
     console.error('account lookup failed:', error.message)
     return { error: ApiErrors.internal('Could not check your account') }
   }
-  if (account?.status !== 'active') return { error: ApiErrors.forbidden('This account is not active') }
+  if (account?.status !== 'active') {
+    // The code tells the browser this is about the person, not about one course.
+    return { error: NextResponse.json({ error: 'This account is not active', code: ACCOUNT_CLOSED }, { status: 403 }) }
+  }
   return { userId: user.id, isSuperAdmin: account.is_super_admin === true }
 }
 

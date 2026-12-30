@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { requireActiveUser } from '@/lib/api-auth'
 import { loadCourseList } from '@/lib/instructor-home/load.server'
 
 interface Step {
@@ -28,14 +29,9 @@ function allRead<T extends { error?: { message: string } | null }[]>(results: [.
  */
 export async function GET(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization') || ''
-    const token = authHeader.replace(/^Bearer\s+/i, '')
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const { data: userData, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !userData?.user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-    const userId = userData.user.id
+    const auth = await requireActiveUser(request)
+    if ('error' in auth) return auth.error
+    const { userId } = auth
     const persona = new URL(request.url).searchParams.get('persona') || 'learner'
 
     let steps: Step[] = []

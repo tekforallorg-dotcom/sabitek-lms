@@ -1,9 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireActiveUser } from '@/lib/api-auth'
+import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { notify } from '@/lib/notifications'
 
-/** Instructor answers a lesson question; the asker gets notified. */
+/**
+ * Instructor answers a lesson question; the asker gets notified.
+ *
+ * Whose question it is follows from the lesson it was asked in. Until that has
+ * been checked, nothing about the person who asked is read. The first answer
+ * stands: a second one, from another tab or another person, is told so and
+ * changes nothing.
+ */
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireActiveUser(request)
@@ -18,33 +26,54 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Keep answers under 3000 characters' }, { status: 400 })
     }
 
-    const { data: q, error: readError } = await supabaseAdmin
+    const { data: question, error: readError } = await supabaseAdmin
       .from('lesson_questions')
-      .select('id, user_id, lesson_id, course_id, courses(instructor_id, title, slug), lessons(title, slug)')
+      .select('id, lessons(title, slug, courses(instructor_id, slug))')
       .eq('id', questionId)
       .maybeSingle()
     if (readError) throw new Error(readError.message)
-    if (!q) return NextResponse.json({ error: 'Question not found' }, { status: 404 })
-    if (q.courses?.instructor_id !== userId && !isSuperAdmin) {
-      return NextResponse.json({ error: 'Not your course' }, { status: 403 })
+    if (!question) return NextResponse.json({ error: 'Question not found' }, { status: 404 })
+    const { lessons: lesson } = question
+    if (lesson?.courses?.instructor_id !== userId && !isSuperAdmin) {
+      return NextResponse.json({ error: 'Not your course', code: COURSE_REFUSED }, { status: 403 })
     }
 
-    const { error: updateError } = await supabaseAdmin
+    // In one step, so that of two answers sent together only one is written.
+    const { data: written, error: writeError } = await supabaseAdmin
       .from('lesson_questions')
       .update({ answer: answer.trim(), answered_by: userId, answered_at: new Date().toISOString() })
       .eq('id', questionId)
-    if (updateError) {
-      return NextResponse.json({ error: 'Failed to save answer' }, { status: 500 })
+      .is('answer', null)
+      .select('user_id, answered_at')
+    if (writeError) throw new Error(writeError.message)
+
+    if (!written || written.length === 0) {
+      const { data: standing, error } = await supabaseAdmin
+        .from('lesson_questions')
+        .select('answer, answered_at')
+        .eq('id', questionId)
+        .maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!standing?.answer) return NextResponse.json({ error: 'Question not found' }, { status: 404 })
+      return NextResponse.json(
+        {
+          error: 'Already answered',
+          code: ALREADY_ANSWERED,
+          answer: standing.answer,
+          answeredAt: standing.answered_at,
+        },
+        { status: 409 }
+      )
     }
 
-    notify(q.user_id, {
+    notify(written[0].user_id, {
       type: 'system',
       title: 'Your instructor answered your question',
-      body: `On "${q.lessons?.title || 'a lesson'}"`,
-      href: `/courses/${q.courses?.slug}/lessons/${q.lessons?.slug}`,
+      body: `On "${lesson?.title || 'a lesson'}"`,
+      href: `/courses/${lesson?.courses?.slug}/lessons/${lesson?.slug}`,
     })
 
-    return NextResponse.json({ answered: true })
+    return NextResponse.json({ answered: true, answeredAt: written[0].answered_at })
   } catch (error) {
     console.error('answer question error:', error)
     return NextResponse.json({ error: 'Failed to answer' }, { status: 500 })

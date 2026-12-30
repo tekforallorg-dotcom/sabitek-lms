@@ -4,6 +4,7 @@ import { checkCourseAccess } from '@/lib/course-access'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
 import { instructorSteps } from '@/lib/onboarding/instructor-steps'
+import { COURSE_REFUSED } from '@/lib/api-refusals'
 import { recentChanges } from './changes'
 import { readAll } from './paging'
 import { summariseQuiz, type AttemptRow } from './quiz-summary'
@@ -41,7 +42,8 @@ export interface Viewer {
 export class HomeError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 403 | 404
+    readonly status: 400 | 403 | 404,
+    readonly code?: string
   ) {
     super(message)
   }
@@ -118,62 +120,69 @@ async function courseFor(viewer: Viewer, courseId: string): Promise<CourseRow> {
     await supabaseAdmin.from('courses').select(COURSE_COLUMNS).eq('id', courseId).maybeSingle()
   ) as unknown as CourseRow | null
   if (!course) throw new HomeError('Course not found', 404)
-  if (course.instructor_id !== viewer.userId && !viewer.isSuperAdmin) throw new HomeError('Not your course', 403)
+  if (course.instructor_id !== viewer.userId && !viewer.isSuperAdmin) {
+    throw new HomeError('Not your course', 403, COURSE_REFUSED)
+  }
   return course
 }
 
+/** Newest first. */
 async function coursesOf(viewer: Viewer): Promise<CourseRow[]> {
-  return must(
-    await supabaseAdmin
-      .from('courses')
-      .select(COURSE_COLUMNS)
-      .eq('instructor_id', viewer.userId)
-      .order('created_at', { ascending: false })
-  ) as unknown as CourseRow[]
+  const rows = await readAll((options) =>
+    supabaseAdmin.from('courses').select(COURSE_COLUMNS, options).eq('instructor_id', viewer.userId)
+  )
+  return (rows as CourseRow[]).sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
 }
 
 /** Everybody who is a learner on one course. The register, and nothing outside it, is about these people. */
 const enrolmentsOf = (course: CourseRow) =>
-  readAll((from, to, first) =>
+  readAll((options) =>
     supabaseAdmin
       .from('course_enrollments')
-      .select('user_id, enrolled_at, users!inner(full_name, status)', first ? { count: 'exact' } : undefined)
+      .select('id, user_id, enrolled_at, users!inner(full_name, status)', options)
       .eq('course_id', course.id)
       .neq('user_id', course.instructor_id)
       .neq('users.status', DELETED)
-      .order('id')
-      .range(from, to)
   )
 
-/** Questions from learners, still without an answer. */
-const waitingQuestions = (courseIds: string[], instructorId: string) =>
+/**
+ * Questions from learners, for counting. A question belongs to the teacher of
+ * the LESSON it was asked in. Its own course_id is not used anywhere: the
+ * database lets the person asking write any course there. Somebody who has
+ * since left the course has still asked, so enrolment is not looked at.
+ */
+const countQuestions = (courseIds: string[], instructorId: string) =>
   supabaseAdmin
     .from('lesson_questions')
-    .select('id, users!lesson_questions_user_id_fkey!inner(status)', { count: 'exact', head: true })
-    .in('course_id', courseIds)
-    .is('answer', null)
+    .select('id, lessons!inner(course_id), users!lesson_questions_user_id_fkey!inner(status)', {
+      count: 'exact',
+      head: true,
+    })
+    .in('lessons.course_id', courseIds)
     .neq('user_id', instructorId)
     .neq('users.status', DELETED)
-    .then(mustCount)
+
+/** The ones still without an answer. */
+const waitingQuestions = (courseIds: string[], instructorId: string) =>
+  countQuestions(courseIds, instructorId).is('answer', null).then(mustCount)
 
 /** How many enrolments per course are not learners: deleted accounts, and the instructor's own. */
 async function notLearners(courseIds: string[], instructorId: string): Promise<Map<string, number>> {
   const [deleted, own] = await Promise.all([
-    readAll((from, to, first) =>
+    readAll((options) =>
       supabaseAdmin
         .from('course_enrollments')
-        .select('course_id, user_id, users!inner(status)', first ? { count: 'exact' } : undefined)
+        .select('id, course_id, user_id, users!inner(status)', options)
         .in('course_id', courseIds)
         .eq('users.status', DELETED)
-        .order('id')
-        .range(from, to)
     ),
-    supabaseAdmin
-      .from('course_enrollments')
-      .select('course_id, user_id')
-      .in('course_id', courseIds)
-      .eq('user_id', instructorId)
-      .then(mustRows),
+    readAll((options) =>
+      supabaseAdmin
+        .from('course_enrollments')
+        .select('id, course_id, user_id', options)
+        .in('course_id', courseIds)
+        .eq('user_id', instructorId)
+    ),
   ])
   const people = new Map<string, Set<string>>()
   for (const { course_id, user_id } of [...deleted, ...own]) {
@@ -288,55 +297,56 @@ async function wordsFor(institutionId: string | null): Promise<{ one: string; ma
  * sorted (the two columns are separate in the database and can disagree).
  */
 async function readCourse(row: CourseRow): Promise<HomeSelected> {
-  const [lessonRows, moduleRows, quizRows, enrolmentRows, words, asked, completions, passes, misses] = await Promise.all([
-    supabaseAdmin.from('lessons').select('id, title, lesson_order, module_id').eq('course_id', row.id).then(mustRows),
-    supabaseAdmin.from('modules').select('id, title, order_index').eq('course_id', row.id).then(mustRows),
-    supabaseAdmin
-      .from('quizzes')
-      .select('lesson_id, pass_percentage, questions, lessons!inner(course_id)')
-      .eq('lessons.course_id', row.id)
-      .then(mustRows),
+  const [lessonRows, moduleRows, quizRows, enrolments, words, asked, completions, passes, misses] = await Promise.all([
+    readAll((options) =>
+      supabaseAdmin.from('lessons').select('id, title, lesson_order, module_id', options).eq('course_id', row.id)
+    ),
+    readAll((options) =>
+      supabaseAdmin.from('modules').select('id, title, order_index', options).eq('course_id', row.id)
+    ),
+    readAll((options) =>
+      supabaseAdmin
+        .from('quizzes')
+        .select('id, lesson_id, pass_percentage, questions, lessons!inner(course_id)', options)
+        .eq('lessons.course_id', row.id)
+    ),
     enrolmentsOf(row),
     wordsFor(row.institution_id),
     supabaseAdmin
       .from('lesson_questions')
-      .select('user_id, lesson_id, created_at, users!lesson_questions_user_id_fkey!inner(full_name, status)', {
-        count: 'exact',
-      })
-      .eq('course_id', row.id)
+      .select(
+        `user_id, lesson_id, created_at, lessons!inner(course_id),
+         users!lesson_questions_user_id_fkey!inner(full_name, status)`,
+        { count: 'exact' }
+      )
+      .eq('lessons.course_id', row.id)
       .is('answer', null)
       .neq('user_id', row.instructor_id)
       .neq('users.status', DELETED)
       .order('created_at', { ascending: false })
       .limit(RECENT_QUESTIONS),
-    readAll((from, to, first) =>
+    readAll((options) =>
       supabaseAdmin
         .from('user_progress')
-        .select('user_id, lesson_id, completed_at', first ? { count: 'exact' } : undefined)
+        .select('id, user_id, lesson_id, completed_at', options)
         .eq('course_id', row.id)
         .not('completed_at', 'is', null)
-        .order('id')
-        .range(from, to)
     ),
     // Passes and misses separately: a pass is needed with its date, a miss
     // only as "tried", and the two are read side by side.
-    readAll((from, to, first) =>
+    readAll((options) =>
       supabaseAdmin
         .from('quiz_attempts')
-        .select('user_id, lesson_id, created_at', first ? { count: 'exact' } : undefined)
+        .select('id, user_id, lesson_id, created_at', options)
         .eq('course_id', row.id)
         .eq('passed', true)
-        .order('id')
-        .range(from, to)
     ),
-    readAll((from, to, first) =>
+    readAll((options) =>
       supabaseAdmin
         .from('quiz_attempts')
-        .select('user_id, lesson_id', first ? { count: 'exact' } : undefined)
+        .select('id, user_id, lesson_id', options)
         .eq('course_id', row.id)
         .eq('passed', false)
-        .order('id')
-        .range(from, to)
     ),
   ])
   const questions = mustCount(asked)
@@ -344,8 +354,6 @@ async function readCourse(row: CourseRow): Promise<HomeSelected> {
 
   const sequence = buildLessonSequence(lessonRows, moduleRows)
   const indexOf = new Map(sequence.map((lesson, i) => [lesson.id, i]))
-  // Rows can shift between pages while people enrol: each person once.
-  const enrolments = [...new Map(enrolmentRows.map((e) => [e.user_id, e])).values()]
 
   const passMarks = new Map<string, number>()
   for (const quiz of quizRows) {
@@ -487,22 +495,23 @@ export async function loadLearnerDetail(viewer: Viewer, courseId: string, learne
   if (!enrolment) throw new HomeError('Not on this course', 404)
 
   const [lessons, completed, attempts, behind] = await Promise.all([
-    supabaseAdmin.from('lessons').select('id').eq('course_id', courseId).then(mustRows),
-    supabaseAdmin
-      .from('user_progress')
-      .select('lesson_id, completed_at')
-      .eq('course_id', courseId)
-      .eq('user_id', learnerId)
-      .not('completed_at', 'is', null)
-      .then(mustRows),
-    readAll((from, to, first) =>
+    readAll((options) =>
+      supabaseAdmin.from('lessons').select('id', options).eq('course_id', courseId)
+    ),
+    readAll((options) =>
       supabaseAdmin
-        .from('quiz_attempts')
-        .select('lesson_id, score_percentage, passed, created_at', first ? { count: 'exact' } : undefined)
+        .from('user_progress')
+        .select('id, lesson_id, completed_at', options)
         .eq('course_id', courseId)
         .eq('user_id', learnerId)
-        .order('id')
-        .range(from, to)
+        .not('completed_at', 'is', null)
+    ),
+    readAll((options) =>
+        supabaseAdmin
+          .from('quiz_attempts')
+          .select('id, lesson_id, score_percentage, passed, created_at', options)
+          .eq('course_id', courseId)
+          .eq('user_id', learnerId)
     ),
     behindInProgramme(learnerId, courseId),
   ])
@@ -551,14 +560,12 @@ export async function loadLessonDetail(viewer: Viewer, courseId: string, lessonI
       .limit(1)
       .then(mustRows),
     enrolmentsOf(course),
-    readAll<AttemptRow>((from, to, first) =>
+    readAll<AttemptRow & { id: string }>((options) =>
       supabaseAdmin
         .from('quiz_attempts')
-        .select('user_id, score_percentage, passed, answers, created_at', first ? { count: 'exact' } : undefined)
+        .select('id, user_id, score_percentage, passed, answers, created_at', options)
         .eq('course_id', courseId)
         .eq('lesson_id', lessonId)
-        .order('id')
-        .range(from, to)
     ),
   ])
   const learners = new Set(enrolments.map((e) => e.user_id))
@@ -573,12 +580,13 @@ const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/
 
 /**
  * The questions inbox, a page at a time, from the database: the unanswered
- * ones first asked first, or the answered ones last answered first. One course,
+ * ones first asked first, or the answered ones last asked first. One course,
  * or all of the instructor's own.
  *
- * A page starts after the last question the browser has, not at a row number:
- * answering takes questions out of the unanswered list, and counting rows would
- * then skip as many as were just answered.
+ * Both lists go by when the question was asked, the one date every question
+ * has (`answered_at` can be missing). A page starts after the last question the
+ * browser has, not at a row number: answering takes questions out of the
+ * unanswered list, and counting rows would then skip as many as were answered.
  */
 export async function loadInbox(
   viewer: Viewer,
@@ -589,14 +597,14 @@ export async function loadInbox(
   if (courseIds.length === 0) return { questions: [], waiting: 0, answered: 0, after: null }
   const instructorId = course?.instructor_id ?? viewer.userId
 
-  const by = answered ? 'answered_at' : 'created_at'
   let page = supabaseAdmin
     .from('lesson_questions')
     .select(
-      `id, question, answer, answered_at, created_at, course_id, courses(title), lessons(title),
+      `id, question, answer, answered_at, created_at,
+       lessons!inner(title, course_id, courses!inner(title)),
        users!lesson_questions_user_id_fkey!inner(full_name, status)`
     )
-    .in('course_id', courseIds)
+    .in('lessons.course_id', courseIds)
     .neq('user_id', instructorId)
     .neq('users.status', DELETED)
   page = answered ? page.not('answer', 'is', null) : page.is('answer', null)
@@ -604,24 +612,17 @@ export async function loadInbox(
     const [at, id] = after.split('~')
     if (!TIMESTAMP.test(at) || !UUID.test(id ?? '')) throw new HomeError('Not a place in the list', 400)
     const past = answered ? 'lt' : 'gt'
-    page = page.or(`${by}.${past}."${at}",and(${by}.eq."${at}",id.${past}.${id})`)
+    page = page.or(`created_at.${past}."${at}",and(created_at.eq."${at}",id.${past}.${id})`)
   }
 
   const [rows, waiting, done] = await Promise.all([
     page
-      .order(by, { ascending: !answered })
+      .order('created_at', { ascending: !answered })
       .order('id', { ascending: !answered })
       .limit(INBOX_PAGE + 1)
       .then(mustRows),
     waitingQuestions(courseIds, instructorId),
-    supabaseAdmin
-      .from('lesson_questions')
-      .select('id, users!lesson_questions_user_id_fkey!inner(status)', { count: 'exact', head: true })
-      .in('course_id', courseIds)
-      .not('answer', 'is', null)
-      .neq('user_id', instructorId)
-      .neq('users.status', DELETED)
-      .then(mustCount),
+    countQuestions(courseIds, instructorId).not('answer', 'is', null).then(mustCount),
   ])
 
   const shown = rows.slice(0, INBOX_PAGE)
@@ -632,13 +633,13 @@ export async function loadInbox(
       question: row.question,
       askedAt: row.created_at,
       name: showName(row.users.full_name),
-      course: { id: row.course_id, title: row.courses?.title ?? 'Course' },
-      lesson: row.lessons?.title ?? 'Lesson',
+      course: { id: row.lessons.course_id ?? '', title: row.lessons.courses.title },
+      lesson: row.lessons.title,
       answer: row.answer,
       answeredAt: row.answered_at,
     })),
     waiting,
     answered: done,
-    after: rows.length > INBOX_PAGE && last ? `${last[by]}~${last.id}` : null,
+    after: rows.length > INBOX_PAGE && last ? `${last.created_at}~${last.id}` : null,
   }
 }
