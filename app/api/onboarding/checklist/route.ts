@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { instructorSteps } from '@/lib/onboarding/instructor-steps'
+import { loadCourseList } from '@/lib/instructor-home/load.server'
 
 interface Step {
   key: string
@@ -8,6 +8,16 @@ interface Step {
   description: string
   href: string
   done: boolean
+}
+
+/**
+ * The results of several reads, or an error if any of them failed. A count that
+ * could not be read is not 0: it would tell somebody to do again what they have
+ * already done.
+ */
+function allRead<T extends { error?: { message: string } | null }[]>(results: [...T]): [...T] {
+  for (const { error } of results) if (error) throw new Error(error.message)
+  return results
 }
 
 /**
@@ -31,14 +41,14 @@ export async function GET(request: NextRequest) {
     let steps: Step[] = []
 
     if (persona === 'learner') {
-      const [profileRes, enrollRes, cohortRes, progressRes, quizRes, streakRes] = await Promise.all([
-        supabaseAdmin.from('users').select('full_name').eq('id', userId).single(),
+      const [profileRes, enrollRes, cohortRes, progressRes, quizRes, streakRes] = allRead(await Promise.all([
+        supabaseAdmin.from('users').select('full_name').eq('id', userId).maybeSingle(),
         supabaseAdmin.from('course_enrollments').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabaseAdmin.from('cohort_members').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'active'),
         supabaseAdmin.from('user_progress').select('id', { count: 'exact', head: true }).eq('user_id', userId).not('completed_at', 'is', null),
         supabaseAdmin.from('quiz_attempts').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('passed', true),
         supabaseAdmin.from('study_streaks').select('user_id').eq('user_id', userId).maybeSingle(),
-      ])
+      ]))
       steps = [
         {
           key: 'profile',
@@ -77,65 +87,38 @@ export async function GET(request: NextRequest) {
         },
       ]
     } else if (persona === 'instructor') {
-      const { data: myCourses } = await supabaseAdmin
-        .from('courses')
-        .select('id, status')
-        .eq('instructor_id', userId)
-      const courseIds = (myCourses || []).map((c) => c.id)
-      const [lessonsRes, enrollRes] = await Promise.all([
-        courseIds.length > 0
-          ? supabaseAdmin.from('lessons').select('id', { count: 'exact', head: true }).in('course_id', courseIds)
-          : Promise.resolve({ count: 0 } as any),
-        courseIds.length > 0
-          ? supabaseAdmin.from('course_enrollments').select('id', { count: 'exact', head: true }).in('course_id', courseIds)
-          : Promise.resolve({ count: 0 } as any),
-      ])
-      let quizCount = 0
-      if (courseIds.length > 0) {
-        const { data: lessonRows } = await supabaseAdmin.from('lessons').select('id').in('course_id', courseIds)
-        const lessonIds = (lessonRows || []).map((l) => l.id)
-        if (lessonIds.length > 0) {
-          const { count } = await supabaseAdmin
-            .from('quizzes')
-            .select('id', { count: 'exact', head: true })
-            .in('lesson_id', lessonIds)
-          quizCount = count ?? 0
-        }
-      }
-      steps = instructorSteps({
-        courses: courseIds.length,
-        lessons: lessonsRes.count ?? 0,
-        quizzes: quizCount,
-        published: (myCourses || []).filter((c) => c.status === 'published').length,
-        learners: enrollRes.count ?? 0,
-      })
+      // The same steps, worked out from the same rows, as the instructor's pages.
+      const { setup } = await loadCourseList({ userId, isSuperAdmin: false })
+      if (!setup) throw new Error('The instructor steps could not be counted')
+      steps = setup
     } else if (persona === 'institution') {
-      const { data: membership } = await supabaseAdmin
+      const { data: membership, error: membershipError } = await supabaseAdmin
         .from('institution_members')
         .select('institution_id')
         .eq('user_id', userId)
         .eq('status', 'active')
         .limit(1)
         .maybeSingle()
+      if (membershipError) throw new Error(membershipError.message)
       const instId = membership?.institution_id
       if (!instId) {
         return NextResponse.json({ steps: [], completed: 0, total: 0 })
       }
-      const [instRes, membersRes, invitesRes, programsRes] = await Promise.all([
+      const [instRes, membersRes, invitesRes, programsRes] = allRead(await Promise.all([
         supabaseAdmin.from('institutions').select('logo_url').eq('id', instId).single(),
         supabaseAdmin.from('institution_members').select('id', { count: 'exact', head: true }).eq('institution_id', instId),
         supabaseAdmin.from('institution_invites').select('id', { count: 'exact', head: true }).eq('institution_id', instId),
         supabaseAdmin.from('programs').select('id').eq('institution_id', instId),
-      ])
+      ]))
       const programIds = (programsRes.data || []).map((p) => p.id)
-      const [attachRes, cohortRes2] = await Promise.all([
+      const [attachRes, cohortRes2] = allRead(await Promise.all([
         programIds.length > 0
           ? supabaseAdmin.from('program_courses').select('id', { count: 'exact', head: true }).in('program_id', programIds)
           : Promise.resolve({ count: 0 } as any),
         programIds.length > 0
           ? supabaseAdmin.from('cohorts').select('id', { count: 'exact', head: true }).in('program_id', programIds)
           : Promise.resolve({ count: 0 } as any),
-      ])
+      ]))
       steps = [
         {
           key: 'brand',

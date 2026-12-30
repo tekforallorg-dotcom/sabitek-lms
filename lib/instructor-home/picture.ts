@@ -68,8 +68,10 @@ export function drawClass(
   rows.forEach((learner, r) => {
     const { next, states } = learner
     if (next >= 0 && row >= 3) ahead += `M${round(next * pitch)} ${r * row + row / 2}H${round(lessons * pitch - (pitch - width))}`
-    for (let c = Math.max(next, 0); c < lessons; c++) {
-      if (states[c] === 'r') retry[side[r]] += rect(c * pitch + Math.min(8, width * 0.14), r * row + top, tick, stroke)
+    // One tick, at the learner's place. An older gap further on is marked in
+    // their own row of the register.
+    if (next >= 0 && states[next] === 'r') {
+      retry[side[r]] += rect(next * pitch + Math.min(8, width * 0.14), r * row + top, tick, stroke)
     }
   })
 

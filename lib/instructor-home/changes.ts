@@ -4,7 +4,7 @@ import type { HomeChange } from './types'
  * Recent changes on one course, from rows that are really there: enrolments,
  * lesson completions and unanswered questions.
  *
- * A class that joins together is one line, and so is one learner's work on one
+ * A group that joins together is one line, and so is one learner's work on one
  * day, so a busy morning does not push everything else off the page.
  */
 
@@ -14,8 +14,11 @@ export interface ChangeFacts {
   completions: { user: string; lesson: number; at: string }[]
   questions: { user: string; lesson: number; at: string }[]
   nameOf: (user: string) => string
-  /** Learners who have finished every lesson. */
-  finished: Set<string>
+  /**
+   * When each learner who has finished met their last requirement. That is a
+   * quiz pass as often as a lesson, and can be months after the last lesson.
+   */
+  finished: Map<string, string>
 }
 
 /** The day in Lagos, where the schools are, not wherever the server is. */
@@ -36,9 +39,13 @@ export function recentChanges(facts: ChangeFacts, limit = 6): HomeChange[] {
     changes.push({ kind: 'joined', at, name: facts.nameOf(users[0]), count: users.length })
   }
 
+  for (const [user, at] of facts.finished) changes.push({ kind: 'finished', at, name: facts.nameOf(user) })
+
   const work = new Map<string, { user: string; at: string; lesson: number; count: number }>()
-  const lastWork = new Map<string, string>()
   for (const { user, lesson, at } of facts.completions) {
+    const finishedAt = facts.finished.get(user)
+    // The day somebody finished is told once, as finishing.
+    if (finishedAt && dayOf(finishedAt) === dayOf(at)) continue
     const key = `${user} ${dayOf(at)}`
     const day = work.get(key) ?? { user, at, lesson, count: 0 }
     day.count++
@@ -47,12 +54,9 @@ export function recentChanges(facts: ChangeFacts, limit = 6): HomeChange[] {
       day.lesson = lesson
     }
     work.set(key, day)
-    if (at > (lastWork.get(user) ?? '')) lastWork.set(user, at)
   }
   for (const { user, at, lesson, count } of work.values()) {
-    const name = facts.nameOf(user)
-    if (facts.finished.has(user) && lastWork.get(user) === at) changes.push({ kind: 'finished', at, name })
-    else changes.push({ kind: 'completed', at, name, lesson, count })
+    changes.push({ kind: 'completed', at, name: facts.nameOf(user), lesson, count })
   }
 
   for (const { user, lesson, at } of facts.questions) {

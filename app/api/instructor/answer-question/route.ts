@@ -1,16 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { requireActiveUser } from '@/lib/api-auth'
 import { notify } from '@/lib/notifications'
 
 /** Instructor answers a lesson question; the asker gets notified. */
 export async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization') || ''
-    const token = authHeader.replace(/^Bearer\s+/i, '')
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const { data: userData } = await supabaseAdmin.auth.getUser(token)
-    if (!userData?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const userId = userData.user.id
+    const auth = await requireActiveUser(request)
+    if ('error' in auth) return auth.error
+    const { userId, isSuperAdmin } = auth
 
     const { questionId, answer } = (await request.json()) as { questionId?: string; answer?: string }
     if (!questionId || !answer?.trim()) {
@@ -20,15 +18,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Keep answers under 3000 characters' }, { status: 400 })
     }
 
-    const { data: q } = await supabaseAdmin
+    const { data: q, error: readError } = await supabaseAdmin
       .from('lesson_questions')
       .select('id, user_id, lesson_id, course_id, courses(instructor_id, title, slug), lessons(title, slug)')
       .eq('id', questionId)
-      .single()
+      .maybeSingle()
+    if (readError) throw new Error(readError.message)
     if (!q) return NextResponse.json({ error: 'Question not found' }, { status: 404 })
-    if ((q as any).courses?.instructor_id !== userId) {
-      const { data: me } = await supabaseAdmin.from('users').select('is_super_admin').eq('id', userId).single()
-      if (!me?.is_super_admin) return NextResponse.json({ error: 'Not your course' }, { status: 403 })
+    if (q.courses?.instructor_id !== userId && !isSuperAdmin) {
+      return NextResponse.json({ error: 'Not your course' }, { status: 403 })
     }
 
     const { error: updateError } = await supabaseAdmin
@@ -42,8 +40,8 @@ export async function POST(request: NextRequest) {
     notify(q.user_id, {
       type: 'system',
       title: 'Your instructor answered your question',
-      body: `On "${(q as any).lessons?.title || 'a lesson'}"`,
-      href: `/courses/${(q as any).courses?.slug}/lessons/${(q as any).lessons?.slug}`,
+      body: `On "${q.lessons?.title || 'a lesson'}"`,
+      href: `/courses/${q.courses?.slug}/lessons/${q.lessons?.slug}`,
     })
 
     return NextResponse.json({ answered: true })

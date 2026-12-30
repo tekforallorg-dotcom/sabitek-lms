@@ -1,20 +1,24 @@
 /**
- * What GET /api/instructor/home sends to the page, already reduced to what the
- * page draws. Shared by the route, the page and the tests.
+ * What the instructor routes send to the pages, already reduced to what the
+ * pages draw. Shared by the routes, the pages and the tests.
  */
 
 /**
- * One learner at one lesson, as a single letter, so a class of 400 with 24
+ * One learner at one lesson, as a single letter, so a course of 400 with 24
  * lessons travels as 400 short strings.
  *
  *   d  done      lesson completed, and its quiz (if it has one) passed
  *   r  retry     quiz attempted, pass still required
- *   o  open      open to the learner now
+ *   o  open      open to the learner, with something still to do
  *   l  locked    an earlier lesson or quiz comes first
+ *
+ * A learner can have more than one r or o: a quiz added to a lesson they had
+ * already completed leaves a gap behind them. Their PLACE is only ever one of
+ * these, the first (see `next`), and every count is made from the place.
  */
 export type LessonState = 'd' | 'r' | 'o' | 'l'
 
-export type CourseStatus = 'draft' | 'published' | 'archived'
+export type CourseStatus = 'draft' | 'published' | 'unpublished' | 'archived'
 
 export interface HomeCourse {
   id: string
@@ -23,7 +27,8 @@ export interface HomeCourse {
   status: CourseStatus
   createdAt: string | null
   lessons: number
-  learners: number
+  /** Null when it could not be counted. Never 0 for "unknown". */
+  learners: number | null
 }
 
 export interface HomeLesson {
@@ -40,7 +45,10 @@ export interface HomeLearner {
   name: string
   /** One LessonState letter per lesson, in course order. */
   states: string
-  /** Lesson index the learner has to do next, or -1 when everything is done. */
+  /**
+   * The learner's one place on the course: the first lesson with something
+   * still to do, or -1 when everything is done.
+   */
   next: number
   /** The next step is a quiz: the lesson itself is already completed. */
   quizOnly: boolean
@@ -73,11 +81,16 @@ export interface SetupStep {
   done: boolean
 }
 
-export interface InstructorHome {
+/** What the menu, the search and the course list need. No learner is in it. */
+export interface CourseList {
   courses: HomeCourse[]
-  /** Unanswered questions across all of the instructor's courses. */
-  questions: number
-  setup: SetupStep[]
+  /** Unanswered questions across all of the instructor's courses; null when they could not be counted. */
+  questions: number | null
+  /** Null when the steps could not be worked out. */
+  setup: SetupStep[] | null
+}
+
+export interface InstructorHome extends CourseList {
   /** Null only when the instructor has no course at all. */
   selected: HomeSelected | null
 }
@@ -87,19 +100,46 @@ export interface LearnerDetail {
   joined: string | null
   completed: { lesson: string; at: string }[]
   attempts: { lesson: string; score: number; passed: boolean; at: string }[]
+  /** The course that comes first in the learner's programme, while it still locks this one. */
+  behind: string | null
 }
 
-/** One lesson's quiz results. Attempts and people are counted separately. */
+/** One lesson's quiz results, for the learners in the register. */
 export interface LessonDetail {
   attempts: number
   people: number
   peoplePassed: number
   averageScore: number | null
+  /** When the quiz was last saved. Answers given before that are not counted per question. */
+  changedAt: string | null
+  /** How many of the attempts the figures per question are counted from. */
+  counted: number
   questions: {
     text: string
-    /** Answers recorded, one for each attempt that included the question. */
+    /** Answers recorded, one for each counted attempt that included the question. */
     answers: number
     correct: number
     people: number
   }[]
+}
+
+export interface InboxQuestion {
+  id: string
+  question: string
+  askedAt: string
+  name: string
+  course: { id: string; title: string }
+  /** Title of the lesson it was asked in. */
+  lesson: string
+  answer: string | null
+  answeredAt: string | null
+}
+
+/** A page of the questions inbox. */
+export interface Inbox {
+  questions: InboxQuestion[]
+  waiting: number
+  answered: number
+  /** Send this back to get the page after this one; null on the last page. */
+  after: string | null
 }

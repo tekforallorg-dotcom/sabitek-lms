@@ -4,14 +4,14 @@
  * Supabase answers at most 1,000 rows to one request and says nothing about
  * the rest, so 400 learners on a 24-lesson course would quietly lose most of
  * their completions. This asks for the first page with an exact count, then
- * for the remaining pages a few at a time.
+ * for all the remaining pages together, a few at a time.
  *
  * The query must be ordered by something unique (its id), or pages can overlap.
  * It throws when any page fails: half a class must never be drawn as a class.
  */
 
 export const PAGE_ROWS = 1000
-const AT_ONCE = 5
+const AT_ONCE = 8
 
 interface Page<T> {
   data: T[] | null

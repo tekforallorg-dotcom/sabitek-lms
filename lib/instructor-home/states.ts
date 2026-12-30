@@ -56,28 +56,36 @@ export function lessonStates(
   return { states, next, quizOnly: next >= 0 && facts.completed.has(sequence[next].id) }
 }
 
-export const isDone = (learner: HomeLearner, lesson: number) => learner.states[lesson] === 'd'
-export const isRetry = (learner: HomeLearner, lesson: number) => learner.states[lesson] === 'r'
-export const isReady = (learner: HomeLearner, lesson: number) => learner.states[lesson] === 'o'
-/** At this lesson now: ready to begin, or needing another try at its quiz. */
-export const isWaiting = (learner: HomeLearner, lesson: number) =>
-  isRetry(learner, lesson) || isReady(learner, lesson)
-export const isEarlier = (learner: HomeLearner, lesson: number) => learner.states[lesson] === 'l'
+/**
+ * Where a learner stands seen from one lesson. All of these come from the
+ * learner's one place, so at any lesson everybody is in exactly one group, and
+ * nobody is waiting at two lessons.
+ */
+const place = (learner: HomeLearner) => (learner.next < 0 ? Number.MAX_SAFE_INTEGER : learner.next)
+
+export const isRetrying = (learner: HomeLearner) => learner.next >= 0 && learner.states[learner.next] === 'r'
+/** Past this lesson: it, and everything before it, is done. */
+export const isPast = (learner: HomeLearner, lesson: number) => place(learner) > lesson
+/** This lesson is the learner's place. */
+export const isWaiting = (learner: HomeLearner, lesson: number) => learner.next === lesson
+export const isRetry = (learner: HomeLearner, lesson: number) => isWaiting(learner, lesson) && isRetrying(learner)
+export const isReady = (learner: HomeLearner, lesson: number) => isWaiting(learner, lesson) && !isRetrying(learner)
+export const isEarlier = (learner: HomeLearner, lesson: number) => place(learner) < lesson
 
 export type RegisterFilter = 'all' | 'done' | 'retry' | 'ready' | 'waiting' | 'earlier'
 
-/** The filters under the class shape. Every learner is in exactly one of done, retry, ready, earlier. */
+/** The filters over the register. Every learner is in exactly one of done, retry, ready, earlier. */
 export const FILTERS: Record<RegisterFilter, (learner: HomeLearner, lesson: number) => boolean> = {
   all: () => true,
-  done: isDone,
+  done: isPast,
   retry: isRetry,
   ready: isReady,
   waiting: isWaiting,
   earlier: isEarlier,
 }
 
-export interface ClassSurvey {
-  /** Per lesson: learners done, needing another try, ready to begin, still on an earlier lesson. */
+export interface CourseSurvey {
+  /** Per lesson: learners past it, needing another try, ready to begin, still on an earlier lesson. */
   done: number[]
   retry: number[]
   ready: number[]
@@ -86,18 +94,21 @@ export interface ClassSurvey {
   finished: number
 }
 
-export function surveyClass(learners: HomeLearner[], lessonCount: number): ClassSurvey {
+export function surveyCourse(learners: HomeLearner[], lessonCount: number): CourseSurvey {
   const row = () => new Array<number>(lessonCount).fill(0)
-  const survey: ClassSurvey = { done: row(), retry: row(), ready: row(), earlier: row(), finished: 0 }
-  const bucket: Record<string, number[]> = {
-    d: survey.done,
-    r: survey.retry,
-    o: survey.ready,
-    l: survey.earlier,
-  }
+  const survey: CourseSurvey = { done: row(), retry: row(), ready: row(), earlier: row(), finished: 0 }
   for (const learner of learners) {
     if (lessonCount > 0 && learner.next < 0) survey.finished++
-    for (let i = 0; i < lessonCount; i++) bucket[learner.states[i]][i]++
+    for (let i = 0; i < lessonCount; i++) {
+      const group = isPast(learner, i)
+        ? survey.done
+        : isEarlier(learner, i)
+          ? survey.earlier
+          : isRetrying(learner)
+            ? survey.retry
+            : survey.ready
+      group[i]++
+    }
   }
   return survey
 }
@@ -116,18 +127,17 @@ const count = (states: string, letter: LessonState) => {
 }
 
 /**
- * The class shape: furthest on at the top, so the ends of the strokes make one
+ * The shape of the class: furthest on at the top, so the ends of the strokes make one
  * edge. Learners at the same place are grouped by what they need, then by name.
  */
 export function sortByProgress(learners: HomeLearner[]): HomeLearner[] {
-  const reach = (l: HomeLearner) => (l.next < 0 ? Number.MAX_SAFE_INTEGER : l.next)
   return learners
-    .map((learner) => ({ learner, reach: reach(learner), done: count(learner.states, 'd') }))
+    .map((learner) => ({ learner, place: place(learner), done: count(learner.states, 'd') }))
     .sort(
       (a, b) =>
-        b.reach - a.reach ||
+        b.place - a.place ||
+        Number(isRetrying(b.learner)) - Number(isRetrying(a.learner)) ||
         b.done - a.done ||
-        Number(isRetry(b.learner, b.reach)) - Number(isRetry(a.learner, a.reach)) ||
         byName.compare(a.learner.name, b.learner.name)
     )
     .map((row) => row.learner)
@@ -137,15 +147,24 @@ export function sortByProgress(learners: HomeLearner[]): HomeLearner[] {
 export function nextStep(learner: HomeLearner): string {
   if (learner.next < 0) return 'Course complete'
   const number = learner.next + 1
-  if (isRetry(learner, learner.next)) return `Retry quiz ${number}`
+  if (isRetrying(learner)) return `Retry quiz ${number}`
   return learner.quizOnly ? `Quiz ${number}` : `Lesson ${number}`
 }
 
-export const STATE_WORDS: Record<LessonState, string> = {
-  d: 'completed',
-  r: 'needs another try at the quiz',
-  o: 'ready to begin',
-  l: 'not open yet',
+const STATE_WORDS: Record<LessonState, string> = {
+  d: 'Completed',
+  r: 'Needs another try at the quiz',
+  o: 'Ready to begin',
+  l: 'Not open yet',
+}
+
+/** One learner's mark at one lesson, in words. */
+export function stateInWords(learner: HomeLearner, lesson: number): string {
+  const state = learner.states[lesson] as LessonState
+  // An open lesson that is not simply next has been completed already: its
+  // quiz came later and has not been tried.
+  const quizLeft = state === 'o' && (lesson !== learner.next || learner.quizOnly)
+  return quizLeft ? 'Lesson completed, quiz still to do' : STATE_WORDS[state]
 }
 
 /**

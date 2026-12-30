@@ -1,4 +1,4 @@
-import { surveyClass, type RegisterFilter } from './states'
+import { surveyCourse, type RegisterFilter } from './states'
 import type { HomeSelected, InstructorHome } from './types'
 
 /**
@@ -7,12 +7,16 @@ import type { HomeSelected, InstructorHome } from './types'
  *
  * The first of these that is true wins:
  *   1. learners have asked questions nobody has answered
- *   2. learners have tried a quiz and not passed it yet
- *   3. learners are waiting at a lesson (the one with the most of them)
- *   4. everyone has finished
- *   5. the course is published and nobody has joined
- *   6. the course is still being written
- *   7. there is no course at all
+ *   2. learners are waiting at a lesson. The sentence is about the lesson with
+ *      the most of them, always: if some there need another try at the quiz it
+ *      says so, and if not it says how many are there. Somebody retrying
+ *      elsewhere is amber in the register and is not the headline.
+ *   3. everyone has finished
+ *   4. nobody has joined
+ *   5. there is no course at all
+ *
+ * The course link is offered only while the course is published: to anybody
+ * new it is a page that does not exist otherwise.
  */
 
 export type HomeAction =
@@ -42,8 +46,7 @@ function largest(values: number[]): number {
   return best
 }
 
-export function homeSentence(home: Pick<InstructorHome, 'courses' | 'selected'>): HomeSentence {
-  const { selected } = home
+export function homeSentence(selected: InstructorHome['selected']): HomeSentence {
   if (!selected) {
     return {
       sentence: 'Create your first course.',
@@ -56,18 +59,30 @@ export function homeSentence(home: Pick<InstructorHome, 'courses' | 'selected'>)
   return courseSentence(selected)
 }
 
+/** Sharing for a published course; the true reason and the builder for any other. */
+function unshared(course: HomeSelected['course'], many: string): Pick<HomeSentence, 'support' | 'button' | 'action'> {
+  const open = { button: 'Open the course', action: { kind: 'write' } as const }
+  switch (course.status) {
+    case 'published':
+      return {
+        support: `Send the link to bring in ${many}. Their progress is drawn here lesson by lesson.`,
+        button: 'Copy the course link',
+        action: { kind: 'share' },
+      }
+    case 'draft':
+      return { support: `It is still a draft, so new ${many} cannot find it.`, ...open }
+    case 'unpublished':
+      return { support: `New ${many} cannot find it until you publish it again.`, ...open }
+    case 'archived':
+      return { support: `New ${many} cannot find it while it is archived.`, ...open }
+  }
+}
+
 function courseSentence({ course, words, lessons, learners, questions }: HomeSelected): HomeSentence {
   const people = (n: number) => plural(n, words.one, words.many)
-  const survey = surveyClass(learners, lessons.length)
+  const survey = surveyCourse(learners, lessons.length)
   const waiting = survey.retry.map((n, i) => n + survey.ready[i])
-  const crowded = largest(waiting)
-  // The opening belongs where most learners wait. If somebody there needs
-  // another try, the sentence is about that lesson too, so the two agree.
-  const retryAt = crowded >= 0 && survey.retry[crowded] > 0 ? crowded : largest(survey.retry)
-  const about = (i: number) => {
-    const { title, passMark } = lessons[i]
-    return passMark === null ? title : `${title} · Pass mark ${passMark}%`
-  }
+  const lesson = largest(waiting)
 
   if (questions > 0) {
     return {
@@ -78,34 +93,22 @@ function courseSentence({ course, words, lessons, learners, questions }: HomeSel
       support: `Your answer is shown to every ${words.one} in the lesson.`,
       button: questions === 1 ? 'Answer the question' : 'Answer questions',
       action: { kind: 'questions' },
-      lesson: retryAt >= 0 ? retryAt : crowded,
+      lesson,
     }
   }
 
-  if (retryAt >= 0) {
-    const n = survey.retry[retryAt]
+  if (lesson >= 0) {
+    const { title, passMark } = lessons[lesson]
+    const retry = survey.retry[lesson]
+    const n = retry || waiting[lesson]
     return {
-      sentence: `${people(n)} ${n === 1 ? 'needs' : 'need'} another try at lesson ${retryAt + 1}.`,
-      support: about(retryAt),
+      sentence: retry
+        ? `${people(n)} ${n === 1 ? 'needs' : 'need'} another try at lesson ${lesson + 1}.`
+        : `${people(n)} ${n === 1 ? 'is' : 'are'} on lesson ${lesson + 1}.`,
+      support: passMark === null ? title : `${title} · Pass mark ${passMark}%`,
       button: `See ${people(n)}`,
-      action: { kind: 'filter', filter: 'retry', lesson: retryAt },
-      lesson: retryAt,
-    }
-  }
-
-  if (crowded >= 0) {
-    // No start is recorded, only completions, so the sentence does not claim
-    // that somebody has or has not opened the lesson.
-    const n = waiting[crowded]
-    return {
-      sentence:
-        crowded === 0
-          ? `${people(n)} ${n === 1 ? 'has' : 'have'} not finished lesson 1 yet.`
-          : `${people(n)} ${n === 1 ? 'is' : 'are'} on lesson ${crowded + 1}.`,
-      support: about(crowded),
-      button: `See ${people(n)}`,
-      action: { kind: 'filter', filter: 'waiting', lesson: crowded },
-      lesson: crowded,
+      action: { kind: 'filter', filter: retry ? 'retry' : 'waiting', lesson },
+      lesson,
     }
   }
 
@@ -115,31 +118,18 @@ function courseSentence({ course, words, lessons, learners, questions }: HomeSel
         learners.length === 1
           ? `Your only ${words.one} has finished this course.`
           : `All ${learners.length} ${words.many} have finished this course.`,
-      support: `Share the link to bring in more ${words.many}.`,
-      button: 'Copy the course link',
-      action: { kind: 'share' },
+      ...unshared(course, words.many),
       lesson: -1,
     }
   }
 
-  if (course.status === 'published' && lessons.length > 0) {
-    return {
-      sentence: 'No one has joined yet.',
-      support: `Send the course link to your ${words.many}. Their progress is drawn here lesson by lesson.`,
-      button: 'Copy the course link',
-      action: { kind: 'share' },
-      lesson: -1,
-    }
-  }
-
-  if (course.status === 'archived') {
-    return {
-      sentence: `${course.title} is archived.`,
-      support: `New ${words.many} cannot find it while it is archived.`,
-      button: 'Open the course',
-      action: { kind: 'write' },
-      lesson: -1,
-    }
+  if (lessons.length > 0 && course.status !== 'draft') {
+    const sentence = {
+      published: 'No one has joined yet.',
+      unpublished: `${course.title} is not published.`,
+      archived: `${course.title} is archived.`,
+    }[course.status]
+    return { sentence, ...unshared(course, words.many), lesson: -1 }
   }
 
   return {
