@@ -123,6 +123,9 @@ export function createHomeStore({ request, storage }: Deps) {
     }
   }
 
+  /** A list on its way that will be used when it comes. */
+  const listIsComing = () => list.asking && list.latest > listFrom
+
   /** Nothing on its way may be used, and nothing is held. */
   function empty() {
     listFrom = list.latest = register.latest = ++asked
@@ -178,6 +181,14 @@ export function createHomeStore({ request, storage }: Deps) {
     set({ ...answer, listStatus: 'ready', refusals: snapshot.refusals + (lost ? 1 : 0) })
   }
 
+  /** The newest list does not have the course on screen, or the one being opened: another is asked for. */
+  function leaveUnlisted() {
+    const shown = snapshot.selected?.course.id ?? snapshot.opening
+    if (!shown || isListed(shown)) return
+    set({ selected: null, opening: null, status: 'loading' })
+    loadRegister(null)
+  }
+
   function refused(refusal: Refusal, courseId: string | null) {
     set({ refusals: snapshot.refusals + 1 })
     if (refusal === 'course' && courseId) forgetCourse(courseId)
@@ -207,11 +218,7 @@ export function createHomeStore({ request, storage }: Deps) {
       return
     }
     takeList(answer, mine)
-    const shown = snapshot.selected?.course.id ?? snapshot.opening
-    if (shown && !isListed(shown)) {
-      set({ selected: null, opening: null, status: 'loading' })
-      loadRegister(null)
-    }
+    leaveUnlisted()
   }
 
   async function loadRegister(courseId: string | null): Promise<void> {
@@ -231,11 +238,18 @@ export function createHomeStore({ request, storage }: Deps) {
     if (during !== visit) return
     if (mine === register.latest) register.asking = false
     if (refusal) return refused(refusal, courseId)
-    if (mine !== register.latest) return
+    if (mine !== register.latest) {
+      // Another course is wanted by now, but the list that came with this one can still be the newest.
+      if (answer && mine > listFrom) {
+        takeList({ courses: answer.courses, questions: answer.questions, setup: answer.setup }, mine)
+        leaveUnlisted()
+      }
+      return
+    }
     if (!answer) {
       set({ status: 'failed' })
-      // The courses do not wait for the learners.
-      if (snapshot.listStatus !== 'ready' && !list.asking) loadList()
+      // The courses load by themselves then: one may have been added or taken away.
+      if (!listIsComing()) loadList()
       return
     }
     const { selected, ...newList } = answer
@@ -268,9 +282,10 @@ export function createHomeStore({ request, storage }: Deps) {
 
   /** Whatever is on its way was counted before the change that calls this: ask again. */
   function askAgainForWhatIsComing() {
+    const listToo = listIsComing()
     listFrom = ++asked
     if (register.asking) loadRegister(register.about)
-    else if (list.asking) loadList()
+    else if (listToo) loadList()
   }
 
   return {

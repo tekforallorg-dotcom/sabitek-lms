@@ -31,7 +31,16 @@ const SHOTS = [
   ['failing-1440', 'failing', LAPTOP], ['halfway-1440', 'halfway', LAPTOP, { full: true }], ['halfway-other-1440', 'halfway', LAPTOP, { full: true, steps: [`(() => { const s = document.querySelector('#pupils').parentElement.querySelector('select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, [...s.options].find((o) => o.text === 'Basic science').value); s.dispatchEvent(new Event('change', { bubbles: true })) })()`], settle: 2500 }], ['home-320', 'class45', [320, 700], { full: true }], ['home-1024-list', 'class45', [1024, 768], { full: true }], ['suspended-1440', 'suspended', LAPTOP],
   ['questions-some-1440', 'questions', LAPTOP, { path: '/instructor/questions' }], ['questions-some-390', 'questions', PHONE, { path: '/instructor/questions' }],
   ['questions-none-1440', 'empty', LAPTOP, { path: '/instructor/questions' }], ['questions-many-1440', 'inbox', LAPTOP, { path: '/instructor/questions' }],
-  ['questions-late-1440', 'overtaken', LAPTOP, { path: '/instructor/questions', full: true, steps: [`fetch('${DB}/rest/v1/lesson_questions?id=eq.' + document.querySelector('textarea').id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Yes. Seven slices of a loaf cut in six is one loaf and one slice more.', answered_at: 'now' }) })`, `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer')], settle: 2000 }],
+  // An old bookmark for somebody else's course: asked at most once, and all of theirs is shown.
+  ['questions-notmine-1440', 'questions', LAPTOP, { path: '/instructor/questions', steps: [
+    `fetch('${DB}/rest/v1/courses?select=id&limit=1').then((r) => r.json()).then(([c]) => { location.href = '/instructor/questions?course=' + c.id })`,
+    `new Promise((r) => setTimeout(r, 5000))`,
+    `(() => { const n = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/instructor/questions')).length; if (n > 3) throw new Error('asked ' + n + ' times'); if (!document.body.innerText.includes('3 questions to answer')) throw new Error('their own are not shown') })()`] }],
+  // Answered by somebody else first: what was written is still there after looking at the other list.
+  ['questions-kept-1440', 'overtaken', LAPTOP, { path: '/instructor/questions', full: true, steps: [
+    `(async () => { const t = document.querySelector('textarea'); await fetch('${DB}/rest/v1/lesson_questions?id=eq.' + t.id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Theirs.', answered_at: 'now' }) }); t.focus() })()`,
+    type('What I wrote myself.'), press('Send answer'), press('Answered'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { for (const words of ['Theirs.', 'What I wrote myself.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }],
   ['questions-sent-1440', 'sending', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 2000 }],
 ]
 

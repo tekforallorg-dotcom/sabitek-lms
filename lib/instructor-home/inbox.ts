@@ -47,9 +47,23 @@ function withCounts(held: HeldInbox, { waiting, answered }: Pick<Inbox, 'waiting
   return { ...held, answered, waiting: Math.max(waiting, shown) }
 }
 
-/** Written text is let go once there is an answer. Signed out or refused, it is kept for its writer. */
-export const draftIsSpent = (outcome: 'sent' | 'too-late' | 'refused' | 'failed') =>
-  outcome === 'sent' || outcome === 'too-late'
+/** Written text is let go only once it is saved, or by its writer. After somebody else's answer it is theirs to copy. */
+export const draftIsSpent = (outcome: 'sent' | 'too-late' | 'refused' | 'failed') => outcome === 'sent'
+
+/**
+ * Reads the inbox again from the start, as far as it is held: a question on the
+ * third page can have been answered elsewhere as well as one on the first.
+ */
+export async function readAgain(held: HeldInbox, read: (after: string | null) => Promise<Inbox>): Promise<Inbox> {
+  const open = held.questions.filter((question) => question.answer === null && !question.gone)
+  const furthest = open[open.length - 1]
+  let all = await read(null)
+  while (furthest && all.after && !before(furthest, all.questions[all.questions.length - 1])) {
+    const next = await read(all.after)
+    all = { ...next, questions: [...all.questions, ...next.questions] }
+  }
+  return all
+}
 
 /** The next page. `counts`: whether the figures that came with it may be used. */
 export function addPage(held: HeldInbox | null, page: Inbox, counts = true): HeldInbox {
@@ -64,7 +78,7 @@ const before = (a: InboxQuestion, b: InboxQuestion) =>
   a.askedAt < b.askedAt || (a.askedAt === b.askedAt && a.id <= b.id)
 
 /**
- * The first page read again. A question that was held when it was asked for,
+ * The inbox read again. A question that was held when it was asked for,
  * stands inside what the page covers and is not on it, has been answered or
  * removed somewhere else: it goes, unless `writing` says something is being
  * written to it.
@@ -86,7 +100,7 @@ function withoutAnswered(held: HeldInbox, page: Inbox, asOf: Set<string>, writin
 }
 
 /**
- * The first page read again, for its counts and for what has been answered
+ * The inbox read again, for its counts and for what has been answered
  * elsewhere (`asOf`: what was held when it was asked for). When everything had been shown and
  * more are waiting now, those were asked since: they are added, or the way to
  * them is, so no question is counted that cannot be reached.

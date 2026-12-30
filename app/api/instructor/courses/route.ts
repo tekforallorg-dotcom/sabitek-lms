@@ -4,7 +4,7 @@ import { loadCourseList } from '@/lib/instructor-home/load.server'
 import { respond } from '@/lib/instructor-home/respond.server'
 
 /**
- * The instructor's courses, for the course list, the menu and the search. Its
+ * The instructor's courses, for the course cards and the choice of course. Its
  * own route, so that a register that cannot be read never stands between an
  * instructor and their courses.
  */

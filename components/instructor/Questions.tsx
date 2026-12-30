@@ -17,11 +17,13 @@ import {
   addPage,
   answersOnTheWay,
   draftIsSpent,
+  readAgain,
   recounted,
   type HeldInbox,
   type HeldQuestion,
 } from '@/lib/instructor-home/inbox'
 import { shortDate } from '@/lib/instructor-home/dates'
+import type { HomeCourse } from '@/lib/instructor-home/types'
 import { initials } from '@/lib/instructor-home/plain'
 import { redButton } from './Welcome'
 
@@ -39,7 +41,10 @@ export default function Questions() {
   const { courses, listStatus, refusals } = useHome()
   const params = useSearchParams()
   const pathname = usePathname()
-  const courseId = params.get('course')
+  const asked = params.get('course')
+  // A course that is not on their list is not asked about: an old bookmark, or
+  // one that has gone to somebody else.
+  const courseId = asked && (!courses || courses.some((course) => course.id === asked)) ? asked : null
   const answered = params.get('show') === 'answered'
 
   useEffect(() => {
@@ -56,6 +61,20 @@ export default function Questions() {
     [pathname]
   )
 
+  // Kept here and not in the list below, which a refusal takes off the page.
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
+  const leaveCourse = (refused: string) => {
+    if (here.current && new URLSearchParams(window.location.search).get('course') === refused) {
+      show({ course: null, answered })
+    }
+  }
+
   if (listStatus === 'denied') {
     return (
       <Page>
@@ -69,10 +88,6 @@ export default function Questions() {
     { value: '', text: 'All courses' },
     ...(courses ?? []).map((course) => ({ value: course.id, text: course.title })),
   ]
-  // A super admin can come here from a course that is not in their own list.
-  if (courseId && !options.some((option) => option.value === courseId)) {
-    options.push({ value: courseId, text: 'This course' })
-  }
 
   return (
     <Page>
@@ -112,7 +127,8 @@ export default function Questions() {
           courseId={courseId}
           answered={answered}
           onAnswered={(next) => show({ course: courseId, answered: next })}
-          onRefused={() => show({ course: null, answered })}
+          courses={listStatus === 'ready' ? courses : null}
+          onRefused={leaveCourse}
         />
       )}
     </Page>
@@ -139,13 +155,16 @@ function Opening() {
 function List({
   courseId,
   answered,
+  courses,
   onAnswered,
   onRefused,
 }: {
   courseId: string | null
+  /** The newest list, or null when there is none to go by. */
+  courses: HomeCourse[] | null
   answered: boolean
   onAnswered: (answered: boolean) => void
-  onRefused: () => void
+  onRefused: (courseId: string) => void
 }) {
   const { user } = useAuth()
   const [inbox, setInbox] = useState<HeldInbox | null>(null)
@@ -170,6 +189,7 @@ function List({
 
   const load = useCallback(
     async (after: string | null) => {
+      const visit = homeStore.visit()
       const countsHold = onTheWay.mark()
       try {
         const page = await fetchInbox(courseId, answered, after)
@@ -178,12 +198,12 @@ function List({
         setInbox((held) => addPage(after ? held : null, page, counts))
         setState('ready')
       } catch (error) {
-        if (!here.current) return
         const problem = error instanceof RequestError ? error : null
-        // This course is not theirs, or not there: the page shows what is.
+        // This course is not theirs, or not there: the page shows what is. By
+        // now the refusal has usually taken this list away already.
         if (courseId && problem && (problem.refusal === 'course' || [400, 404].includes(problem.status))) {
-          refused.current()
-        } else {
+          if (homeStore.visit() === visit) refused.current(courseId)
+        } else if (here.current) {
           setState('failed')
         }
       }
@@ -194,6 +214,21 @@ function List({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- set when the answer arrives
     load(null)
   }, [load])
+
+  // A question of a course that is not on the newest list is not shown. The
+  // list may be the older of the two, so it is asked for again; if the course is
+  // still not on it, the inbox is.
+  const unlisted = (question: HeldQuestion) =>
+    !courseId && !!courses && !courses.some((course) => course.id === question.course.id)
+  const stranger = inbox?.questions.find(unlisted)?.course.id ?? null
+  const checked = useRef(new Map<string, number>())
+  useEffect(() => {
+    if (!stranger) return
+    const times = checked.current.get(stranger) ?? 0
+    checked.current.set(stranger, times + 1)
+    if (times === 0) homeStore.reload('list')
+    else if (times === 1) load(null)
+  }, [stranger, courses, load])
 
   const again = (after: string | null) => {
     setState('loading')
@@ -215,7 +250,8 @@ function List({
     return <Opening />
   }
 
-  const waiting = inbox.questions.filter((question) => !question.answer && !question.gone)
+  const listed = inbox.questions.filter((question) => !unlisted(question))
+  const waiting = listed.filter((question) => !question.answer && !question.gone)
   const open = chosen === undefined ? waiting[0]?.id : chosen
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
@@ -224,7 +260,8 @@ function List({
     const asOf = new Set(inbox.questions.map((question) => question.id))
     const writing = (id: string) => !!drafts.get(`${user?.id} ${id}`)?.trim()
     try {
-      const page = await fetchInbox(courseId, answered, null)
+      const page = await readAgain(inbox, (after) => fetchInbox(courseId, answered, after))
+      if (!here.current) return
       // Another answer has gone out since: its own recount follows.
       if (countsHold()) setInbox((held) => recounted(held, page, asOf, writing))
     } catch {
@@ -271,9 +308,9 @@ function List({
         </div>
       )}
 
-      {inbox.questions.length > 0 && (
+      {listed.length > 0 && (
         <ul className="mt-6 space-y-4">
-          {inbox.questions.map((question) => (
+          {listed.map((question) => (
             <li key={question.id}>
               <Question
                 question={question}
@@ -366,6 +403,11 @@ function Question({
     pressed.current = false
   }, [open])
 
+  const discard = () => {
+    drafts.delete(draftKey)
+    setText('')
+  }
+
   const send = async (event: React.FormEvent) => {
     event.preventDefault()
     if (sending) return
@@ -410,30 +452,24 @@ function Question({
           <div className="mt-4 space-y-2 whitespace-pre-wrap rounded-xl bg-gray-50 p-4 text-base text-gray-900">
             <p>{answer}</p>
             {outcome ? (
-              <>
-                <Outcome outcome={outcome} />
-                {outcome === 'too-late' && text.trim() && <Kept text={text} />}
-              </>
+              <Outcome outcome={outcome} />
             ) : (
               <p className="text-base text-gray-600">Answered{answeredAt ? ` ${onDate(answeredAt)}` : ''}</p>
             )}
+            {text.trim() && text.trim() !== answer && <Kept text={text} onDiscard={discard} />}
           </div>
         ) : question.gone ? (
           <div className="mt-4 space-y-2 rounded-xl bg-gray-50 p-4 text-base text-gray-900">
             <p className="font-medium text-amber-700">
               This question has been answered or removed somewhere else.
             </p>
-            <Kept text={text} />
-            <button
-              type="button"
-              className={textButton}
-              onClick={() => {
-                drafts.delete(draftKey)
+            <Kept
+              text={text}
+              onDiscard={() => {
+                discard()
                 onDiscard()
               }}
-            >
-              Remove it from this list
-            </button>
+            />
           </div>
         ) : open ? (
           <form className="mt-4" onSubmit={send}>
@@ -486,13 +522,16 @@ function Question({
   )
 }
 
-/** What somebody wrote and did not get to send: theirs to copy. */
-function Kept({ text }: { text: string }) {
+/** What somebody wrote and did not get to send: theirs to copy, and to let go. */
+function Kept({ text, onDiscard }: { text: string; onDiscard: () => void }) {
   return (
-    <>
-      <p className="text-gray-600">You wrote this. You can copy it:</p>
+    <div className="border-t border-gray-200 pt-2">
+      <p className="text-gray-600">You wrote this, and it was not sent. You can copy it:</p>
       <p className="whitespace-pre-wrap">{text}</p>
-    </>
+      <button type="button" className={textButton} onClick={onDiscard}>
+        Delete what I wrote
+      </button>
+    </div>
   )
 }
 

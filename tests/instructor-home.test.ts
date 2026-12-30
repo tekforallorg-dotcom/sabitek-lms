@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
-import { addAnswer, addPage, answersOnTheWay, draftIsSpent, recounted } from '@/lib/instructor-home/inbox'
+import { addAnswer, addPage, answersOnTheWay, draftIsSpent, readAgain, recounted } from '@/lib/instructor-home/inbox'
 import { coverFor } from '@/lib/instructor-home/covers'
 import { greeting, initials, inUseFirst, plainLead, plainLearner } from '@/lib/instructor-home/plain'
 import { buildLessonSequence, lessonStates, mostRetried } from '@/lib/instructor-home/states'
@@ -312,6 +312,36 @@ describe('what is held on the Questions page', () => {
     expect(after?.questions.map(({ id }) => id)).toEqual(['q2', 'q3'])
   })
 
+  it('finds what was answered elsewhere beyond the first page', async () => {
+    // As reproduced in review: 23 waiting, one far down answered in another tab.
+    const all = Array.from({ length: 23 }, (_, i) => i + 101)
+    const read = (waiting: number[]) => {
+      const calls: (string | null)[] = []
+      return {
+        calls,
+        page: async (after: string | null) => {
+          calls.push(after)
+          const from = after ? waiting.findIndex((n) => n > Number(after)) : 0
+          const part = waiting.slice(from, from + 20)
+          const more = from + 20 < waiting.length
+          return page(part, more ? String(part[part.length - 1]) : null, { waiting: waiting.length, answered: 23 - waiting.length })
+        },
+      }
+    }
+    const first = read(all)
+    const held = addPage(addPage(null, await first.page(null)), await first.page('120'))
+    const mine = addAnswer(held, 'q123', sent('Mine'))!
+    const later = read(all.filter((n) => n !== 122 && n !== 123))
+    const again = await readAgain(mine, later.page)
+    expect(later.calls).toEqual([null, '120'])
+    const after = recounted(mine, again, new Set(mine.questions.map(({ id }) => id)))
+    expect(after).toMatchObject({ waiting: 21, answered: 2 })
+    // One page held, one page read.
+    const short = read(all)
+    await readAgain(addPage(null, await short.page(null)), short.page)
+    expect(short.calls).toEqual([null, null])
+  })
+
   it('does not drop a question that stands after what the page covers', () => {
     const held = addPage(addPage(null, page([1, 2], 'two')), page([3, 4], null))
     const after = recounted(held, page([1, 2], 'two'), new Set(['q1', 'q2', 'q3', 'q4']))
@@ -367,8 +397,8 @@ describe('what is held on the Questions page', () => {
     expect(recounted(all, page([2], 'two', { waiting: 2, answered: 1 }))?.after).toBeNull()
   })
 
-  it('keeps what was written until there is an answer', () => {
-    expect((['sent', 'too-late', 'refused', 'failed'] as const).filter(draftIsSpent)).toEqual(['sent', 'too-late'])
+  it('keeps what was written until it is saved, also when somebody else answered first', () => {
+    expect((['sent', 'too-late', 'refused', 'failed'] as const).filter(draftIsSpent)).toEqual(['sent'])
   })
 })
 
@@ -638,6 +668,7 @@ describe('the browser’s copy', () => {
       expect(store.getSnapshot().courses?.map(({ id }) => id)).toEqual(['c2'])
       // It asks for one of theirs instead, and a fault there brings nothing back.
       await slow.answer('/home', reply(500))
+      await slow.answer('/courses', reply(200, { ...listOnly, courses: [course({ id: 'c2' })] }))
       expect(store.getSnapshot()).toMatchObject({ selected: null, status: 'failed' })
       expect(slow.waiting).toEqual([])
     }
@@ -667,6 +698,50 @@ describe('the browser’s copy', () => {
     await settle()
     await settle()
     expect(store.getSnapshot()).toMatchObject({ courses: [], selected: null, status: 'failed', listStatus: 'failed' })
+  })
+
+  it('uses the list of an answer that is no longer wanted, when it is the newest', async () => {
+    // As reproduced in review: c1 is given away, c2 chosen and c1 again at once.
+    const { store, answer } = await openBoth()
+    store.choose('c1')
+    await answer('c1', reply(200, homeFor('c1')))
+    store.choose('c2')
+    store.choose('c1')
+    await answer('c2', reply(200, { ...homeFor('c2'), courses: [course({ id: 'c2' })] }))
+    expect(names(store)).toEqual([])
+    await answer('c1', reply(500))
+    expect(names(store)).toEqual([])
+  })
+
+  it('is never left waiting for a list that will not be used', async () => {
+    // As reproduced in review: the only course is refused while an older list
+    // is on its way, and the register asked for instead fails.
+    const slow = slowServer()
+    const store = createHomeStore({ request: slow.request, storage: () => null })
+    store.start('mariam')
+    store.reload('register')
+    await slow.answer('/home', reply(200, { ...homeFor('c1'), courses: [course({ id: 'c1' })] }))
+    store.reload('list')
+    store.reload('register')
+    await slow.answer('c1', notTheirCourse())
+    await slow.answer('/home', reply(500))
+    await slow.answer('/courses', reply(200, { ...listOnly, courses: [course({ id: 'c1' })] }))
+    expect(store.getSnapshot()).toMatchObject({ courses: [], listStatus: 'loading' })
+    await slow.answer('/courses', reply(200, { ...listOnly, courses: [] }))
+    expect(store.getSnapshot()).toMatchObject({ courses: [], listStatus: 'ready' })
+    expect(slow.waiting).toEqual([])
+  })
+
+  it('asks for the courses by themselves when a register fails, though it has a list', async () => {
+    const deps = server()
+    deps.on.register = () => reply(200, { courses: [], questions: 0, setup: [], selected: null })
+    const store = await signIn(deps)
+    deps.on.register = () => reply(500)
+    store.reload('register')
+    await settle()
+    await settle()
+    expect(store.getSnapshot()).toMatchObject({ status: 'failed', listStatus: 'ready' })
+    expect(store.getSnapshot().courses).toHaveLength(2)
   })
 
   it('sends every request as the person it is for', async () => {
