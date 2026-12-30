@@ -36,6 +36,15 @@ const SHOTS = [
     `fetch('${DB}/rest/v1/courses?select=id&limit=1').then((r) => r.json()).then(([c]) => { location.href = '/instructor/questions?course=' + c.id })`,
     `new Promise((r) => setTimeout(r, 5000))`,
     `(() => { const n = performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/instructor/questions')).length; if (n > 3) throw new Error('asked ' + n + ' times'); if (!document.body.innerText.includes('3 questions to answer')) throw new Error('their own are not shown') })()`] }],
+  // Sent, and the other list opened before it is saved ("early": saved after that
+  // list is read; "late": saved before, and heard of after).
+  ...['early', 'late'].map((who) => [`questions-${who}-1440`, who, LAPTOP, { path: '/instructor/questions', steps: [
+    `(() => { const real = window.fetch; const wait = () => new Promise((r) => setTimeout(r, 2500)); window.fetch = async (...a) => { const slow = String(a[0]).includes('answer-question'); if (slow && ${who === 'early'}) await wait(); const res = await real(...a); if (slow && ${who === 'late'}) await wait(); return res } })()`,
+    `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer'), press('Answered'),
+    `new Promise((r) => setTimeout(r, 4500))`,
+    `(() => { for (const words of ['To answer (2)', 'Answered (1)', 'Yes, it can.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`,
+    press('To answer'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { if (!document.body.innerText.includes('2 questions to answer') || [...document.querySelectorAll('textarea')].some((t) => t.value)) throw new Error('still asks for the saved one') })()`] }]),
   // Answered by somebody else first: what was written is still there after looking at the other list.
   ['questions-kept-1440', 'overtaken', LAPTOP, { path: '/instructor/questions', full: true, steps: [
     `(async () => { const t = document.querySelector('textarea'); await fetch('${DB}/rest/v1/lesson_questions?id=eq.' + t.id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Theirs.', answered_at: 'now' }) }); t.focus() })()`,

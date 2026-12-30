@@ -69,6 +69,12 @@ export default function Questions() {
       here.current = false
     }
   }, [])
+  // Answers that came in after the list they were sent from had gone (another tab
+  // or course was chosen): the list there now was read before them, and is read again.
+  const [lateAnswers, setLateAnswers] = useState(0)
+  const answeredLate = (visit: number) => {
+    if (here.current && homeStore.visit() === visit) setLateAnswers((n) => n + 1)
+  }
   const leaveCourse = (refused: string) => {
     if (here.current && new URLSearchParams(window.location.search).get('course') === refused) {
       show({ course: null, answered })
@@ -127,7 +133,10 @@ export default function Questions() {
           courseId={courseId}
           answered={answered}
           onAnswered={(next) => show({ course: courseId, answered: next })}
-          courses={listStatus === 'ready' ? courses : null}
+          courses={courses}
+          listIsNew={listStatus === 'ready'}
+          lateAnswers={lateAnswers}
+          onAnsweredLate={answeredLate}
           onRefused={leaveCourse}
         />
       )}
@@ -156,12 +165,19 @@ function List({
   courseId,
   answered,
   courses,
+  listIsNew,
+  lateAnswers,
   onAnswered,
+  onAnsweredLate,
   onRefused,
 }: {
   courseId: string | null
-  /** The newest list, or null when there is none to go by. */
   courses: HomeCourse[] | null
+  /** False when `courses` could not be read again: some may be missing from it. */
+  listIsNew: boolean
+  /** Goes up when an answer sent from an earlier list has come in. */
+  lateAnswers: number
+  onAnsweredLate: (visit: number) => void
   answered: boolean
   onAnswered: (answered: boolean) => void
   onRefused: (courseId: string) => void
@@ -187,13 +203,16 @@ function List({
     }
   }, [])
 
+  // Only the newest reading of the inbox is used.
+  const reading = useRef(0)
   const load = useCallback(
     async (after: string | null) => {
+      const mine = ++reading.current
       const visit = homeStore.visit()
       const countsHold = onTheWay.mark()
       try {
         const page = await fetchInbox(courseId, answered, after)
-        if (!here.current) return
+        if (!here.current || mine !== reading.current) return
         const counts = countsHold()
         setInbox((held) => addPage(after ? held : null, page, counts))
         setState('ready')
@@ -203,7 +222,7 @@ function List({
         // now the refusal has usually taken this list away already.
         if (courseId && problem && (problem.refusal === 'course' || [400, 404].includes(problem.status))) {
           if (homeStore.visit() === visit) refused.current(courseId)
-        } else if (here.current) {
+        } else if (here.current && mine === reading.current) {
           setState('failed')
         }
       }
@@ -213,19 +232,26 @@ function List({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- set when the answer arrives
     load(null)
-  }, [load])
+  }, [load, lateAnswers])
 
   // A question of a course that is not on the newest list is not shown. The
   // list may be the older of the two, so it is asked for again; if the course is
   // still not on it, the inbox is.
+  // Once left out it stays out until a list has it, whatever fails meanwhile.
+  const [leftOut, setLeftOut] = useState<string[]>([])
   const unlisted = (question: HeldQuestion) =>
-    !courseId && !!courses && !courses.some((course) => course.id === question.course.id)
+    !courseId &&
+    !!courses &&
+    !courses.some((course) => course.id === question.course.id) &&
+    (listIsNew || leftOut.includes(question.course.id))
   const stranger = inbox?.questions.find(unlisted)?.course.id ?? null
   const checked = useRef(new Map<string, number>())
   useEffect(() => {
     if (!stranger) return
     const times = checked.current.get(stranger) ?? 0
     checked.current.set(stranger, times + 1)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- remembered from the newest list
+    setLeftOut((ids) => (ids.includes(stranger) ? ids : [...ids, stranger]))
     if (times === 0) homeStore.reload('list')
     else if (times === 1) load(null)
   }, [stranger, courses, load])
@@ -257,11 +283,15 @@ function List({
 
   const recount = async () => {
     const countsHold = onTheWay.mark()
+    const mine = reading.current
     const asOf = new Set(inbox.questions.map((question) => question.id))
     const writing = (id: string) => !!drafts.get(`${user?.id} ${id}`)?.trim()
     try {
-      const page = await readAgain(inbox, (after) => fetchInbox(courseId, answered, after))
-      if (!here.current) return
+      const page = await readAgain(inbox, async (after) => {
+        if (!here.current) throw new Error('This list has gone')
+        return fetchInbox(courseId, answered, after)
+      })
+      if (!here.current || mine !== reading.current) return
       // Another answer has gone out since: its own recount follows.
       if (countsHold()) setInbox((held) => recounted(held, page, asOf, writing))
     } catch {
@@ -270,10 +300,14 @@ function List({
   }
 
   const send = async ({ id, course }: HeldQuestion, text: string): Promise<AnswerResult> => {
+    const visit = homeStore.visit()
     onTheWay.sending()
     const result = await sendAnswer(id, course.id, text)
     onTheWay.settled()
-    if (!here.current) return result
+    if (!here.current) {
+      onAnsweredLate(visit)
+      return result
+    }
     // Refused: this list is on its way out (see the key above).
     if (result.kind === 'refused') return result
     if (result.kind !== 'failed') {
@@ -422,7 +456,8 @@ function Question({
     const result = await onSend(clean)
     setSending(false)
     if (result.kind === 'failed') return setProblem(result.reason)
-    if (draftIsSpent(result.kind)) drafts.delete(draftKey)
+    // Unless something newer has been written meanwhile, on another list.
+    if (draftIsSpent(result.kind) && drafts.get(draftKey)?.trim() === clean) drafts.delete(draftKey)
   }
 
   return (
@@ -522,11 +557,11 @@ function Question({
   )
 }
 
-/** What somebody wrote and did not get to send: theirs to copy, and to let go. */
+/** What somebody wrote that is not the answer that stands: theirs to copy, and to let go. */
 function Kept({ text, onDiscard }: { text: string; onDiscard: () => void }) {
   return (
     <div className="border-t border-gray-200 pt-2">
-      <p className="text-gray-600">You wrote this, and it was not sent. You can copy it:</p>
+      <p className="text-gray-600">Here is what you wrote. You can copy it:</p>
       <p className="whitespace-pre-wrap">{text}</p>
       <button type="button" className={textButton} onClick={onDiscard}>
         Delete what I wrote
