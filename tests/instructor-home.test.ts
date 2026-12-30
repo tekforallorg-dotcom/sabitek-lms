@@ -1,14 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
+import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { notificationsFor, type Notification } from '@/hooks/useNotifications'
 import { recentChanges } from '@/lib/instructor-home/changes'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
-import { drawClass } from '@/lib/instructor-home/picture'
+import { addAnswer, addPage } from '@/lib/instructor-home/inbox'
+import { drawClass, openingAt, rowHeight } from '@/lib/instructor-home/picture'
+import { measure } from '@/components/instructor-home/measure'
 import { summariseQuiz } from '@/lib/instructor-home/quiz-summary'
 import { courseNote, matches, searchHome } from '@/lib/instructor-home/search'
 import { homeSentence } from '@/lib/instructor-home/sentence'
 import {
   buildLessonSequence,
+  groupName,
   lessonStates,
   lessonWindows,
   nextStep,
@@ -16,7 +20,7 @@ import {
   stateInWords,
   surveyCourse,
 } from '@/lib/instructor-home/states'
-import type { CourseStatus, HomeCourse, HomeLearner, HomeSelected, InstructorHome } from '@/lib/instructor-home/types'
+import type { CourseStatus, HomeCourse, HomeLearner, HomeSelected, Inbox, InstructorHome } from '@/lib/instructor-home/types'
 
 vi.mock('@/lib/auth-fetch', () => ({ authFetch: vi.fn() }))
 vi.mock('@/lib/supabase', () => ({ supabase: {} }))
@@ -123,11 +127,26 @@ describe('the state of each lesson for one learner', () => {
 })
 
 describe('the class as a whole', () => {
+  it('says what comes next, and never that a lesson is open to somebody', () => {
+    const words = ['d', 'r', 'o', 'l'].map((mark) => stateInWords(learner(mark), 0))
+    expect(words).toEqual(['Completed', 'Needs another try at the quiz', 'Next lesson, not completed yet', 'Not open yet'])
+  })
+
+  it('counts people past a lesson apart from marks for completing it', () => {
+    // Two have completed lesson 4; one of them still has a gap before it.
+    const survey = surveyCourse(['ooodd', 'ddddd', 'ollll'].map((s) => learner(s)), 5)
+    expect(survey.past[3]).toBe(1)
+    expect(survey.earlier[3]).toBe(2)
+    expect(groupName('past', 3)).toBe('Past lesson 4')
+    expect(groupName('past', 3, true)).toBe('Past 4')
+    expect(groupName('next', 3)).toBe('Next')
+  })
+
   it('puts every learner in exactly one group at every lesson', () => {
     const learners = ['ddd', 'dod', 'drl', 'oll', 'dol'].map((s) => learner(s))
     const survey = surveyCourse(learners, 3)
     for (let i = 0; i < 3; i++) {
-      expect(survey.done[i] + survey.retry[i] + survey.ready[i] + survey.earlier[i]).toBe(5)
+      expect(survey.past[i] + survey.retry[i] + survey.next[i] + survey.earlier[i]).toBe(5)
     }
     expect(survey.finished).toBe(1)
   })
@@ -143,7 +162,7 @@ describe('the class as a whole', () => {
     const one: HomeLearner = { id: 'x', name: 'Ada', last: null, ...after }
 
     const survey = surveyCourse([one], 4)
-    const waiting = survey.retry.map((n, i) => n + survey.ready[i])
+    const waiting = survey.retry.map((n, i) => n + survey.next[i])
     expect(waiting).toEqual([1, 0, 0, 0])
     expect(survey.earlier).toEqual([0, 1, 1, 1])
     expect(nextStep(one)).toBe('Quiz 1')
@@ -151,7 +170,7 @@ describe('the class as a whole', () => {
     expect(stateInWords(one, 1)).toBe('Needs another try at the quiz')
     expect(stateInWords(one, 2)).toBe('Lesson completed, quiz still to do')
     // ...and is not a tick in the shape, which shows places.
-    expect(drawClass([one], 4, { pitch: 40, row: 5 }, () => true).retry.kept).toBe('')
+    expect(drawClass([one], { from: 0, to: 4 }, { pitch: 40, row: 5 }, () => true).retry.kept).toBe('')
   })
 
   it('sorts by how far each has got, so the ends make one edge', () => {
@@ -162,9 +181,9 @@ describe('the class as a whole', () => {
   it('draws a stroke for every completed lesson and joins rows only when they touch', () => {
     const rows = ['ddd', 'ddo', 'dol'].map((s) => learner(s))
     const count = (path: string) => path.split('z').length - 1
-    expect(count(drawClass(rows, 3, { pitch: 40, row: 5 }, () => true).done.kept)).toBe(6)
-    expect(count(drawClass(rows, 3, { pitch: 40, row: 1 }, () => true).done.kept)).toBe(3)
-    const split = drawClass(rows, 3, { pitch: 40, row: 1 }, (l) => l.states === 'ddd').done
+    expect(count(drawClass(rows, { from: 0, to: 3 }, { pitch: 40, row: 5 }, () => true).done.kept)).toBe(6)
+    expect(count(drawClass(rows, { from: 0, to: 3 }, { pitch: 40, row: 1 }, () => true).done.kept)).toBe(3)
+    const split = drawClass(rows, { from: 0, to: 3 }, { pitch: 40, row: 1 }, (l) => l.states === 'ddd').done
     expect([count(split.kept), count(split.rest)]).toEqual([3, 2])
   })
 
@@ -277,38 +296,186 @@ describe('the sentence', () => {
 })
 
 describe('reading more rows than one request may answer', () => {
-  const table = Array.from({ length: 9600 }, (_, i) => i)
-  const from = (rows: number[], cap: number) =>
-    vi.fn(async (start: number, end: number, first: boolean) => ({
-      data: rows.slice(start, Math.min(end + 1, start + cap)),
-      error: null,
-      count: first ? rows.length : null,
-    }))
+  const id = (n: number) => String(n).padStart(6, '0')
+  const rowsTo = (n: number) => Array.from({ length: n }, (_, i) => ({ id: id(i * 10) }))
 
-  it('reads past 1,000 rows, each exactly once', async () => {
-    const page = from(table, 1000)
-    expect(await readAll(page)).toEqual(table)
-    expect(page).toHaveBeenCalledTimes(10)
+  /**
+   * A table that answers as Supabase does: `cap` rows at most, each request on
+   * the rows as they are at that moment. `between` runs after the first page.
+   */
+  const tableOf = (start: { id: string }[], { cap = 1000, between = () => {}, fail = -1 } = {}) => {
+    const rows = [...start]
+    const requests: string[] = []
+    const query = (options?: { count: 'exact' }) => {
+      let after = ''
+      let from = 0
+      let to = Infinity
+      const builder = {
+        order: () => builder,
+        range: (a: number, b: number) => ((from = a), (to = b), builder),
+        gt: (_: string, value: string) => ((after = value), builder),
+        limit: (n: number) => ((to = n - 1), builder),
+        then: (done: (page: unknown) => unknown) => {
+          const turn = requests.push(after ? 'after' : from ? 'offset' : options ? 'first' : 'again')
+          if (turn === fail) return Promise.resolve({ data: null, error: { message: 'timeout' } }).then(done)
+          const all = rows.filter((row) => row.id > after)
+          const page = { data: all.slice(from, Math.min(to + 1, from + cap)), error: null, count: options ? all.length : null }
+          if (turn === 1) between.call(null)
+          return Promise.resolve(page).then(done)
+        },
+      }
+      return builder as unknown as PromiseLike<{ data: { id: string }[]; error: null; count: number | null }>
+    }
+    return { rows, query, requests }
+  }
+  const insert = (rows: { id: string }[], n: string) => {
+    rows.push({ id: n })
+    rows.sort((a, b) => (a.id < b.id ? -1 : 1))
+  }
+
+  it('reads past 1,000 rows, each exactly once, pages side by side', async () => {
+    const table = tableOf(rowsTo(9600))
+    expect(await readAll(table.query)).toEqual(table.rows)
+    expect(table.requests.filter((kind) => kind !== 'first' && kind !== 'offset')).toEqual([])
   })
 
   it('copes with a project that answers fewer rows than asked for', async () => {
-    expect(await readAll(from(table, 300))).toEqual(table)
+    const table = tableOf(rowsTo(9600), { cap: 300 })
+    expect(await readAll(table.query)).toEqual(table.rows)
   })
 
   it('asks once when one page is enough', async () => {
-    const page = from(table.slice(0, 1000), 1000)
-    expect(await readAll(page)).toHaveLength(1000)
-    expect(page).toHaveBeenCalledTimes(1)
-    expect(await readAll(from([], 1000))).toEqual([])
+    const table = tableOf(rowsTo(1000))
+    expect(await readAll(table.query)).toHaveLength(1000)
+    expect(table.requests).toEqual(['first'])
+    expect(await readAll(tableOf([]).query)).toEqual([])
+  })
+
+  it('loses nobody when a row is added between two pages, wherever it lands', async () => {
+    // Among the rows already read, among those to come, and at the very end.
+    for (const added of ['000005', '015005', '999999']) {
+      const before = rowsTo(2000)
+      const table: ReturnType<typeof tableOf> = tableOf(before, { between: () => insert(table.rows, added) })
+      const read = new Set((await readAll(table.query)).map((row) => row.id))
+      expect(before.filter((row) => !read.has(row.id)), added).toEqual([])
+    }
+  })
+
+  it('loses nobody when a row is deleted between two pages', async () => {
+    for (const gone of [5, 1500]) {
+      const before = rowsTo(2500)
+      const table: ReturnType<typeof tableOf> = tableOf(before, { between: () => void table.rows.splice(gone, 1) })
+      const read = await readAll(table.query)
+      expect(read, String(gone)).toEqual(table.rows)
+      expect(table.requests).toContain('after')
+    }
   })
 
   it('fails as a whole when any page fails', async () => {
-    const page = vi.fn(async (start: number) =>
-      start === 0
-        ? { data: table.slice(0, 1000), error: null, count: 3000 }
-        : { data: null, error: { message: 'timeout' } }
-    )
-    await expect(readAll(page)).rejects.toThrow('timeout')
+    await expect(readAll(tableOf(rowsTo(3000), { fail: 3 }).query)).rejects.toThrow('timeout')
+  })
+
+  it('stops when even the ids cannot be trusted', async () => {
+    const same = Array.from({ length: 3000 }, () => ({ id: id(1) }))
+    await expect(readAll(tableOf(same).query)).rejects.toThrow('do not move forward')
+  })
+})
+
+describe('what is held on the Questions page', () => {
+  const page = (ids: number[], after: string | null, over: Partial<Inbox> = {}): Inbox => ({
+    questions: ids.map((n) => ({
+      id: `q${n}`,
+      question: `Question ${n}`,
+      askedAt: '2026-10-01T09:00:00Z',
+      name: 'Ada',
+      course: { id: 'c1', title: 'Basic science' },
+      lesson: 'Living things',
+      answer: null,
+      answeredAt: null,
+    })),
+    waiting: 4,
+    answered: 0,
+    after,
+    ...over,
+  })
+  const sent = (text: string) => ({ text, at: '2026-10-02T09:00:00Z', outcome: 'sent' as const })
+  const answers = (held: ReturnType<typeof addAnswer>) => held?.questions.map((question) => question.answer)
+
+  it('keeps both of two answers that were on their way together', () => {
+    const held = addAnswer(addAnswer(addPage(null, page([1, 2], null)), 'q1', sent('One')), 'q2', sent('Two'))
+    expect(answers(held)).toEqual(['One', 'Two'])
+    expect(held).toMatchObject({ waiting: 2, answered: 2 })
+  })
+
+  it('keeps an answer when a page read before it arrives after it', () => {
+    const first = addAnswer(addPage(null, page([1, 2], 'two')), 'q1', sent('One'))
+    // Read before the answer was saved: it lists q1 as waiting, and counts it.
+    const held = addPage(first, page([1, 2, 3, 4], null))
+    expect(answers(held)).toEqual(['One', null, null, null])
+    expect(held).toMatchObject({ waiting: 3, answered: 1, after: null })
+  })
+
+  it('keeps the page and the place in the list when an answer arrives after them', () => {
+    const both = addPage(addPage(null, page([1, 2], 'two')), page([3, 4], 'four'))
+    const held = addAnswer(both, 'q1', sent('One'))
+    expect(held?.questions).toHaveLength(4)
+    expect(held?.after).toBe('four')
+  })
+
+  it('counts an answer once, and shows the one that stands', () => {
+    const once = addAnswer(addPage(null, page([1], null)), 'q1', { ...sent('Theirs'), outcome: 'too-late' })
+    expect(addAnswer(once, 'q1', sent('Mine'))).toBe(once)
+    expect(once?.questions[0]).toMatchObject({ answer: 'Theirs', outcome: 'too-late' })
+  })
+})
+
+describe('the opening', () => {
+  const at = (lesson: number, count: number) =>
+    Array.from({ length: count }, (_, i) => learner('d'.repeat(lesson) + 'o' + 'l'.repeat(4 - lesson), `P${lesson}-${i}`))
+  const box = (groups: number[], lesson: number, pitch = 60) => {
+    const rows = sortByProgress(groups.flatMap((n, i) => at(i, n)))
+    const row = rowHeight(rows.length)
+    return { row, box: openingAt(rows, lesson, { pitch, row }) }
+  }
+
+  it('is exactly as high as the people waiting there', () => {
+    // 6, 10 and 29 people: 45 rows of 5px.
+    const { row, box: opening } = box([6, 0, 10, 29], 2)
+    expect(opening).toEqual({ y: 29 * row, height: 10 * row, label: 'inside' })
+  })
+
+  it('stays about one person when it is one person among 400', () => {
+    const { box: opening } = box([199, 0, 1, 200], 2)
+    expect(opening).toEqual({ y: 200, height: 6, label: 'below' })
+    // In a narrow column the number goes on top.
+    expect(box([199, 0, 1, 200], 2, 12).box?.label).toBe('above')
+  })
+
+  it('is not drawn where nobody is waiting', () => {
+    expect(box([6, 0, 10, 29], 1).box).toBeNull()
+    expect(box([6, 0, 10, 29], -1).box).toBeNull()
+  })
+})
+
+describe('a long course on a phone', () => {
+  const modules = (lessons: number) => Array.from({ length: lessons }, (_, i) => `Module ${Math.floor(i / 7)}`)
+
+  it('comes to an answer before the page has a width', () => {
+    expect(measure(0, modules(55)).windows.length).toBeGreaterThan(0)
+  })
+
+  it('shows a window of lessons only when a column would be too thin for the opening', () => {
+    const phone = measure(350, modules(55))
+    expect(phone.shapeInWindows).toBe(true)
+    expect(phone.windows[0]).toEqual({ from: 0, to: 7 })
+    expect(phone.pitch).toBeGreaterThanOrEqual(25)
+    expect(phone.windows[phone.windows.length - 1].to).toBe(55)
+
+    for (const [width, lessons] of [[350, 8], [350, 13], [350, 24], [792, 55], [1152, 55]]) {
+      const size = measure(width, modules(lessons))
+      expect([width, lessons, size.shapeInWindows]).toEqual([width, lessons, false])
+      expect(size.pitch * lessons).toBeLessThanOrEqual(width)
+    }
   })
 })
 
@@ -441,6 +608,8 @@ describe('the browser’s copy', () => {
     selected: registerOf(id),
   })
   const reply = (status: number, body?: unknown) => ({ ok: status === 200, status, json: async () => body }) as Response
+  const notTheirCourse = () => reply(403, { code: COURSE_REFUSED })
+  const accountClosed = () => reply(403, { code: ACCOUNT_CLOSED })
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
   const memory = (initial: Record<string, string> = {}) => {
     const values = new Map(Object.entries(initial))
@@ -492,7 +661,7 @@ describe('the browser’s copy', () => {
     store.choose('c2')
     await settle()
     let fallBack: (r: Response) => void = () => {}
-    deps.on.register = (id) => (id === 'c1' ? reply(403) : (new Promise((r) => (fallBack = r)) as unknown as Response))
+    deps.on.register = (id) => (id === 'c1' ? notTheirCourse() : (new Promise((r) => (fallBack = r)) as unknown as Response))
     store.choose('c1')
     expect(names(store)).toEqual(['Learner of c1'])
     await settle()
@@ -508,10 +677,10 @@ describe('the browser’s copy', () => {
   })
 
   it('drops everything when the person is signed out or their account is closed', async () => {
-    for (const status of [401, 403]) {
+    for (const answer of [() => reply(401), accountClosed, () => reply(403)]) {
       const deps = server()
       const store = await signIn(deps)
-      deps.on.register = () => reply(status)
+      deps.on.register = answer
       store.reload('register')
       await settle()
       expect(store.getSnapshot()).toMatchObject({ selected: null, courses: null, status: 'denied', listStatus: 'denied' })
@@ -522,11 +691,97 @@ describe('the browser’s copy', () => {
     const deps = server()
     const store = await signIn(deps)
     deps.on.register = () => reply(500)
-    store.refused(403, 'c1')
+    store.refused('course', 'c1')
     expect(names(store)).toEqual([])
     const other = await signIn(server())
-    other.refused(401, 'c1')
+    other.refused('person', 'c1')
     expect(other.getSnapshot().status).toBe('denied')
+  })
+
+  /** A server whose answers wait until they are let go, one by one. */
+  const slowServer = () => {
+    const waiting: { path: string; answer: (r: Response) => void }[] = []
+    const request = vi.fn((path: string) => new Promise<Response>((answer) => waiting.push({ path, answer })))
+    const answer = async (part: string, response: Response) => {
+      const at = waiting.findIndex(({ path }) => path.includes(part))
+      if (at < 0) throw new Error(`Nothing was asked about ${part}`)
+      waiting.splice(at, 1)[0].answer(response)
+      await settle()
+    }
+    return { request, answer, waiting }
+  }
+  const openBoth = async () => {
+    const slow = slowServer()
+    const store = createHomeStore({ request: slow.request, storage: () => memory() })
+    store.start('mariam')
+    store.need('register')
+    await slow.answer('/home', reply(200, homeFor('c1')))
+    store.choose('c2')
+    await slow.answer('c2', reply(200, homeFor('c2')))
+    return { ...slow, store }
+  }
+
+  it('acts on a course refusal that something newer has overtaken', async () => {
+    const { store, answer, waiting } = await openBoth()
+    store.choose('c1')
+    store.choose('c2')
+    await answer('c1', notTheirCourse())
+    // The other course stays on screen, undisturbed...
+    expect(names(store)).toEqual(['Learner of c2'])
+    expect(store.getSnapshot().status).toBe('ready')
+    await answer('c2', reply(200, homeFor('c2')))
+    // ...and there is nothing left of the refused one to show.
+    store.choose('c1')
+    expect(names(store)).toEqual([])
+    expect(waiting.some(({ path }) => path.includes('c1'))).toBe(true)
+  })
+
+  it('clears every course on an account refusal, whatever was asked', async () => {
+    const { store, answer } = await openBoth()
+    store.choose('c1')
+    await answer('c1', accountClosed())
+    expect(store.getSnapshot()).toMatchObject({ selected: null, courses: null, status: 'denied' })
+    store.choose('c2')
+    expect(names(store)).toEqual([])
+    // Overtaken as well.
+    const again = await openBoth()
+    again.store.choose('c1')
+    again.store.choose('c2')
+    await again.answer('c1', accountClosed())
+    expect(names(again.store)).toEqual([])
+    expect(again.store.getSnapshot().status).toBe('denied')
+  })
+
+  it('does not act on a refusal meant for the last person', async () => {
+    const { store, answer } = await openBoth()
+    store.choose('c1')
+    store.start('bola')
+    store.need('register')
+    await answer('c1', accountClosed())
+    expect(store.getSnapshot()).toMatchObject({ person: 'bola', status: 'loading' })
+  })
+
+  it('tells the Questions page to start again after any refusal', async () => {
+    const store = await signIn(server())
+    const before = store.getSnapshot().refusals
+    store.refused('course', 'c2')
+    expect(store.getSnapshot().refusals).toBe(before + 1)
+    store.refused('person', null)
+    expect(store.getSnapshot().refusals).toBe(before + 2)
+  })
+
+  it('never leaves the Courses page waiting for a register', async () => {
+    // As reproduced in review: Courses opened while the first register loads,
+    // which then fails.
+    const slow = slowServer()
+    const store = createHomeStore({ request: slow.request, storage: () => null })
+    store.start('mariam')
+    store.need('register')
+    store.need('list')
+    await slow.answer('/home', reply(500))
+    await slow.answer('/courses', reply(200, listOnly))
+    expect(store.getSnapshot()).toMatchObject({ status: 'failed', listStatus: 'ready' })
+    expect(store.getSnapshot().courses).toHaveLength(2)
   })
 
   it('keeps what is drawn through a fault, and says so', async () => {

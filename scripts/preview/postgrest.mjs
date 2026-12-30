@@ -4,6 +4,8 @@
  * Shared by fake-supabase.mjs and tests/instructor-home-api.test.ts.
  */
 
+import { randomUUID } from 'node:crypto'
+
 const MAX_ROWS = 1000
 
 const ONE = {
@@ -15,18 +17,33 @@ const ONE = {
 /** "alias:table!hint!inner(columns)" */
 const EMBED = /^(?:(\w+):)?(\w+)((?:!\w+)*)\((.*)\)$/s
 
-/** Split "a,b(c,d),e" at the top level. */
+/** Split "a,b(c,d),e" at the top level. A comma inside double quotes is part of the value. */
 function split(text) {
   const parts = []
   let depth = 0
+  let quoted = false
   let part = ''
   for (const ch of text) {
-    if (ch === ',' && depth === 0) { parts.push(part); part = ''; continue }
-    if (ch === '(') depth++
-    if (ch === ')') depth--
+    if (ch === '"') quoted = !quoted
+    if (!quoted) {
+      if (ch === ',' && depth === 0) { parts.push(part); part = ''; continue }
+      if (ch === '(') depth++
+      if (ch === ')') depth--
+    }
     part += ch
   }
   return part ? [...parts, part] : parts
+}
+
+/**
+ * A value inside a list, `in.(...)` or `or=(...)`. There, and only there, the
+ * real one reads double quotes as quotes; anywhere else they are part of the
+ * value. What it would refuse is refused here.
+ */
+function listed(value) {
+  if (!value.startsWith('"')) return value
+  if (value.length < 2 || !value.endsWith('"')) throw new Error(`A quote is not closed in ${value}`)
+  return value.slice(1, -1)
 }
 
 function project(db, table, row, select) {
@@ -56,7 +73,7 @@ function project(db, table, row, select) {
 function filter(text) {
   const not = text.startsWith('not.')
   const [, op, arg] = (not ? text.slice(4) : text).match(/^(\w+)\.(.*)$/s)
-  const list = op === 'in' ? new Set(arg.slice(1, -1).split(',').map((v) => v.replace(/^"|"$/g, ''))) : null
+  const list = op === 'in' ? new Set(split(arg.slice(1, -1)).map(listed)) : null
   const passes = {
     eq: (value) => String(value) === arg,
     neq: (value) => String(value) !== arg,
@@ -82,8 +99,8 @@ function either(text) {
 }
 
 function comparison(text) {
-  const [, column, rest] = text.match(/^(\w+)\.(.*)$/s)
-  const passes = filter(rest.replace(/"/g, ''))
+  const [, column, not, op, value] = text.match(/^(\w+)\.(not\.)?(\w+)\.(.*)$/s)
+  const passes = filter(`${not ?? ''}${op}.${op === 'in' ? value : listed(value)}`)
   return (row) => passes(row[column])
 }
 
@@ -129,8 +146,12 @@ export function userFor(db, authorization) {
   }
 }
 
+/** As the real one does: 'now' sent for a date is the database's own clock. */
+const clock = (row) =>
+  Object.fromEntries(Object.entries(row).map(([key, value]) => [key, key.endsWith('_at') && value === 'now' ? new Date().toISOString() : value]))
+
 /** @returns {{ status: number, body?: unknown, headers?: Record<string, string> }} */
-export function answer(db, { method, url, headers }) {
+export function answer(db, { method, url, headers, body }) {
   const person = userFor(db, headers.authorization)
   if (url.pathname === '/auth/v1/user') {
     if (!person) return { status: 401, body: { message: 'invalid token' } }
@@ -139,11 +160,23 @@ export function answer(db, { method, url, headers }) {
   }
   const table = url.pathname.match(/^\/rest\/v1\/(\w+)$/)?.[1]
   if (!table || !db[table]) return { status: 404, body: { message: `The preview has no ${url.pathname}` } }
-  // Nothing here can be changed: a write is accepted and forgotten.
-  if (method !== 'GET' && method !== 'HEAD') return { status: 204 }
-
   const params = url.searchParams
-  const all = query(db, table, params, person?.id)
+  let all
+  if (method === 'GET' || method === 'HEAD') {
+    all = query(db, table, params, person?.id)
+  } else {
+    // Written to the arrays, so it lasts as long as this process.
+    if (method === 'POST') {
+      all = [body].flat().map((row) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...clock(row) }))
+      db[table].push(...all)
+    } else if (method === 'PATCH') {
+      all = query(db, table, params, person?.id)
+      for (const row of all) Object.assign(row, clock(body))
+    } else {
+      return { status: 405, body: { message: `The preview does not ${method}` } }
+    }
+    if (!(headers.prefer ?? '').includes('return=representation')) return { status: 204 }
+  }
   const offset = Number(params.get('offset') ?? 0)
   const limit = Math.min(Number(params.get('limit') ?? MAX_ROWS), MAX_ROWS)
   const rows = all.slice(offset, offset + limit).map((row) => project(db, table, row, params.get('select') ?? '*'))

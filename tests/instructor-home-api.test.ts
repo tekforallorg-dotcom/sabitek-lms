@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
+import { ACCOUNT_CLOSED, ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import type { CourseList, Inbox, InstructorHome, LearnerDetail, LessonDetail } from '@/lib/instructor-home/types'
 
 /**
@@ -17,6 +20,8 @@ const { db, people } = buildWorld() as unknown as {
 }
 let calls: string[] = []
 let broken: string | null = null
+let reads: string[] = []
+let writes: string[] = []
 
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://made-up.test')
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'made-up')
@@ -37,8 +42,11 @@ beforeAll(async () => {
     if (table === broken) return Response.json({ message: 'timeout' }, { status: 500 })
     const headers = Object.fromEntries(new Headers(init?.headers).entries())
     const method = init?.method ?? 'GET'
-    const reply = answer(db, { method, url, headers })
-    return new Response(method === 'HEAD' ? null : JSON.stringify(reply.body), {
+    if (method !== 'GET' && method !== 'HEAD') writes.push(`${method} ${table}`)
+    else reads.push(`${table} ${url.searchParams.get('select') ?? ''}`)
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    const reply = answer(db, { method, url, headers, body })
+    return new Response(method === 'HEAD' || reply.status === 204 ? null : JSON.stringify(reply.body), {
       status: reply.status,
       headers: { 'Content-Type': 'application/json', ...reply.headers },
     })
@@ -96,7 +104,7 @@ describe('who gets in', () => {
         for (const [handler, query] of [[home, ''], [home, course], [list, ''], [questions, ''], [detail, learner]] as const) {
           const got = await ask(handler, people.class45.id, query)
           expect([status, got.status]).toEqual([status, 403])
-          expect(Object.keys(got.body)).toEqual(['error'])
+          expect(got.body).toEqual({ error: 'This account is not active', code: ACCOUNT_CLOSED })
         }
         // Refused before anything about a learner is read.
         expect(calls).not.toContain('course_enrollments')
@@ -122,7 +130,7 @@ describe('GET /api/instructor/home', () => {
   it('refuses another instructor’s course, and sends none of its learners', async () => {
     const { status, body } = await ask(home, people.nlp13.id, `?courseId=${courseOf('class45')}`)
     expect(status).toBe(403)
-    expect(body).toEqual({ error: 'Not your course' })
+    expect(body).toEqual({ error: 'Not your course', code: COURSE_REFUSED })
   })
 
   it('lets a super admin look at any course', async () => {
@@ -173,6 +181,31 @@ describe('GET /api/instructor/home', () => {
         expect((await ask(home, people.class45.id)).status, table).toBe(500)
       }
     }))
+
+  it('reads all of a course with more than 1,000 lessons', async () => {
+    const course = { id: '00000001-0000-4000-8000-00000000aaaa', title: 'Long', slug: 'long', status: 'published', instructor_id: people.none.id, institution_id: null, created_at: '2026-01-01T00:00:00Z' }
+    const learner = db.users.find((user) => user.role === 'learner')!.id
+    const uuid = (kind: string, n: number) => `0000000${kind}-0000-4000-8000-0000bbbb${String(n).padStart(4, '0')}`
+    const lessons = Array.from({ length: 1001 }, (_, i) => ({ id: uuid('3', i), course_id: course.id, title: `L${i}`, lesson_order: i as unknown as string, module_id: null }))
+    const done = lessons.slice(0, 1000).map((lesson, i) => ({ id: uuid('8', i), user_id: learner, lesson_id: lesson.id, course_id: course.id, completed_at: '2026-01-02T00:00:00Z' }))
+    const enrolment = { id: uuid('7', 0), course_id: course.id, user_id: learner, enrolled_at: '2026-01-01T00:00:00Z' }
+    db.courses.push(course)
+    db.lessons.push(...lessons)
+    db.user_progress.push(...done)
+    db.course_enrollments.push(enrolment)
+    try {
+      const { selected } = (await ask(home, people.none.id)).body as InstructorHome
+      expect(selected?.lessons).toHaveLength(1001)
+      // 1,000 of 1,001: not finished.
+      expect(selected?.learners[0].next).toBe(1000)
+      expect(selected?.changes.some((change) => change.kind === 'finished')).toBe(false)
+    } finally {
+      db.courses.pop()
+      db.lessons.splice(-1001)
+      db.user_progress.splice(-1000)
+      db.course_enrollments.pop()
+    }
+  }, 20_000)
 
   it('counts only a lesson and a course that belong together', async () => {
     const [mine, theirs] = [courseOf('one'), courseOf('finished')]
@@ -388,11 +421,52 @@ describe('GET /api/instructor/questions', () => {
     expect((await ask(questions, people.one.id, `?courseId=${courseOf('inbox')}`)).status).toBe(403)
   })
 
-  it('lists the answered ones, last answered first', async () => {
-    const { questions: done, after } = await page('inbox', '?show=answered')
-    const dates = done.map((question) => question.answeredAt!)
-    expect(dates).toEqual([...dates].sort().reverse())
-    expect(after).not.toBeNull()
+  it('lists the answered ones, last asked first, whether or not the answer has a date', async () => {
+    const undated = db.lesson_questions.filter((row) => row.course_id === undefined || row.answer).slice(0, 30)
+    const before = undated.map((row) => row.answered_at)
+    undated.forEach((row) => (row.answered_at = null))
+    try {
+      const seen: Inbox['questions'] = []
+      let after: string | null = null
+      do {
+        const next: Inbox = await page('inbox', `?show=answered${after ? `&after=${encodeURIComponent(after)}` : ''}`)
+        seen.push(...next.questions)
+        after = next.after
+      } while (after)
+      expect(new Set(seen.map((question) => question.id)).size).toBe(30)
+      const asked = seen.map((question) => question.askedAt)
+      expect(asked).toEqual([...asked].sort().reverse())
+      expect(seen.every((question) => question.answeredAt === null)).toBe(true)
+    } finally {
+      undated.forEach((row, i) => (row.answered_at = before[i]))
+    }
+  })
+
+  it('goes by the lesson a question was asked in, not by the course written on it', async () => {
+    const [mine, theirs] = [courseOf('questions'), courseOf('one')]
+    const [myLesson, theirLesson] = [mine, theirs].map((course) => db.lessons.find((l) => l.course_id === course)!.id)
+    const stranger = db.users.filter((user) => user.role === 'learner' && user.status === 'active').at(-1)!
+    const row = { user_id: stranger.id, answer: null, answered_at: null, created_at: '2026-01-01T00:00:00Z' }
+    db.lesson_questions.push(
+      // Asked in somebody else's lesson, filed under my course: not mine to see.
+      { ...row, id: '00000011-0000-4000-8000-00000000aaaa', course_id: mine, lesson_id: theirLesson, question: 'Theirs' },
+      // Asked in my lesson, by somebody not enrolled, filed elsewhere: mine.
+      { ...row, id: '00000011-0000-4000-8000-00000000bbbb', course_id: theirs, lesson_id: myLesson, question: 'Mine' }
+    )
+    try {
+      for (const query of ['', `?courseId=${mine}`]) {
+        const inbox = await page('questions', query)
+        expect(inbox.waiting).toBe(4)
+        expect(inbox.questions.map((q) => q.question)).toContain('Mine')
+        expect(JSON.stringify(inbox)).not.toMatch(/Theirs|Why we wash|Hand washing/)
+        expect(new Set(inbox.questions.map((q) => q.course.id))).toEqual(new Set([mine]))
+      }
+      const { questions: count, selected } = (await ask(home, people.questions.id)).body as InstructorHome
+      expect([count, selected?.questions]).toEqual([4, 4])
+      expect((await page('one')).questions.map((q) => q.question)).toEqual(['Theirs'])
+    } finally {
+      db.lesson_questions.splice(-2)
+    }
   })
 
   it('says it failed, and never "no questions"', () =>
@@ -411,22 +485,59 @@ describe('GET /api/instructor/questions', () => {
 })
 
 describe('POST /api/instructor/answer-question', () => {
-  const send = (who: string, questionId: string) =>
-    answerQuestion(
+  const send = async (who: string, questionId: string, text = 'Yes.') => {
+    reads = []
+    writes = []
+    const response = await answerQuestion(
       new NextRequest('http://localhost/api/instructor/answer-question', {
         method: 'POST',
         headers: { authorization: `Bearer ${token(people[who].id)}` },
-        body: JSON.stringify({ questionId, answer: 'Yes.' }),
+        body: JSON.stringify({ questionId, answer: text }),
       })
     )
-  const question = db.lesson_questions.find((row) => row.course_id === courseOf('questions'))!.id!
+    // The notification is sent without being waited for.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return { status: response.status, body: await response.json() }
+  }
+  const row = () => db.lesson_questions.find((question) => question.course_id === courseOf('questions'))!
 
-  it('is for the course’s instructor, with an active account', async () => {
-    expect((await send('questions', question)).status).toBe(200)
-    expect((await send('one', question)).status).toBe(403)
-    await withRow(personOf('questions'), { status: 'suspended' }, async () => {
-      expect((await send('questions', question)).status).toBe(403)
+  it('is for the instructor of the lesson, with an active account', async () => {
+    const asked = row()
+    expect(await send('one', asked.id!)).toMatchObject({ status: 403, body: { code: COURSE_REFUSED } })
+    // Refused before anything about the person who asked is read.
+    expect(reads.filter((read) => read.startsWith('lesson_questions')).join()).not.toMatch(/user_id|users/)
+    expect(writes).toEqual([])
+    // Whatever course is written on it.
+    await withRow(asked, { course_id: courseOf('one') }, async () => {
+      expect((await send('one', asked.id!)).status).toBe(403)
     })
+    await withRow(personOf('questions'), { status: 'suspended' }, async () => {
+      expect(await send('questions', asked.id!)).toMatchObject({ status: 403, body: { code: ACCOUNT_CLOSED } })
+    })
+  })
+
+  it('keeps the first answer, and tells the second what it is', async () => {
+    const asked = row()
+    const told = db.notifications.length
+    await withRow(asked, {}, async () => {
+      expect((await send('questions', asked.id!, 'The first.')).status).toBe(200)
+      expect(asked.answer).toBe('The first.')
+      expect(db.notifications).toHaveLength(told + 1)
+
+      const second = await send('questions', asked.id!, 'The second.')
+      expect(second).toMatchObject({ status: 409, body: { code: ALREADY_ANSWERED, answer: 'The first.' } })
+      expect(asked.answer).toBe('The first.')
+      expect(db.notifications).toHaveLength(told + 1)
+    })
+    db.notifications.length = told
+  })
+})
+
+describe('saving a quiz', () => {
+  it('is dated by the database’s clock, the one attempts are dated by', () => {
+    const editor = readFileSync(join(__dirname, '../app/instructor/lessons/[lessonId]/quiz/page.tsx'), 'utf8')
+    expect(editor).toMatch(/updated_at: 'now'/)
+    expect(editor).not.toMatch(/updated_at: new Date/)
   })
 })
 
@@ -435,9 +546,27 @@ describe('GET /api/onboarding/checklist', () => {
     quietly(async () => {
       const { GET } = await import('@/app/api/onboarding/checklist/route')
       expect((await ask(GET, people.class45.id, '?persona=instructor')).status).toBe(200)
+      await withRow(personOf('class45'), { status: 'suspended' }, async () => {
+        for (const persona of ['learner', 'instructor', 'institution']) {
+          expect((await ask(GET, people.class45.id, `?persona=${persona}`)).status, persona).toBe(403)
+        }
+      })
       for (const table of ['course_enrollments', 'quizzes', 'courses']) {
         broken = table
         expect((await ask(GET, people.class45.id, '?persona=instructor')).status, table).toBe(500)
       }
     }))
+})
+
+describe('the made-up database', () => {
+  it('refuses what the real one would, so that nothing passes here by luck', () => {
+    const get = (query: string) =>
+      answer(db, { method: 'GET', url: new URL(`http://made-up.test/rest/v1/lesson_questions?${query}`), headers: {}, body: undefined })
+    // Quotes are quotes in a list, and part of the value everywhere else.
+    const id = db.lesson_questions[0].id
+    expect(get(`select=id&id=in.("${id}")`).body).toHaveLength(1)
+    expect(get(`select=id&id=eq."${id}"`).body).toHaveLength(0)
+    expect(() => get(`select=id&or=(id.eq."${id})`)).toThrow('not closed')
+    expect(() => get('select=id&users.status=eq.active')).toThrow('!inner')
+  })
 })

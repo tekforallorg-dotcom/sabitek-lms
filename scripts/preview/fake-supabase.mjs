@@ -38,7 +38,15 @@ createServer(async (request, response) => {
   if (reads(people.failing)) return send({ status: 500, body: { message: 'made-up failure' } })
   if (reads(people.slow)) await wait(6000)
 
-  send(answer(db, { method: request.method, url, headers: request.headers }))
+  let text = ''
+  for await (const chunk of request) text += chunk
+  try {
+    send(answer(db, { method: request.method, url, headers: request.headers, body: text ? JSON.parse(text) : undefined }))
+  } catch (error) {
+    // Something the real one would not understand either.
+    console.error(error.message)
+    send({ status: 400, body: { message: error.message } })
+  }
 }).listen(PORT, '127.0.0.1', () => {
   console.log(`Made-up Supabase on http://127.0.0.1:${PORT}. Instructors: ${Object.keys(people).join(', ')}`)
 })

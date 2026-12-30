@@ -136,10 +136,13 @@ export function buildWorld() {
   course({ instructor: instructor('blank'), title: 'Basic science', modules: [], status: 'draft' })
   instructor('none')
   course({ instructor: instructor('finished'), title: 'Hand washing', modules: [['Start', ['Why we wash our hands', 'When to wash', 'How to wash']]], learners: 13, stops: () => ({ done: 3 }) })
-  const asked = course({ instructor: instructor('questions'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread, seed: 2 })
+  // Three questions each. The second and third are for pictures that answer one.
+  for (const [n, who] of ['questions', 'sending', 'overtaken'].entries()) {
+    const asked = course({ instructor: instructor(who), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 13, stops: spread, seed: 2 })
   ;['Is a half always bigger than a third?', 'Why do both loaves have to be the same size?', 'Can a fraction be more than 1?'].forEach((question, i) =>
-    db.lesson_questions.push({ id: id(11), course_id: asked.row.id, lesson_id: asked.lessons[i].id, user_id: people[i].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2) })
+    db.lesson_questions.push({ id: id(11), course_id: asked.row.id, lesson_id: asked.lessons[i].id, user_id: people[i].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2 + n / 100) })
   )
+  }
   // An inbox with more than one page of each kind.
   const busy = course({ instructor: instructor('inbox'), title: 'Fractions in everyday life', modules: FRACTIONS, learners: 45, stops: board, seed: 4 })
   course({ instructor: people_by_key.inbox.id, title: NLP_TITLE, modules: NLP, learners: 5, stops: spread, seed: 6 })
@@ -182,6 +185,9 @@ export function buildWorld() {
   const dean = instructor('dean', { full_name: 'Bola Adeniran' })
   db.institution_members.push({ id: id(12), user_id: dean, institution_id: uuid(5, 1), role: 'institution_admin', status: 'active' })
   course({ instructor: dean, title: 'School rules', modules: [['Start', ['Being on time', 'Looking after books']]], learners: 3, stops: spread, org: true })
+
+  // 400 people, one of them alone at lesson 5, and nobody at lesson 6.
+  course({ instructor: instructor('alone'), title: 'Computer studies for JSS 2', modules: FRACTIONS, learners: 400, stops: (i) => ({ done: i === 0 ? 4 : i < 150 ? 8 : i < 330 ? 2 : i % 2, retry: i % 5 === 0 }), seed: 13 })
 
   instructor('suspended')
   course({ instructor: people_by_key.suspended.id, title: 'Basic science', modules: modulesOf(1, 3, 'Part'), learners: 3, stops: spread })

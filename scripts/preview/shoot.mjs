@@ -3,6 +3,8 @@
  * headless Chrome of its own (a temporary profile, closed at the end).
  *
  *   node scripts/preview/fake-supabase.mjs & node scripts/preview/dev.mjs &
+ *   (Two of the pictures answer a question. Start the database again before a
+ *   second run, or those will already be answered.)
  *   node scripts/preview/shoot.mjs <output folder> [part of a shot's name]
  */
 import { spawn } from 'node:child_process'
@@ -42,6 +44,9 @@ const SHOTS = [
   ['1-1440', 'one', LAPTOP], ['1-390', 'one', PHONE],
   ['400-1440', 'big400', LAPTOP, { full: true }], ['400-1280', 'big400', [1280, 800]], ['400-390', 'big400', PHONE, { full: true }],
   ['55-lessons-1440', 'long55', LAPTOP, { full: true }], ['55-lessons-1024', 'long55', [1024, 768]], ['55-lessons-390', 'long55', PHONE],
+  ['55-lessons-390-later', 'long55', PHONE, { steps: [press('Later lessons')] }],
+  ['one-of-400-1440', 'alone', LAPTOP, { steps: [press('Lesson 5, ')] }], ['one-of-400-390', 'alone', PHONE, { steps: [press('Lesson 5, ')] }],
+  ['nobody-there-1440', 'alone', LAPTOP, { steps: [press('Lesson 6, ')] }], ['nobody-there-390', 'alone', PHONE, { steps: [press('Lesson 6, ')] }],
   ['0-1440', 'empty', LAPTOP, { full: true }], ['0-390', 'empty', PHONE],
   ['draft-1440', 'draft', LAPTOP], ['draft-390', 'draft', PHONE], ['blank-1440', 'blank', LAPTOP], ['none-1440', 'none', LAPTOP], ['none-390', 'none', PHONE],
   ['finished-1440', 'finished', LAPTOP], ['questions-1440', 'questions', LAPTOP], ['questions-390', 'questions', PHONE],
@@ -50,7 +55,8 @@ const SHOTS = [
   ['questions-page-some-1440', 'questions', LAPTOP, { path: '/instructor/questions' }], ['questions-page-some-390', 'questions', PHONE, { path: '/instructor/questions' }],
   ['questions-page-none-1440', 'empty', LAPTOP, { path: '/instructor/questions' }], ['questions-page-none-390', 'empty', PHONE, { path: '/instructor/questions' }],
   ['questions-page-many-1440', 'inbox', LAPTOP, { path: '/instructor/questions', full: true }], ['questions-page-many-390', 'inbox', PHONE, { path: '/instructor/questions' }], ['questions-page-many-768', 'inbox', [768, 1024], { path: '/instructor/questions' }],
-  ['questions-page-sent-1440', 'questions', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 3000 }],
+  ['questions-page-too-late-1440', 'overtaken', LAPTOP, { path: '/instructor/questions', steps: [`fetch('${DB}/rest/v1/lesson_questions?id=eq.' + document.querySelector('textarea').id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Yes. Seven slices of a loaf cut in six is one loaf and one slice more.', answered_at: 'now' }) })`, `document.querySelector('textarea').focus()`, type('Yes, it can.'), press('Send answer')], settle: 3000 }],
+  ['questions-page-sent-1440', 'sending', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 3000 }],
   ['questions-page-answered-1440', 'inbox', LAPTOP, { path: '/instructor/questions', steps: [press('Answered')] }],
   ['suspended-1440', 'suspended', LAPTOP], ['unpublished-1440', 'unpublished', LAPTOP], ['gaps-1440', 'gaps', LAPTOP], ['programme-1440-learner', 'programme', LAPTOP, { steps: [press('Ọlámidé')] }],
   ['builder-unchanged-1440', 'class45', LAPTOP, { path: '/instructor/courses/create' }],
