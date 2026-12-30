@@ -4,7 +4,7 @@ import { notificationsFor, type Notification } from '@/hooks/useNotifications'
 import { recentChanges } from '@/lib/instructor-home/changes'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
-import { addAnswer, addPage } from '@/lib/instructor-home/inbox'
+import { addAnswer, addPage, draftIsSpent, withCounts } from '@/lib/instructor-home/inbox'
 import { drawClass, openingAt, rowHeight } from '@/lib/instructor-home/picture'
 import { measure } from '@/components/instructor-home/measure'
 import { summariseQuiz } from '@/lib/instructor-home/quiz-summary'
@@ -303,7 +303,16 @@ describe('reading more rows than one request may answer', () => {
    * A table that answers as Supabase does: `cap` rows at most, each request on
    * the rows as they are at that moment. `between` runs after the first page.
    */
-  const tableOf = (start: { id: string }[], { cap = 1000, between = () => {}, fail = -1 } = {}) => {
+  const tableOf = (
+    start: { id: string }[],
+    {
+      cap = 1000,
+      between = () => {},
+      fail = -1,
+      // What the page starting at `from` sees, when requests side by side see different moments.
+      seen = (_from: number, now: { id: string }[]) => now,
+    } = {}
+  ) => {
     const rows = [...start]
     const requests: string[] = []
     const query = (options?: { count: 'exact' }) => {
@@ -318,7 +327,11 @@ describe('reading more rows than one request may answer', () => {
         then: (done: (page: unknown) => unknown) => {
           const turn = requests.push(after ? 'after' : from ? 'offset' : options ? 'first' : 'again')
           if (turn === fail) return Promise.resolve({ data: null, error: { message: 'timeout' } }).then(done)
-          const all = rows.filter((row) => row.id > after)
+          const all = seen(from, rows).filter((row) => row.id > after)
+          if (options && from > all.length) {
+            const error = { message: 'Requested range not satisfiable', code: 'PGRST103' }
+            return Promise.resolve({ data: null, error }).then(done)
+          }
           const page = { data: all.slice(from, Math.min(to + 1, from + cap)), error: null, count: options ? all.length : null }
           if (turn === 1) between.call(null)
           return Promise.resolve(page).then(done)
@@ -369,6 +382,22 @@ describe('reading more rows than one request may answer', () => {
       expect(read, String(gone)).toEqual(table.rows)
       expect(table.requests).toContain('after')
     }
+  })
+
+  it('loses nobody when only one of the pages read side by side sees a new row', async () => {
+    // As reproduced in review: 2,500 rows, and the middle page alone sees 2,501.
+    const before = rowsTo(2500)
+    const after = [...before]
+    insert(after, '012345')
+    const table = tableOf(before, { seen: (from, now) => (from === 1000 ? after : now) })
+    const read = new Set((await readAll(table.query)).map((row) => row.id))
+    expect(before.filter((row) => !read.has(row.id))).toEqual([])
+    expect(table.requests).toContain('after')
+  })
+
+  it('reads again when so many rows went that a page starts past the end', async () => {
+    const table: ReturnType<typeof tableOf> = tableOf(rowsTo(2500), { between: () => void table.rows.splice(500, 1200) })
+    expect(await readAll(table.query)).toEqual(table.rows)
   })
 
   it('fails as a whole when any page fails', async () => {
@@ -426,6 +455,31 @@ describe('what is held on the Questions page', () => {
     const once = addAnswer(addPage(null, page([1], null)), 'q1', { ...sent('Theirs'), outcome: 'too-late' })
     expect(addAnswer(once, 'q1', sent('Mine'))).toBe(once)
     expect(once?.questions[0]).toMatchObject({ answer: 'Theirs', outcome: 'too-late' })
+  })
+
+  it('takes in questions asked since the first page was read', () => {
+    // As reproduced in review: one more is asked, and the page after it says so.
+    const held = addPage(addPage(null, page([1, 2], 'two', { waiting: 3 })), page([3, 4], null, { waiting: 4 }))
+    expect(held).toMatchObject({ waiting: 4, answered: 0 })
+    const three = ['q1', 'q2', 'q3'].reduce<ReturnType<typeof addAnswer>>((now, id) => addAnswer(now, id, sent('Yes')), held)
+    expect(three).toMatchObject({ waiting: 1, answered: 3 })
+  })
+
+  it('never says fewer are waiting than it shows', () => {
+    const held = addPage(null, page([1, 2], null, { waiting: 2 }))
+    expect(withCounts(held, { waiting: 1, answered: 1 })).toMatchObject({ waiting: 2, answered: 1 })
+  })
+
+  it('counts somebody else’s answer once, whether or not the counts had it already', () => {
+    const theirs = { ...sent('Theirs'), outcome: 'too-late' as const }
+    for (const known of [page([1, 2], null, { waiting: 2 }), page([1, 2], null, { waiting: 2, answered: 1 })]) {
+      const held = withCounts(addAnswer(addPage(null, known), 'q1', theirs)!, { waiting: 1, answered: 1 })
+      expect(held).toMatchObject({ waiting: 1, answered: 1 })
+    }
+  })
+
+  it('keeps what was written until there is an answer', () => {
+    expect((['sent', 'too-late', 'refused', 'failed'] as const).filter(draftIsSpent)).toEqual(['sent', 'too-late'])
   })
 })
 
@@ -736,6 +790,21 @@ describe('the browser’s copy', () => {
     expect(waiting.some(({ path }) => path.includes('c1'))).toBe(true)
   })
 
+  it('does not let a register asked for before a refusal bring the course back', async () => {
+    // As reproduced in review, and with the course remembered from last time.
+    for (const storage of [memory(), memory({ 'sabitek-instructor-course': 'mariam c1' })]) {
+      const slow = slowServer()
+      const store = createHomeStore({ request: slow.request, storage: () => storage })
+      store.start('mariam')
+      store.need('register')
+      store.refused('course', 'c1')
+      await slow.answer('/home', reply(200, homeFor('c1')))
+      expect(names(store)).toEqual([])
+      await slow.answer('/home', reply(200, homeFor('c2')))
+      expect(names(store)).toEqual(['Learner of c2'])
+    }
+  })
+
   it('clears every course on an account refusal, whatever was asked', async () => {
     const { store, answer } = await openBoth()
     store.choose('c1')
@@ -846,6 +915,30 @@ describe('the browser’s copy', () => {
     store.answered('c1')
     expect(store.getSnapshot().questions).toBe(1)
     expect(store.getSnapshot().selected?.questions).toBe(1)
+  })
+
+  it('does not count somebody else’s answer a second time, but asks', async () => {
+    const deps = server()
+    const store = await signIn(deps)
+    deps.on.list = () => reply(200, { ...listOnly, questions: 2 })
+    store.recount()
+    expect(store.getSnapshot()).toMatchObject({ questions: 2, selected: { questions: 2 } })
+    await settle()
+    expect(store.getSnapshot().questions).toBe(2)
+    expect(deps.asked().at(-1)).toBe('/api/instructor/courses')
+    // Home reads its register again when it is next opened.
+    store.need('register')
+    expect(deps.asked().at(-1)).toContain('/api/instructor/home')
+  })
+
+  it('does not let counts from before an answer undo it', async () => {
+    const { store, answer } = await openBoth()
+    store.reload('register')
+    store.answered('c2')
+    await answer('c2', reply(200, homeFor('c2')))
+    expect(store.getSnapshot().questions).toBe(1)
+    await answer('c2', reply(200, { ...homeFor('c2'), questions: 1 }))
+    expect(store.getSnapshot().questions).toBe(1)
   })
 })
 

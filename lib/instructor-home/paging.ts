@@ -8,11 +8,11 @@
  *
  * Fast way first: one page with an exact count, then the other pages together,
  * by row number. Rows added or deleted between those requests move the others
- * along, so a row can come twice or not at all. That shows: the different ids
- * read no longer add up to the count. (The last page reaches past the count, so
- * a row pushed off the end shows as well.) Then everything is read again the
- * slow way, one page after another, each starting after the last id seen, which
- * rows coming and going cannot upset.
+ * along, so a row can come twice or not at all. That shows: a page counts a
+ * different number of rows than the first one did, or the different ids read do
+ * not add up to it. Then everything is read again the slow way, one page after
+ * another, each starting after the last id seen, which rows coming and going
+ * cannot upset.
  *
  * It throws when a page fails or the ids do not move forward: part of a course
  * must never be drawn as a course.
@@ -20,10 +20,12 @@
 
 export const PAGE_ROWS = 1000
 const AT_ONCE = 8
+/** What the database answers when a page starts past the last row. */
+const PAST_THE_END = 'PGRST103'
 
 interface Page<Row> {
   data: Row[] | null
-  error: { message: string } | null
+  error: { message: string; code?: string } | null
   count?: number | null
 }
 
@@ -38,7 +40,7 @@ interface Pageable<Row> extends PromiseLike<Page<Row>> {
 /**
  * `query` builds the query afresh for each page. It must select `id`, set no
  * order or limit of its own, and pass its argument to `select` as the options:
- * the first page asks for the count with it.
+ * the pages read by row number ask for the count with it.
  */
 export async function readAll<Row extends { id: string }>(
   query: (options?: { count: 'exact' }) => PromiseLike<Page<Row>>
@@ -65,25 +67,35 @@ export async function readAll<Row extends { id: string }>(
     const starts: number[] = []
     for (let from = size; from <= total; from += size) starts.push(from)
     const found = new Map(rows.map((row) => [row.id, row]))
-    for (let i = 0; i < starts.length; i += AT_ONCE) {
+    let steady = true
+    for (let i = 0; steady && i < starts.length; i += AT_ONCE) {
       const pages = await Promise.all(
-        starts.slice(i, i + AT_ONCE).map((from) => build().order('id').range(from, from + size - 1))
+        starts.slice(i, i + AT_ONCE).map((from) => build({ count: 'exact' }).order('id').range(from, from + size - 1))
       )
-      for (const page of pages) for (const row of rowsOf(page)) found.set(row.id, row)
+      for (const page of pages) {
+        if (page.error?.code === PAST_THE_END) {
+          steady = false
+          continue
+        }
+        for (const row of rowsOf(page)) found.set(row.id, row)
+        // The pages may each see another moment: one row more or less in any of
+        // them, and the ids alone could add up with one of ours missing.
+        if (page.count !== total) steady = false
+      }
     }
-    if (found.size === total) return [...found.values()]
+    if (steady && found.size === total) return [...found.values()]
   }
 
-  const steady: Row[] = []
+  const all: Row[] = []
   let after = ''
   for (;;) {
     const query = after ? build().gt('id', after) : build()
     const page = rowsOf(await query.order('id').limit(PAGE_ROWS))
-    if (page.length === 0) return steady
+    if (page.length === 0) return all
     for (const row of page) {
       if (!(row.id > after)) throw new Error('Reading stopped: the ids do not move forward')
       after = row.id
-      steady.push(row)
+      all.push(row)
     }
   }
 }

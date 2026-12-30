@@ -516,6 +516,16 @@ describe('POST /api/instructor/answer-question', () => {
     })
   })
 
+  it('files the question under its lesson’s course, which decides who may read the answer', async () => {
+    const asked = row()
+    const told = db.notifications.length
+    await withRow(asked, { course_id: courseOf('one') }, async () => {
+      expect((await send('questions', asked.id!)).status).toBe(200)
+      expect(asked.course_id).toBe(courseOf('questions'))
+    })
+    db.notifications.length = told
+  })
+
   it('keeps the first answer, and tells the second what it is', async () => {
     const asked = row()
     const told = db.notifications.length

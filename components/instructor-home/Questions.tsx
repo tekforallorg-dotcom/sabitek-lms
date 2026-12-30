@@ -13,7 +13,14 @@ import {
   useHome,
   type AnswerResult,
 } from '@/lib/instructor-home/client'
-import { addAnswer, addPage, type HeldInbox, type HeldQuestion } from '@/lib/instructor-home/inbox'
+import {
+  addAnswer,
+  addPage,
+  draftIsSpent,
+  withCounts,
+  type HeldInbox,
+  type HeldQuestion,
+} from '@/lib/instructor-home/inbox'
 import { shortDate } from '@/lib/instructor-home/dates'
 import { courseName } from '@/lib/instructor-home/search'
 import Picker from './Picker'
@@ -158,6 +165,15 @@ function List({
   const open = chosen === undefined ? waiting[0]?.id : chosen
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
+  const recount = async () => {
+    try {
+      const page = await fetchInbox(courseId, answered, null)
+      setInbox((held) => held && withCounts(held, page))
+    } catch {
+      // The counts stay as they are; a refusal has been acted on already.
+    }
+  }
+
   const settle = (id: string, text: string, result: AnswerResult) => {
     // Refused: this list is on its way out (see the key above).
     if (result.kind === 'refused' || result.kind === 'failed') return
@@ -165,6 +181,7 @@ function List({
     setInbox((held) => addAnswer(held, id, { text: outcome === 'sent' ? text : result.answer, at, outcome }))
     // The next one waiting opens by itself.
     setChosen(undefined)
+    if (outcome === 'too-late') recount()
   }
 
   return (
@@ -287,7 +304,7 @@ function Question({
     const result = await sendAnswer(id, question.course.id, clean)
     setSending(false)
     if (result.kind === 'failed') return setProblem(result.reason)
-    drafts.delete(draftKey)
+    if (draftIsSpent(result.kind)) drafts.delete(draftKey)
     onSettled(clean, result)
   }
 

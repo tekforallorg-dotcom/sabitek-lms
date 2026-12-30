@@ -87,7 +87,8 @@ export function createHomeStore({ request, storage }: Deps) {
   // as the person it was sent to is here, and not after.
   let visit = 0
   const list = { latest: 0, asking: false, at: 0 }
-  const register = { latest: 0, asking: false, at: 0 }
+  /** `about`: the course the latest request named, or null when the server is to choose. */
+  const register = { latest: 0, asking: false, at: 0, about: null as string | null }
   const byCourse = new Map<string, HomeSelected>()
   const listeners = new Set<() => void>()
 
@@ -127,11 +128,16 @@ export function createHomeStore({ request, storage }: Deps) {
   /**
    * This course is not theirs, or not there. Its learners go now, not when the
    * next answer comes. Another course that is on screen stays as it is.
+   *
+   * A register on its way was allowed before this refusal and may be about this
+   * very course: by name, or because the server was left to choose. It is not
+   * waited for, or it would bring the learners back.
    */
   function forgetCourse(courseId: string) {
     byCourse.delete(courseId)
     if (remembered() === courseId) remember(null)
-    if (snapshot.selected?.course.id === courseId || snapshot.opening === courseId) {
+    const onItsWay = register.asking && (register.about === null || register.about === courseId)
+    if (snapshot.selected?.course.id === courseId || snapshot.opening === courseId || onItsWay) {
       set({ selected: null, opening: null, status: 'loading' })
       loadRegister(null)
     } else if (!register.asking) {
@@ -172,6 +178,7 @@ export function createHomeStore({ request, storage }: Deps) {
     const mine = ++register.latest
     const during = visit
     register.asking = true
+    register.about = courseId
     let answer: InstructorHome | null = null
     let refusal: Refusal | null = null
     try {
@@ -204,6 +211,13 @@ export function createHomeStore({ request, storage }: Deps) {
       if (snapshot.status !== 'ready') set({ status: 'loading' })
       loadRegister(snapshot.opening ?? snapshot.selected?.course.id ?? remembered())
     }
+  }
+
+  /** Whatever is on its way was counted before the change that calls this: ask again. */
+  function askAgainForWhatIsComing() {
+    register.at = 0
+    if (register.asking) loadRegister(register.about)
+    else if (list.asking) loadList()
   }
 
   return {
@@ -254,11 +268,22 @@ export function createHomeStore({ request, storage }: Deps) {
       const less = (n: number) => Math.max(0, n - 1)
       const fresh = known && { ...known, questions: less(known.questions) }
       if (fresh) byCourse.set(courseId, fresh)
-      register.at = 0
       set({
         questions: snapshot.questions === null ? null : less(snapshot.questions),
         ...(fresh && snapshot.selected?.course.id === courseId && { selected: fresh }),
       })
+      askAgainForWhatIsComing()
+    },
+    /**
+     * Somebody else had answered already. Whether the counts here are from
+     * before or after that is not known, so they are asked for, not guessed.
+     */
+    recount() {
+      if (register.asking || list.asking) askAgainForWhatIsComing()
+      else {
+        register.at = 0
+        loadList()
+      }
     },
   }
 }
@@ -335,7 +360,7 @@ export async function sendAnswer(questionId: string, courseId: string, answer: s
     if (res.status === 409) {
       const standing = await res.json()
       if (standing.code === ALREADY_ANSWERED) {
-        homeStore.answered(courseId)
+        homeStore.recount()
         return { kind: 'too-late', answer: standing.answer, at: standing.answeredAt ?? null }
       }
     }
