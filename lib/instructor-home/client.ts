@@ -206,10 +206,14 @@ export function createHomeStore({ request, storage }: Deps) {
     })
   }
 
-  /** The newest list does not have the course on screen, or the one being opened: another is asked for. */
-  function leaveUnlisted() {
+  /**
+   * The newest list does not have the course on screen, or the one being opened,
+   * or it has courses where there were none: another register is asked for.
+   */
+  function followList() {
     const shown = snapshot.selected?.course.id ?? snapshot.opening
-    if (!shown || isListed(shown)) return
+    const first = !shown && snapshot.status === 'ready' && !register.asking && !!snapshot.courses?.length
+    if (shown ? isListed(shown) : !first) return
     set({ selected: null, opening: null, status: 'loading' })
     loadRegister(null)
   }
@@ -244,7 +248,7 @@ export function createHomeStore({ request, storage }: Deps) {
       return
     }
     takeList(answer, mine)
-    leaveUnlisted()
+    followList()
   }
 
   async function loadRegister(courseId: string | null): Promise<void> {
@@ -268,7 +272,7 @@ export function createHomeStore({ request, storage }: Deps) {
       // Another course is wanted by now, but the list that came with this one can still be the newest.
       if (answer && mine > listFrom) {
         takeList({ courses: answer.courses, questions: answer.questions, setup: answer.setup }, mine)
-        leaveUnlisted()
+        followList()
       }
       return
     }
@@ -368,17 +372,32 @@ export function createHomeStore({ request, storage }: Deps) {
   }
 }
 
+/** A request that has stalled is a lost one: it is not waited for, and it holds nothing up. */
+export const GIVE_UP_AFTER = 30_000
+
 /**
  * Sent with the session of the person the answer is for, or not at all. The
  * browser has one session: between somebody signing in and this copy hearing of
  * it, a request made for the last person would carry the new one's.
  */
 async function fetchAs(person: string | null, path: string, init: RequestInit = {}): Promise<Response> {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession()
-  if (!session || session.user.id !== person) return new Response(null, { status: 401 })
-  return fetch(path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${session.access_token}` } })
+  const limit = new AbortController()
+  const tooLong = new Promise<never>((_, reject) =>
+    limit.signal.addEventListener('abort', () => reject(new Error('The server took too long')))
+  )
+  // Not stopped when the answer begins: what is in it can stall as well.
+  setTimeout(() => limit.abort(), GIVE_UP_AFTER)
+  const send = async () => {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession()
+    if (!session || session.user.id !== person) return new Response(null, { status: 401 })
+    // Given up while the session was being renewed: it must not go out after all.
+    if (limit.signal.aborted) return tooLong
+    const headers = { ...init.headers, Authorization: `Bearer ${session.access_token}` }
+    return fetch(path, { ...init, headers, signal: limit.signal })
+  }
+  return Promise.race([send(), tooLong])
 }
 
 export const homeStore = createHomeStore({

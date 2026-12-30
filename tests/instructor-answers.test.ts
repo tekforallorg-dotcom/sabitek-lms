@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, ALREADY_ANSWERED } from '@/lib/api-refusals'
-import { FRESH_FOR, homeStore, keepFresh, sendAnswer, SETTLED_AFTER } from '@/lib/instructor-home/client'
+import { FRESH_FOR, GIVE_UP_AFTER, homeStore, keepFresh, sendAnswer, SETTLED_AFTER } from '@/lib/instructor-home/client'
 
 const browser = vi.hoisted(() => ({ signedIn: 'mariam' }))
 vi.mock('@/lib/supabase', () => ({
@@ -15,6 +15,8 @@ describe('what the dashboard says after an answer', () => {
   let word: () => Promise<Response>
   /** Whether the figures can be read, and how often they were asked for. */
   let online = true
+  let stall: 'nothing' | 'start' | 'body' | 'answer' = 'nothing'
+  let noCourse = false
   let reads = 0
   const settle = (ms = 5) => vi.advanceTimersByTimeAsync(ms)
   const become = (person: string) => {
@@ -22,6 +24,9 @@ describe('what the dashboard says after an answer', () => {
     homeStore.start(person)
   }
   const lost = async () => Promise.reject(new TypeError('no connection'))
+  /** As the browser does it: nothing comes, until the request is given up. */
+  const stalled = (signal: AbortSignal) =>
+    new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
   const unsure = () => homeStore.getSnapshot().unsure
   const says = () => [homeStore.getSnapshot().questions, homeStore.getSnapshot().selected?.questions]
 
@@ -29,10 +34,15 @@ describe('what the dashboard says after an answer', () => {
     vi.useFakeTimers()
     waiting = 3
     online = true
-    vi.stubGlobal('fetch', async (path: string) => {
-      if (path.includes('answer-question')) return word()
+    stall = 'nothing'
+    noCourse = false
+    vi.stubGlobal('fetch', async (path: string, { signal }: { signal: AbortSignal }) => {
+      if (path.includes('answer-question')) return stall === 'answer' ? stalled(signal) : word()
       reads++
       if (!online) return lost()
+      if (stall === 'start') return stalled(signal)
+      if (stall === 'body') return { ok: true, json: () => stalled(signal) }
+      if (noCourse) return Response.json({ courses: [], questions: 0, setup: [], ...(path.includes('/home') && { selected: null }) })
       const selected = { course, words: { one: 'learner', many: 'learners' }, lessons: [], learners: [], questions: waiting }
       return Response.json({ courses: [course], questions: waiting, setup: [], ...(path.includes('/home') && { selected }) })
     })
@@ -135,6 +145,41 @@ describe('what the dashboard says after an answer', () => {
     waiting = 1
     await settle(FRESH_FOR)
     expect(homeStore.getSnapshot()).toMatchObject({ listStatus: 'ready', questions: 1 })
+    close()
+  })
+
+  it.each(['start', 'body'] as const)('is read again after a read that stalled at the %s', async (where) => {
+    const { close } = openPage()
+    stall = where
+    await settle(FRESH_FOR)
+    stall = 'nothing'
+    waiting = 2
+    await settle(FRESH_FOR)
+    expect(homeStore.getSnapshot().questions).toBe(2)
+    close()
+  })
+
+  it('is in doubt after an answer that stalled', async () => {
+    stall = 'answer'
+    const sent = sendAnswer('q1', 'c1', 'Yes')
+    await settle(GIVE_UP_AFTER)
+    expect(await sent).toMatchObject({ kind: 'failed', unsure: true })
+    expect(unsure()).toBe(true)
+    waiting = 2
+    await settle(SETTLED_AFTER)
+    expect([says(), unsure()]).toEqual([[2, 2], false])
+  })
+
+  it('opens the first course when it was made in another tab', async () => {
+    noCourse = true
+    homeStore.reload('register')
+    await settle()
+    expect(homeStore.getSnapshot()).toMatchObject({ courses: [], selected: null, status: 'ready' })
+    const { close } = openPage()
+    noCourse = false
+    await settle(FRESH_FOR)
+    expect(homeStore.getSnapshot()).toMatchObject({ status: 'ready', selected: { course: { id: 'c1' } } })
+    expect(says()).toEqual([3, 3])
     close()
   })
 
