@@ -174,6 +174,40 @@ describe('the people waiting for approval, on the overview', () => {
     await see('Pupil 060')
     expect(page.text()).not.toContain('could not be loaded')
   })
+
+  it('are not replaced by the slow answer to an earlier try', async () => {
+    classOf(60, (i) => (i > 58 ? { status: 'pending_approval' } : {}))
+    failing = (path) => path.includes('status=pending_approval')
+    await open()
+    await see('The people waiting could not be loaded.')
+
+    // The retry reads both people, then its answer is slow to arrive.
+    failing = () => false
+    const answered = fetch
+    let arrive = () => {}
+    const slow = new Promise<void>((done) => { arrive = done })
+    let read = false
+    vi.stubGlobal('fetch', async (path: string) => {
+      const answer = await answered(path)
+      if (!read && path.includes('status=pending_approval')) {
+        read = true
+        await slow
+      }
+      return answer
+    })
+    page.press('Try again')
+    await vi.waitFor(() => expect(read).toBe(true))
+
+    fake.tables.cohort_members[58].status = 'active'
+    page.press('Members')
+    await settle()
+    page.press('Overview')
+    await see('Pupil 060')
+    arrive()
+    await settle()
+    expect(page.text()).toContain('Pupil 060')
+    expect(page.text()).not.toContain('Pupil 059')
+  })
 })
 
 describe('the invite links', () => {

@@ -199,6 +199,7 @@ function CohortDetailPageContent() {
   const [memberReload, setMemberReload] = useState(0)
   const [fetchedPending, setFetchedPending] = useState<CohortMember[] | null>(null)
   const [pendingFailed, setPendingFailed] = useState(false)
+  const [pendingTry, setPendingTry] = useState(0)
   const [exporting, setExporting] = useState(false)
   const memberTableRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(true)
@@ -360,7 +361,10 @@ function CohortDetailPageContent() {
     ? memberList.members.filter((m) => m.status === 'pending_approval').slice(0, 5)
     : fetchedPending
 
-  const fetchPending = () => {
+  // Asked again when the list changes or on "Try again". Every ask goes through
+  // this effect, so a slow answer never replaces a newer one.
+  useEffect(() => {
+    if (activeTab !== 'overview' || holdsEveryone || !memberList?.counts.pending_approval) return
     let overtaken = false
     setPendingFailed(false)
     loadMembers({ page: 1, limit: 5, status: 'pending_approval', search: '' })
@@ -371,13 +375,8 @@ function CohortDetailPageContent() {
         setPendingFailed(true)
       })
     return () => { overtaken = true }
-  }
-
-  useEffect(() => {
-    if (activeTab !== 'overview' || holdsEveryone || !memberList?.counts.pending_approval) return
-    return fetchPending()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, memberList])
+  }, [activeTab, memberList, pendingTry])
 
   useEffect(() => {
     if (user && cohortId && activeTab === 'invite') {
@@ -980,7 +979,7 @@ function CohortDetailPageContent() {
                     {!holdsEveryone && pendingFailed ? (
                       <div role="alert" className="text-sm text-gray-500">
                         <p className="mb-3">The people waiting could not be loaded.</p>
-                        <Button variant="outline" size="sm" onClick={fetchPending} className={secondaryBtn}>Try again</Button>
+                        <Button variant="outline" size="sm" onClick={() => setPendingTry((n) => n + 1)} className={secondaryBtn}>Try again</Button>
                       </div>
                     ) : !pendingMembers ? (
                       <SabiLoader text="Loading..." size="sm" />
