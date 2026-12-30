@@ -276,14 +276,14 @@ export function createHomeStore({ request, storage }: Deps) {
     },
     /**
      * Somebody else had answered already. Whether the counts here are from
-     * before or after that is not known, so they are asked for, not guessed.
+     * before or after that is not known, so they are asked for, not guessed:
+     * with the register when there is one, because Home's sentence uses it.
      */
     recount() {
-      if (register.asking || list.asking) askAgainForWhatIsComing()
-      else {
-        register.at = 0
-        loadList()
-      }
+      register.at = 0
+      if (register.asking) loadRegister(register.about)
+      else if (snapshot.selected) loadRegister(snapshot.selected.course.id)
+      else loadList()
     },
   }
 }

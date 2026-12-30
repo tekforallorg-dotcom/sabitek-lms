@@ -4,7 +4,7 @@ import { notificationsFor, type Notification } from '@/hooks/useNotifications'
 import { recentChanges } from '@/lib/instructor-home/changes'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
-import { addAnswer, addPage, draftIsSpent, withCounts } from '@/lib/instructor-home/inbox'
+import { addAnswer, addPage, answersOnTheWay, draftIsSpent, recounted } from '@/lib/instructor-home/inbox'
 import { drawClass, openingAt, rowHeight } from '@/lib/instructor-home/picture'
 import { measure } from '@/components/instructor-home/measure'
 import { summariseQuiz } from '@/lib/instructor-home/quiz-summary'
@@ -439,7 +439,7 @@ describe('what is held on the Questions page', () => {
   it('keeps an answer when a page read before it arrives after it', () => {
     const first = addAnswer(addPage(null, page([1, 2], 'two')), 'q1', sent('One'))
     // Read before the answer was saved: it lists q1 as waiting, and counts it.
-    const held = addPage(first, page([1, 2, 3, 4], null))
+    const held = addPage(first, page([1, 2, 3, 4], null), false)
     expect(answers(held)).toEqual(['One', null, null, null])
     expect(held).toMatchObject({ waiting: 3, answered: 1, after: null })
   })
@@ -467,15 +467,56 @@ describe('what is held on the Questions page', () => {
 
   it('never says fewer are waiting than it shows', () => {
     const held = addPage(null, page([1, 2], null, { waiting: 2 }))
-    expect(withCounts(held, { waiting: 1, answered: 1 })).toMatchObject({ waiting: 2, answered: 1 })
+    expect(recounted(held, page([2], null, { waiting: 1, answered: 1 }))).toMatchObject({ waiting: 2, answered: 1 })
   })
 
   it('counts somebody else’s answer once, whether or not the counts had it already', () => {
     const theirs = { ...sent('Theirs'), outcome: 'too-late' as const }
     for (const known of [page([1, 2], null, { waiting: 2 }), page([1, 2], null, { waiting: 2, answered: 1 })]) {
-      const held = withCounts(addAnswer(addPage(null, known), 'q1', theirs)!, { waiting: 1, answered: 1 })
+      const held = recounted(addAnswer(addPage(null, known), 'q1', theirs), page([2], null, { waiting: 1, answered: 1 }))
       expect(held).toMatchObject({ waiting: 1, answered: 1 })
     }
+  })
+
+  it('counts an answer once when a page has seen it before its sender hears back', () => {
+    // As reproduced in review: 45 waiting and 30 answered, one sent, saved, and
+    // the next page read, all before the browser is told that it was saved.
+    const way = answersOnTheWay()
+    let held = addPage(null, page([1, 2], 'two', { waiting: 45, answered: 30 }))
+    way.sending()
+    const countsHold = way.mark()
+    held = addPage(held, page([3, 4], 'four', { waiting: 44, answered: 31 }), countsHold())
+    expect(held).toMatchObject({ waiting: 45, answered: 30 })
+    way.settled()
+    held = addAnswer(held, 'q1', sent('Yes'))!
+    expect(held).toMatchObject({ waiting: 44, answered: 31 })
+    const again = way.mark()
+    expect(again()).toBe(true)
+    expect(recounted(held, page([2, 3], 'three', { waiting: 44, answered: 31 }))).toMatchObject({ waiting: 44, answered: 31, after: 'four' })
+  })
+
+  it('uses no figures from a request that an answer overlapped at either end', () => {
+    const way = answersOnTheWay()
+    const before = way.mark()
+    way.sending()
+    const during = way.mark()
+    way.settled()
+    expect([before(), during()]).toEqual([false, false])
+    expect(way.mark()()).toBe(true)
+  })
+
+  it('lets a wrong figure go down as well as up when it asks again', () => {
+    const held = addPage(null, page([1], null, { waiting: 1, answered: 9 }))
+    expect(recounted(held, page([1], null, { waiting: 1, answered: 2 }))).toMatchObject({ answered: 2 })
+  })
+
+  it('shows a question that a recount has found, or the way to it', () => {
+    const held = addAnswer(addPage(null, page([1], null, { waiting: 1 })), 'q1', sent('Yes'))
+    expect(recounted(held, page([5], null, { waiting: 1, answered: 1 }))?.questions.map(({ id }) => id)).toEqual(['q1', 'q5'])
+    expect(recounted(held, page([5], 'five', { waiting: 30, answered: 1 }))?.after).toBe('five')
+    // Nothing new: no button that leads nowhere, however long the first page was.
+    const all = addAnswer(addPage(null, page([1, 2, 3], null, { waiting: 3 })), 'q1', sent('Yes'))
+    expect(recounted(all, page([2], 'two', { waiting: 2, answered: 1 }))?.after).toBeNull()
   })
 
   it('keeps what was written until there is an answer', () => {
@@ -920,15 +961,13 @@ describe('the browser’s copy', () => {
   it('does not count somebody else’s answer a second time, but asks', async () => {
     const deps = server()
     const store = await signIn(deps)
-    deps.on.list = () => reply(200, { ...listOnly, questions: 2 })
     store.recount()
     expect(store.getSnapshot()).toMatchObject({ questions: 2, selected: { questions: 2 } })
+    // Home may be on screen by now: its register is read again, not only the list.
+    deps.on.register = () => reply(200, { ...homeFor('c1'), questions: 0, selected: { ...registerOf('c1'), questions: 0 } })
+    store.recount()
     await settle()
-    expect(store.getSnapshot().questions).toBe(2)
-    expect(deps.asked().at(-1)).toBe('/api/instructor/courses')
-    // Home reads its register again when it is next opened.
-    store.need('register')
-    expect(deps.asked().at(-1)).toContain('/api/instructor/home')
+    expect(store.getSnapshot()).toMatchObject({ questions: 0, selected: { questions: 0 } })
   })
 
   it('does not let counts from before an answer undo it', async () => {

@@ -16,8 +16,9 @@ import {
 import {
   addAnswer,
   addPage,
+  answersOnTheWay,
   draftIsSpent,
-  withCounts,
+  recounted,
   type HeldInbox,
   type HeldQuestion,
 } from '@/lib/instructor-home/inbox'
@@ -108,6 +109,7 @@ function List({
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   // Undefined until somebody chooses: then the first unanswered one is open.
   const [chosen, setChosen] = useState<string | null | undefined>(undefined)
+  const [onTheWay] = useState(answersOnTheWay)
   const refused = useRef(onRefused)
   useEffect(() => {
     refused.current = onRefused
@@ -115,9 +117,11 @@ function List({
 
   const load = useCallback(
     async (after: string | null) => {
+      const countsHold = onTheWay.mark()
       try {
         const page = await fetchInbox(courseId, answered, after)
-        setInbox((held) => addPage(after ? held : null, page))
+        const counts = countsHold()
+        setInbox((held) => addPage(after ? held : null, page, counts))
         setState('ready')
       } catch (error) {
         const problem = error instanceof RequestError ? error : null
@@ -129,7 +133,7 @@ function List({
         }
       }
     },
-    [courseId, answered]
+    [courseId, answered, onTheWay]
   )
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- set when the answer arrives
@@ -166,22 +170,30 @@ function List({
   const { support, title } = heading(inbox, answered ? null : (waiting[0]?.askedAt ?? null))
 
   const recount = async () => {
+    const countsHold = onTheWay.mark()
     try {
       const page = await fetchInbox(courseId, answered, null)
-      setInbox((held) => held && withCounts(held, page))
+      // Another answer has gone out since: its own recount follows.
+      if (countsHold()) setInbox((held) => recounted(held, page))
     } catch {
       // The counts stay as they are; a refusal has been acted on already.
     }
   }
 
-  const settle = (id: string, text: string, result: AnswerResult) => {
+  const send = async ({ id, course }: HeldQuestion, text: string): Promise<AnswerResult> => {
+    onTheWay.sending()
+    const result = await sendAnswer(id, course.id, text)
+    onTheWay.settled()
     // Refused: this list is on its way out (see the key above).
-    if (result.kind === 'refused' || result.kind === 'failed') return
-    const { kind: outcome, at } = result
-    setInbox((held) => addAnswer(held, id, { text: outcome === 'sent' ? text : result.answer, at, outcome }))
-    // The next one waiting opens by itself.
-    setChosen(undefined)
-    if (outcome === 'too-late') recount()
+    if (result.kind === 'refused') return result
+    if (result.kind !== 'failed') {
+      const { kind: outcome, at } = result
+      setInbox((held) => addAnswer(held, id, { text: outcome === 'sent' ? text : result.answer, at, outcome }))
+      // The next one waiting opens by itself, unless another was opened meanwhile.
+      setChosen((now) => (now === id ? undefined : now))
+    }
+    recount()
+    return result
   }
 
   return (
@@ -209,7 +221,7 @@ function List({
                 showCourse={!courseId && severalCourses}
                 open={question.id === open}
                 onOpen={(value) => setChosen(value ? question.id : null)}
-                onSettled={(text, result) => settle(question.id, text, result)}
+                onSend={(text) => send(question, text)}
               />
             </li>
           ))}
@@ -267,13 +279,13 @@ function Question({
   showCourse,
   open,
   onOpen,
-  onSettled,
+  onSend,
 }: {
   question: HeldQuestion
   showCourse: boolean
   open: boolean
   onOpen: (open: boolean) => void
-  onSettled: (text: string, result: AnswerResult) => void
+  onSend: (text: string) => Promise<AnswerResult>
 }) {
   const { user } = useAuth()
   const { id, name, answer, answeredAt, outcome } = question
@@ -301,11 +313,10 @@ function Question({
     }
     setSending(true)
     setProblem(null)
-    const result = await sendAnswer(id, question.course.id, clean)
+    const result = await onSend(clean)
     setSending(false)
     if (result.kind === 'failed') return setProblem(result.reason)
     if (draftIsSpent(result.kind)) drafts.delete(draftKey)
-    onSettled(clean, result)
   }
 
   return (

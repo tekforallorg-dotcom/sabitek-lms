@@ -9,7 +9,9 @@ import type { Inbox, InboxQuestion } from './types'
  *  - an answer that arrives after a page neither drops it nor moves the place
  *    from which the next one is read.
  *
- * Newer counts from the server are taken in as they come (see `withCounts`).
+ * The counts are the server's, with one exception: figures read while an answer
+ * was being sent may or may not include it, and nobody can tell which. Those are
+ * not used (see `answersOnTheWay`); the page asks again once the answer is in.
  */
 
 export interface HeldQuestion extends InboxQuestion {
@@ -21,27 +23,50 @@ export interface HeldInbox extends Omit<Inbox, 'questions'> {
   questions: HeldQuestion[]
 }
 
-/**
- * The server's counts, put together with what has happened here since they were
- * read. An answer moves a question from one count to the other, so their sum
- * holds whichever side of it they were read on, and "answered" only grows. The
- * page never says fewer are waiting than it shows waiting.
- */
-export function withCounts(held: HeldInbox, counts: Pick<Inbox, 'waiting' | 'answered'>): HeldInbox {
-  const answered = Math.max(held.answered, counts.answered)
+/** Says of each request whether an answer was on its way at any time while it was out. */
+export function answersOnTheWay() {
+  let sending = 0
+  let moves = 0
+  return {
+    sending: () => void (sending++, moves++),
+    settled: () => void (sending--, moves++),
+    /** Call as a request goes out, and what it returns when the answer is here: may its counts be used? */
+    mark() {
+      const before = moves
+      const quiet = sending === 0
+      return () => quiet && moves === before
+    },
+  }
+}
+
+/** The server's counts. The page never says fewer are waiting than it shows waiting. */
+function withCounts(held: HeldInbox, { waiting, answered }: Pick<Inbox, 'waiting' | 'answered'>): HeldInbox {
   const shown = held.questions.filter((question) => question.answer === null).length
-  return { ...held, answered, waiting: Math.max(counts.waiting + counts.answered - answered, shown) }
+  return { ...held, answered, waiting: Math.max(waiting, shown) }
 }
 
 /** Written text is let go once there is an answer. Signed out or refused, it is kept for its writer. */
 export const draftIsSpent = (outcome: 'sent' | 'too-late' | 'refused' | 'failed') =>
   outcome === 'sent' || outcome === 'too-late'
 
-export function addPage(held: HeldInbox | null, page: Inbox): HeldInbox {
+/** The next page. `counts`: whether the figures that came with it may be used. */
+export function addPage(held: HeldInbox | null, page: Inbox, counts = true): HeldInbox {
   if (!held) return page
   const have = new Set(held.questions.map((question) => question.id))
   const questions = [...held.questions, ...page.questions.filter((question) => !have.has(question.id))]
-  return withCounts({ ...held, questions, after: page.after }, page)
+  return withCounts({ ...held, questions, after: page.after }, counts ? page : held)
+}
+
+/**
+ * The first page read again, for its counts. When everything had been shown and
+ * more are waiting now, those were asked since: they are added, or the way to
+ * them is, so no question is counted that cannot be reached.
+ */
+export function recounted(held: HeldInbox | null, page: Inbox): HeldInbox | null {
+  if (!held) return held
+  const next = withCounts(held, page)
+  const shown = next.questions.filter((question) => question.answer === null).length
+  return next.after === null && next.waiting > shown ? addPage(held, page) : next
 }
 
 export function addAnswer(
@@ -51,7 +76,7 @@ export function addAnswer(
 ): HeldInbox | null {
   // Not there, or answered already: nothing to change, and nothing to count twice.
   if (!held?.questions.some((question) => question.id === id && question.answer === null)) return held
-  // Somebody else's answer may be in the counts already: those are asked for again.
+  // Somebody else's answer may be in the counts already.
   const counted = answer.outcome === 'sent' ? 1 : 0
   return {
     ...held,
