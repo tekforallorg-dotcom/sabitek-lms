@@ -27,6 +27,8 @@ export interface HomeCourse {
   slug: string
   status: CourseStatus
   createdAt: string | null
+  /** The course's own picture, or null when it has none. */
+  cover: string | null
   lessons: number
   /** Null when it could not be counted. Never 0 for "unknown". */
   learners: number | null

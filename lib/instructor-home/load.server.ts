@@ -57,7 +57,7 @@ const RECENT_QUESTIONS = 6
 const INBOX_PAGE = 20
 
 const COURSE_COLUMNS =
-  'id, title, slug, status, created_at, instructor_id, institution_id, lessons(count), course_enrollments(count)'
+  'id, title, slug, status, created_at, cover_image_url, instructor_id, institution_id, lessons(count), course_enrollments(count)'
 
 interface CourseRow {
   id: string
@@ -65,6 +65,7 @@ interface CourseRow {
   slug: string
   status: CourseStatus | null
   created_at: string | null
+  cover_image_url: string | null
   instructor_id: string
   institution_id: string | null
   lessons: { count: number }[]
@@ -103,6 +104,7 @@ const toCourse = (row: CourseRow, learners: number | null): HomeCourse => ({
   slug: row.slug,
   status: row.status ?? 'draft',
   createdAt: row.created_at,
+  cover: row.cover_image_url || null,
   lessons: row.lessons[0]?.count ?? 0,
   learners,
 })

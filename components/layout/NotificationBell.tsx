@@ -1,7 +1,8 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import Link from 'next/link'
-import { useNotifications, type NotificationType } from '@/hooks/useNotifications'
+import { useAuth } from '@/hooks/useAuth'
+import { supabase } from '@/lib/supabase'
 import {
   Bell,
   Medal,
@@ -10,6 +11,24 @@ import {
   GraduationCap,
   Info,
 } from 'lucide-react'
+
+type NotificationType =
+  | 'badge'
+  | 'announcement'
+  | 'cohort'
+  | 'completion'
+  | 'system'
+
+interface Notification {
+  id: string
+  user_id: string
+  type: NotificationType
+  title: string
+  body: string | null
+  href: string | null
+  read_at: string | null
+  created_at: string
+}
 
 const TYPE_META: Record<
   NotificationType,
@@ -54,9 +73,38 @@ function relativeTime(iso: string): string {
 }
 
 export default function NotificationBell() {
+  const { user } = useAuth()
   const [open, setOpen] = useState(false)
-  const { user, items, unread, markAllRead, markOneRead } = useNotifications(open)
+  const [items, setItems] = useState<Notification[]>([])
   const containerRef = useRef<HTMLDivElement>(null)
+
+  const unread = items.filter((n) => !n.read_at).length
+
+  const fetchNotifications = useCallback(async () => {
+    if (!user) return
+    try {
+      const { data, error } = await supabase
+        .from('notifications')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(15)
+      if (error) {
+        setItems([])
+        return
+      }
+      setItems((data as Notification[]) || [])
+    } catch {
+      setItems([])
+    }
+  }, [user])
+
+  useEffect(() => {
+    fetchNotifications()
+  }, [fetchNotifications])
+
+  useEffect(() => {
+    if (open) fetchNotifications()
+  }, [open, fetchNotifications])
 
   useEffect(() => {
     if (!open) return
@@ -68,6 +116,30 @@ export default function NotificationBell() {
     document.addEventListener('mousedown', onClick)
     return () => document.removeEventListener('mousedown', onClick)
   }, [open])
+
+  const markAllRead = async () => {
+    try {
+      const now = new Date().toISOString()
+      await supabase
+        .from('notifications')
+        .update({ read_at: now })
+        .is('read_at', null)
+      fetchNotifications()
+    } catch {
+      // ignore
+    }
+  }
+
+  const markOneRead = async (id: string) => {
+    try {
+      await supabase
+        .from('notifications')
+        .update({ read_at: new Date().toISOString() })
+        .eq('id', id)
+    } catch {
+      // ignore
+    }
+  }
 
   if (!user) return null
 

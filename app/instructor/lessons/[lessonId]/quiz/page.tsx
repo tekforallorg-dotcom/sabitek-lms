@@ -234,7 +234,7 @@ export default function QuizPage({ params }: PageProps) {
   }
 
   // Back to the course this quiz belongs to; to the list if it is not known.
-  const backHref = courseSlug ? `/instructor/courses/${courseSlug}` : '/instructor/courses'
+  const backHref = courseSlug ? `/instructor/courses/${courseSlug}` : '/instructor'
 
   const inputClasses = "rounded-xl bg-white/70 border-gray-200 placeholder:text-gray-400 focus:border-red-400 focus:ring-red-400"
   const labelClasses = "text-sm font-medium text-gray-700"

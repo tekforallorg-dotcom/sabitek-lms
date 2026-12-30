@@ -181,7 +181,7 @@ export default function CreateCoursePage() {
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
         {/* Header */}
         <button
-          onClick={() => router.push('/instructor/courses')}
+          onClick={() => router.push('/instructor')}
           className="flex items-center gap-2 text-gray-500 hover:text-red-600 transition-colors mb-6"
         >
           <ChevronLeft className="w-4 h-4" />
@@ -443,7 +443,7 @@ export default function CreateCoursePage() {
                     <span className="relative">Create Course</span>
                   )}
                 </Button>
-                <Link href="/instructor/courses">
+                <Link href="/instructor">
                   <Button
                     type="button"
                     variant="outline"

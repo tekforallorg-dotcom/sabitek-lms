@@ -287,7 +287,7 @@ export default function CourseManagementPage() {
 
       if (courseError || !courseData) {
         console.error('Course not found or unauthorized')
-        router.push('/instructor/courses')
+        router.push('/instructor')
         return
       }
 
@@ -401,8 +401,8 @@ export default function CourseManagementPage() {
               if (!courseError) {
                 showModal('Success', 'Course deleted successfully!', 'success', [
                   {
-                    label: 'Go to your courses',
-                    onClick: () => router.push('/instructor/courses'),
+                    label: 'Go to Dashboard',
+                    onClick: () => router.push('/instructor'),
                     variant: 'primary',
                   },
                 ])
@@ -976,7 +976,7 @@ export default function CourseManagementPage() {
 
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
           <div className="flex items-center gap-2 text-sm text-gray-500 mb-4">
-            <button onClick={() => router.push('/instructor/courses')} className="hover:text-red-600 transition-colors">
+            <button onClick={() => router.push('/instructor')} className="hover:text-red-600 transition-colors">
               Instructor Dashboard
             </button>
             <span>/</span>

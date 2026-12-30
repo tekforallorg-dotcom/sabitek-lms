@@ -1,25 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
-import { notificationsFor, type Notification } from '@/hooks/useNotifications'
 import { recentChanges } from '@/lib/instructor-home/changes'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
 import { addAnswer, addPage, answersOnTheWay, draftIsSpent, recounted } from '@/lib/instructor-home/inbox'
-import { drawClass, openingAt, rowHeight } from '@/lib/instructor-home/picture'
-import { measure } from '@/components/instructor-home/measure'
 import { summariseQuiz } from '@/lib/instructor-home/quiz-summary'
-import { courseNote, matches, searchHome } from '@/lib/instructor-home/search'
-import { homeSentence } from '@/lib/instructor-home/sentence'
-import {
-  buildLessonSequence,
-  groupName,
-  lessonStates,
-  lessonWindows,
-  nextStep,
-  sortByProgress,
-  stateInWords,
-  surveyCourse,
-} from '@/lib/instructor-home/states'
+import { coverFor } from '@/lib/instructor-home/covers'
+import { greeting, initials, inUseFirst, plainLead, plainLearner } from '@/lib/instructor-home/plain'
+import { buildLessonSequence, lessonStates, surveyCourse } from '@/lib/instructor-home/states'
 import type { CourseStatus, HomeCourse, HomeLearner, HomeSelected, Inbox, InstructorHome } from '@/lib/instructor-home/types'
 
 vi.mock('@/lib/auth-fetch', () => ({ authFetch: vi.fn() }))
@@ -48,6 +36,7 @@ const course = (over: Partial<HomeCourse> = {}): HomeCourse => ({
   slug: 'basic-science',
   status: 'published',
   createdAt: '2026-03-03T10:00:00Z',
+  cover: null,
   lessons: 3,
   learners: 0,
   ...over,
@@ -66,7 +55,6 @@ const selected = (states: string[], over: Partial<HomeSelected> = {}): HomeSelec
   changes: [],
   ...over,
 })
-const say = (value: HomeSelected | null) => homeSentence(value)
 
 describe('the state of each lesson for one learner', () => {
   const sequence = [lesson('a', 1), lesson('b', 2), lesson('c', 3)]
@@ -118,28 +106,14 @@ describe('the state of each lesson for one learner', () => {
     expect(lessonStates(ordered, new Set(), facts(['m1', 'm2'])).states).toBe('ddo')
   })
 
-  it('names the next step', () => {
-    expect(nextStep(learner('dol'))).toBe('Lesson 2')
-    expect(nextStep(learner('drl'))).toBe('Retry quiz 2')
-    expect(nextStep({ ...learner('dol'), quizOnly: true })).toBe('Quiz 2')
-    expect(nextStep(learner('ddd'))).toBe('Course complete')
-  })
 })
 
 describe('the class as a whole', () => {
-  it('says what comes next, and never that a lesson is open to somebody', () => {
-    const words = ['d', 'r', 'o', 'l'].map((mark) => stateInWords(learner(mark), 0))
-    expect(words).toEqual(['Completed', 'Needs another try at the quiz', 'Next lesson, not completed yet', 'Not open yet'])
-  })
-
   it('counts people past a lesson apart from marks for completing it', () => {
     // Two have completed lesson 4; one of them still has a gap before it.
     const survey = surveyCourse(['ooodd', 'ddddd', 'ollll'].map((s) => learner(s)), 5)
     expect(survey.past[3]).toBe(1)
     expect(survey.earlier[3]).toBe(2)
-    expect(groupName('past', 3)).toBe('Past lesson 4')
-    expect(groupName('past', 3, true)).toBe('Past 4')
-    expect(groupName('next', 3)).toBe('Next')
   })
 
   it('puts every learner in exactly one group at every lesson', () => {
@@ -165,134 +139,8 @@ describe('the class as a whole', () => {
     const waiting = survey.retry.map((n, i) => n + survey.next[i])
     expect(waiting).toEqual([1, 0, 0, 0])
     expect(survey.earlier).toEqual([0, 1, 1, 1])
-    expect(nextStep(one)).toBe('Quiz 1')
-    // The older gap keeps its own mark and words in the learner's row...
-    expect(stateInWords(one, 1)).toBe('Needs another try at the quiz')
-    expect(stateInWords(one, 2)).toBe('Lesson completed, quiz still to do')
-    // ...and is not a tick in the shape, which shows places.
-    expect(drawClass([one], { from: 0, to: 4 }, { pitch: 40, row: 5 }, () => true).retry.kept).toBe('')
   })
 
-  it('sorts by how far each has got, so the ends make one edge', () => {
-    const rows = sortByProgress(['oll', 'ddd', 'dol', 'drl', 'dod'].map((s) => learner(s)))
-    expect(rows.map((r) => r.states)).toEqual(['ddd', 'drl', 'dod', 'dol', 'oll'])
-  })
-
-  it('draws a stroke for every completed lesson and joins rows only when they touch', () => {
-    const rows = ['ddd', 'ddo', 'dol'].map((s) => learner(s))
-    const count = (path: string) => path.split('z').length - 1
-    expect(count(drawClass(rows, { from: 0, to: 3 }, { pitch: 40, row: 5 }, () => true).done.kept)).toBe(6)
-    expect(count(drawClass(rows, { from: 0, to: 3 }, { pitch: 40, row: 1 }, () => true).done.kept)).toBe(3)
-    const split = drawClass(rows, { from: 0, to: 3 }, { pitch: 40, row: 1 }, (l) => l.states === 'ddd').done
-    expect([count(split.kept), count(split.rest)]).toEqual([3, 2])
-  })
-
-  it('cuts a long course where its modules end', () => {
-    const modules = [...Array(7).fill('One'), ...Array(5).fill('Two'), ...Array(20).fill('Three'), null]
-    const windows = lessonWindows(modules, 14)
-    expect(windows).toEqual([
-      { from: 0, to: 12 },
-      { from: 12, to: 26 },
-      { from: 26, to: 33 },
-    ])
-    expect(lessonWindows(Array(13).fill('One'), 14)).toEqual([{ from: 0, to: 13 }])
-    expect(lessonWindows([], 14)).toEqual([])
-  })
-})
-
-describe('the sentence', () => {
-  it('puts unanswered questions first', () => {
-    expect(say(selected(['rll'], { questions: 1 }))).toMatchObject({
-      sentence: '1 question from a learner is waiting for an answer.',
-      action: { kind: 'questions' },
-      lesson: 0,
-    })
-    expect(say(selected(['rll'], { questions: 3 })).sentence).toBe(
-      '3 questions from learners are waiting for an answer.'
-    )
-  })
-
-  it('then learners who need another try', () => {
-    expect(say(selected(['drl', 'drl', 'drl', 'ddd']))).toMatchObject({
-      sentence: '3 learners need another try at lesson 2.',
-      support: 'Title 2 · Pass mark 70%',
-      button: 'See 3 learners',
-      action: { kind: 'filter', filter: 'retry', lesson: 1 },
-      lesson: 1,
-    })
-    expect(say(selected(['drl'])).sentence).toBe('1 learner needs another try at lesson 2.')
-  })
-
-  it('is always about the lesson where most are waiting, whoever is retrying elsewhere', () => {
-    // Two need another try at lesson 1, but three are simply on lesson 3.
-    expect(say(selected(['rll', 'rll', 'ddo', 'ddo', 'ddo']))).toMatchObject({
-      sentence: '3 learners are on lesson 3.',
-      button: 'See 3 learners',
-      action: { kind: 'filter', filter: 'waiting', lesson: 2 },
-      lesson: 2,
-    })
-    // One of the crowd needs another try: that is what there is to say about them.
-    expect(say(selected(['rll', 'rll', 'ddr', 'ddo', 'ddo']))).toMatchObject({
-      sentence: '1 learner needs another try at lesson 3.',
-      action: { kind: 'filter', filter: 'retry', lesson: 2 },
-      lesson: 2,
-    })
-  })
-
-  it('then learners who are simply on a lesson', () => {
-    expect(say(selected(['oll', 'oll', 'dol']))).toMatchObject({
-      sentence: '2 learners are on lesson 1.',
-      button: 'See 2 learners',
-      action: { kind: 'filter', filter: 'waiting', lesson: 0 },
-    })
-    expect(say(selected(['dol'])).sentence).toBe('1 learner is on lesson 2.')
-  })
-
-  it('offers the course link only while the course is published', () => {
-    const states: [CourseStatus, string[], string, string][] = [
-      ['published', [], 'No one has joined yet.', 'share'],
-      ['published', ['ddd'], 'Your only learner has finished this course.', 'share'],
-      ['draft', ['ddd'], 'Your only learner has finished this course.', 'write'],
-      ['unpublished', ['ddd'], 'Your only learner has finished this course.', 'write'],
-      ['unpublished', [], 'Basic science is not published.', 'write'],
-      ['archived', ['ddd'], 'Your only learner has finished this course.', 'write'],
-      ['archived', [], 'Basic science is archived.', 'write'],
-      ['draft', [], 'Finish writing Basic science.', 'write'],
-    ]
-    for (const [status, learners, sentence, kind] of states) {
-      const got = say(selected(learners, { course: course({ status }) }))
-      expect([status, got.sentence, got.action.kind]).toEqual([status, sentence, kind])
-      if (status !== 'published') expect(got.support + got.button).not.toMatch(/link/i)
-    }
-  })
-
-  it('then everyone finished, and nobody joined', () => {
-    expect(say(selected(['ddd', 'ddd']))).toMatchObject({
-      sentence: 'All 2 learners have finished this course.',
-      action: { kind: 'share' },
-      lesson: -1,
-    })
-    expect(say(selected(['ddd'])).sentence).toBe('Your only learner has finished this course.')
-    expect(say(selected([]))).toMatchObject({ sentence: 'No one has joined yet.', action: { kind: 'share' } })
-  })
-
-  it('then a course still being written, or no course', () => {
-    const draft = selected([], { course: course({ status: 'draft' }) })
-    expect(say(draft)).toMatchObject({
-      sentence: 'Finish writing Basic science.',
-      button: 'Continue writing',
-      action: { kind: 'write' },
-    })
-    expect(say({ ...draft, lessons: [] }).button).toBe('Add the first lesson')
-    // Published with nothing in it: sharing the link would help nobody.
-    expect(say(selected([], { lessons: [] })).action.kind).toBe('write')
-    expect(say(null)).toMatchObject({ sentence: 'Create your first course.', action: { kind: 'create' } })
-  })
-
-  it('uses the organisation’s own word', () => {
-    const pupils = { words: { one: 'pupil', many: 'pupils' } }
-    expect(say(selected(['rll', 'rll'], pupils)).sentence).toBe('2 pupils need another try at lesson 1.')
-  })
 })
 
 describe('reading more rows than one request may answer', () => {
@@ -524,56 +372,6 @@ describe('what is held on the Questions page', () => {
   })
 })
 
-describe('the opening', () => {
-  const at = (lesson: number, count: number) =>
-    Array.from({ length: count }, (_, i) => learner('d'.repeat(lesson) + 'o' + 'l'.repeat(4 - lesson), `P${lesson}-${i}`))
-  const box = (groups: number[], lesson: number, pitch = 60) => {
-    const rows = sortByProgress(groups.flatMap((n, i) => at(i, n)))
-    const row = rowHeight(rows.length)
-    return { row, box: openingAt(rows, lesson, { pitch, row }) }
-  }
-
-  it('is exactly as high as the people waiting there', () => {
-    // 6, 10 and 29 people: 45 rows of 5px.
-    const { row, box: opening } = box([6, 0, 10, 29], 2)
-    expect(opening).toEqual({ y: 29 * row, height: 10 * row, label: 'inside' })
-  })
-
-  it('stays about one person when it is one person among 400', () => {
-    const { box: opening } = box([199, 0, 1, 200], 2)
-    expect(opening).toEqual({ y: 200, height: 6, label: 'below' })
-    // In a narrow column the number goes on top.
-    expect(box([199, 0, 1, 200], 2, 12).box?.label).toBe('above')
-  })
-
-  it('is not drawn where nobody is waiting', () => {
-    expect(box([6, 0, 10, 29], 1).box).toBeNull()
-    expect(box([6, 0, 10, 29], -1).box).toBeNull()
-  })
-})
-
-describe('a long course on a phone', () => {
-  const modules = (lessons: number) => Array.from({ length: lessons }, (_, i) => `Module ${Math.floor(i / 7)}`)
-
-  it('comes to an answer before the page has a width', () => {
-    expect(measure(0, modules(55)).windows.length).toBeGreaterThan(0)
-  })
-
-  it('shows a window of lessons only when a column would be too thin for the opening', () => {
-    const phone = measure(350, modules(55))
-    expect(phone.shapeInWindows).toBe(true)
-    expect(phone.windows[0]).toEqual({ from: 0, to: 7 })
-    expect(phone.pitch).toBeGreaterThanOrEqual(25)
-    expect(phone.windows[phone.windows.length - 1].to).toBe(55)
-
-    for (const [width, lessons] of [[350, 8], [350, 13], [350, 24], [792, 55], [1152, 55]]) {
-      const size = measure(width, modules(lessons))
-      expect([width, lessons, size.shapeInWindows]).toEqual([width, lessons, false])
-      expect(size.pitch * lessons).toBeLessThanOrEqual(width)
-    }
-  })
-})
-
 describe('recent changes', () => {
   const nameOf = (user: string) => user
   const base = { enrolments: [], completions: [], questions: [], nameOf, finished: new Map<string, string>() }
@@ -655,38 +453,6 @@ describe('quiz results', () => {
 
   it('has no average when nobody has tried', () => {
     expect(summariseQuiz([{ question: 'Q' }], null, [])).toMatchObject({ attempts: 0, averageScore: null })
-  })
-})
-
-describe('search', () => {
-  const courses = [
-    course(),
-    course({ id: 'c2', status: 'draft', createdAt: '2026-05-01T10:00:00Z' }),
-    course({ id: 'c3', title: 'Fractions', status: 'unpublished' }),
-  ]
-  const open = {
-    ...selected(['oll']),
-    learners: [learner('oll', 'Ọlámidé Adéyẹmí'), learner('oll', 'Ɗanladi Eze')],
-  }
-
-  it('finds Nigerian names typed without their marks', () => {
-    expect(matches('Ọlámidé Adéyẹmí', 'ola ade')).toBe(true)
-    expect(matches('Ẹ̀gbọ́n', 'egbon')).toBe(true)
-    expect(matches('Ɗanladi Eze', 'danladi')).toBe(true)
-    expect(matches('Ọlámidé', 'mide')).toBe(false)
-  })
-
-  it('groups results and leaves out empty groups', () => {
-    expect(searchHome(courses, open, 'ola').map((g) => g.title)).toEqual(['Learners on Basic science'])
-    expect(searchHome(courses, open, 'create').flatMap((g) => g.results.map((r) => r.label))).toEqual(['Create a course'])
-    expect(searchHome(courses, open, 'zzz')).toEqual([])
-    expect(searchHome(null, null, '')[0].title).toBe('Actions')
-  })
-
-  it('tells two courses with the same name apart', () => {
-    expect(courseNote(courses[0], courses)).toBe('created 3 Mar 2026')
-    expect(courseNote(courses[1], courses)).toBe('draft, created 1 May 2026')
-    expect(courseNote(courses[2], courses)).toBe('not published')
   })
 })
 
@@ -981,12 +747,94 @@ describe('the browser’s copy', () => {
   })
 })
 
-describe('notifications on a shared computer', () => {
-  it('are shown to the person they were read for, and to nobody else', () => {
-    const items = [{ id: 'n1' }] as unknown as Notification[]
-    const loaded = { userId: 'mariam', items, failed: false }
-    expect(notificationsFor(loaded, 'mariam').items).toBe(items)
-    expect(notificationsFor(loaded, 'bola').items).toEqual([])
-    expect(notificationsFor(loaded, undefined).items).toEqual([])
+describe('the one thing to do next, in plain words', () => {
+  it('puts questions first, then learners who are stuck', () => {
+    const stuck = selected(['ddr', 'ddr', 'rll', 'ddd', 'dol'])
+    expect(plainLead({ ...stuck, questions: 2 })).toMatchObject({
+      title: '2 questions are waiting for your answer.',
+      action: 'questions',
+    })
+    expect(plainLead(stuck)).toMatchObject({
+      title: '3 learners need your help.',
+      support: '2 of them have not passed the quiz in lesson 3, “Title 3”.',
+      action: 'pupils',
+    })
+  })
+
+  it('names exactly the people the list calls "Need help"', () => {
+    const { learners, lessons } = selected(['ddr', 'rll', 'ddd', 'dol', 'oll'])
+    const lead = plainLead(selected(['ddr', 'rll', 'ddd', 'dol', 'oll']))
+    expect(lead.people.map((l) => l.id)).toEqual(
+      learners.filter((l) => plainLearner(l, lessons.length).standing === 'help').map((l) => l.id)
+    )
+  })
+
+  it('speaks of one person as one person', () => {
+    expect(plainLead(selected(['ddr']))).toMatchObject({
+      title: '1 learner needs your help.',
+      support: 'This learner has not passed the quiz in lesson 3, “Title 3”.',
+    })
+    expect(plainLead(selected(['ddd'])).title).toBe('Your learner has finished. Well done!')
+  })
+
+  it('says all is well only when nobody is stuck', () => {
+    expect(plainLead(selected(['ddo', 'oll']))).toMatchObject({
+      title: 'Nobody is stuck. Your class is moving.',
+      support: '1 of 2 learners have finished at least one lesson.',
+    })
+    expect(plainLead(selected(['oll', 'oll'])).title).toBe('Your learners have joined.')
+    expect(plainLead(selected(['ddd', 'ddd'])).title).toBe('Everyone has finished. Well done!')
+  })
+
+  it('offers the link only for a published course', () => {
+    const none = selected([])
+    expect(plainLead(none).action).toBe('share')
+    for (const status of ['draft', 'unpublished', 'archived'] as CourseStatus[]) {
+      expect(plainLead({ ...none, course: course({ status }) }).action).toBe('course')
+    }
+    expect(plainLead(null).action).toBe('create')
+  })
+
+  it('uses the school’s own word', () => {
+    const pupils = selected(['ddr', 'ddr'], { words: { one: 'pupil', many: 'pupils' } })
+    expect(plainLead(pupils).title).toBe('2 pupils need your help.')
+  })
+})
+
+describe('each learner, in plain words', () => {
+  it('says how they are doing', () => {
+    const words = (states: string) => plainLearner(learner(states), states.length)
+    expect(words('ddd')).toEqual({ standing: 'finished', done: 3, words: 'Finished' })
+    expect(words('drl')).toEqual({ standing: 'help', done: 1, words: 'Needs help with lesson 2' })
+    expect(words('dol')).toEqual({ standing: 'learning', done: 1, words: 'On lesson 2' })
+    expect(words('oll')).toEqual({ standing: 'waiting', done: 0, words: 'Not started yet' })
+    expect(plainLearner(learner(''), 0).standing).not.toBe('finished')
+  })
+
+  it('makes initials from any name', () => {
+    expect(initials('Ọlámidé Adéyẹmí-Ọkáfọ̀r')).toBe('ỌA')
+    expect(initials('  Aisha  ')).toBe('A')
+  })
+})
+
+describe('the course cards', () => {
+  it('put the courses in use first', () => {
+    const list = [
+      course({ id: 'draft', status: 'draft', createdAt: '2026-12-01' }),
+      course({ id: 'small', learners: 3 }),
+      course({ id: 'old', status: 'archived', learners: 90 }),
+      course({ id: 'full', learners: 45 }),
+    ]
+    expect(inUseFirst(list).map((c) => c.id)).toEqual(['full', 'small', 'draft', 'old'])
+  })
+
+  it('choose a picture by subject, on whole words only', () => {
+    expect(coverFor('Using AI safely')).toBe('/illustrations/cover-ai.webp')
+    expect(coverFor('Fractions in everyday life')).toBe('/illustrations/cover-maths.webp')
+    expect(coverFor('How to maintain a farm')).toBe('/illustrations/cover-general.webp')
+  })
+
+  it('greets by the time of day', () => {
+    expect([8, 13, 19].map(greeting)).toEqual(['Good morning', 'Good afternoon', 'Good evening'])
   })
 })

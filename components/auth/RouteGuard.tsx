@@ -26,12 +26,9 @@ type Requirement = 'auth' | 'learner' | 'instructor' | 'institution'
 export default function RouteGuard({
   require,
   children,
-  waiting,
 }: {
   require: Requirement
   children: React.ReactNode
-  /** Shown while the role is being checked, instead of the full-page loader. */
-  waiting?: React.ReactNode
 }) {
   const router = useRouter()
   const pathname = usePathname()
@@ -207,7 +204,9 @@ export default function RouteGuard({
         !userProfile?.is_super_admin))
 
   if (loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving) {
-    return waiting !== undefined ? <>{waiting}</> : <SabiPageLoader text="Loading..." />
+    return (
+      <SabiPageLoader text="Loading..." />
+    )
   }
 
   return <>{children}</>

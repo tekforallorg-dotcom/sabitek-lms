@@ -112,7 +112,7 @@ export default function CourseAnalyticsPage() {
         .single()
 
       if (courseError || !courseData) {
-        router.push('/instructor/courses')
+        router.push('/instructor')
         return
       }
 
