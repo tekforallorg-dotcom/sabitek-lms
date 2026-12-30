@@ -180,12 +180,6 @@ export default function UsersTable({ users, currentUserId, onAction, loading }: 
                                 onClick={() => setOpenMenuId(null)}
                               />
                               <div className="absolute right-0 mt-2 w-48 bg-white rounded-xl border border-gray-200 py-2 z-20">
-                                <button
-                                  onClick={() => window.open(`/profile/${user.id}`, '_blank')}
-                                  className="w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 transition-colors"
-                                >
-                                  View Profile
-                                </button>
                                 {user.status === 'active' && (
                                   <button
                                     onClick={() => handleActionClick(user.id, 'suspend')}
@@ -281,12 +275,6 @@ export default function UsersTable({ users, currentUserId, onAction, loading }: 
                       onClick={() => setOpenMenuId(null)}
                     />
                     <div className="absolute right-4 mt-2 w-48 bg-white rounded-xl border border-gray-200 py-2 z-20">
-                      <button
-                        onClick={() => window.open(`/profile/${user.id}`, '_blank')}
-                        className="w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 transition-colors"
-                      >
-                        View Profile
-                      </button>
                       {user.status === 'active' && (
                         <button
                           onClick={() => handleActionClick(user.id, 'suspend')}

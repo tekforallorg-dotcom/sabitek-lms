@@ -8,6 +8,7 @@ import {
   getProtectedArea,
 } from '@/lib/route-access'
 import { loadAreaFacts } from '@/lib/route-access.server'
+import { signInPath } from '@/lib/post-auth-redirect'
 import { decideRequest } from '@/lib/request-identity'
 import { callers } from '@/lib/request-identity.server'
 
@@ -95,10 +96,8 @@ export async function middleware(request: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
 
     if (!user) {
-      const loginUrl = request.nextUrl.clone()
-      loginUrl.pathname = '/auth/login'
-      loginUrl.search = ''
-      return NextResponse.redirect(loginUrl)
+      // Sign-in sends the person back to the page they asked for.
+      return NextResponse.redirect(new URL(signInPath(pathname + request.nextUrl.search), request.url))
     }
 
     // ── Role-restricted areas: decided here, on the server ──

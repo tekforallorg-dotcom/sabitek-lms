@@ -4,6 +4,8 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
+import { isPlace, placeFigures } from '@/lib/cohorts/places'
+import { readAll } from '@/lib/read-all'
 
 
 interface RouteParams {
@@ -70,83 +72,67 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.forbidden('Not authorized to view this cohort')
     }
 
-    // Fetch members separately with explicit foreign key hint
-    const { data: members, error: membersError } = await supabaseAdmin
-      .from('cohort_members')
-      .select(`
-        id,
-        user_id,
-        status,
-        sponsorship,
-        progress_pct,
-        joined_at
-      `)
-      .eq('cohort_id', id)
-
-    if (membersError) {
+    // Every member, however many: the figures below are counted from these.
+    const members = await readAll(() =>
+      supabaseAdmin
+        .from('cohort_members')
+        .select(`
+          id,
+          user_id,
+          status,
+          sponsorship,
+          progress_pct,
+          joined_at,
+          completed_at
+        `)
+        .eq('cohort_id', id)
+    ).catch((membersError) => {
       console.error('Members fetch error:', membersError)
-    }
+      return null
+    })
 
     // progress_pct is a column nothing writes; fill it from real course progress.
+    // Null when that could not be read: not the same as 0%.
     const memberProgress = await loadCohortMemberProgress(
       [{ id, program_id: cohort.program_id }],
       (members || []).map((m) => ({ cohort_id: id, user_id: m.user_id }))
     )
     for (const m of members || []) {
-      m.progress_pct = memberProgress.get(memberKey(id, m.user_id)) ?? 0
+      m.progress_pct = memberProgress ? memberProgress.get(memberKey(id, m.user_id)) ?? 0 : null
     }
 
-    // Fetch user details for members
-    const memberUserIds = (members || []).map(m => m.id)
-    let membersWithUsers: any[] = []
-    
-    if (members && members.length > 0) {
-      // Get the user_ids from cohort_members
-      const { data: memberLinks } = await supabaseAdmin
-        .from('cohort_members')
-        .select('id, user_id')
-        .eq('cohort_id', id)
-      
-      const userIds = (memberLinks || []).map(m => m.user_id).filter(Boolean)
-      
-      if (userIds.length > 0) {
-        const { data: users } = await supabaseAdmin
+    // The class list is for the organisation's staff. A learner gets their own
+    // row; the figures below are of the whole class for both.
+    const shown = (members || []).filter((m) => membership || m.user_id === user.id)
+    const { data: users } = shown.length > 0
+      ? await supabaseAdmin
           .from('users')
           .select('id, full_name, email, avatar_url')
-          .in('id', userIds)
-        
-        // Email addresses are for the institution's staff. A learner who is
-        // only a member of the cohort sees names, not classmates' emails.
-        const usersMap = new Map(
-          (users || []).map(u => [u.id, membership ? u : { ...u, email: null }])
-        )
-        const memberLinkMap = new Map((memberLinks || []).map(m => [m.id, m.user_id]))
-        
-        membersWithUsers = (members || []).map(m => ({
-          ...m,
-          user: usersMap.get(memberLinkMap.get(m.id) ?? '') || null
-        }))
-      } else {
-        membersWithUsers = members || []
-      }
-    }
+          .in('id', shown.map((m) => m.user_id))
+      : { data: [] }
+    const usersMap = new Map((users || []).map((u) => [u.id, u]))
 
-    // Calculate stats
+    // Calculate stats. Completed and average progress as in the organisation's report.
+    const everyone = members || []
+    const places = everyone.filter(isPlace)
     const stats = {
-      member_count: membersWithUsers.length,
-      active_count: membersWithUsers.filter((m: any) => m.status === 'active').length,
-      completed_count: membersWithUsers.filter((m: any) => m.status === 'completed').length,
-      pending_count: membersWithUsers.filter((m: any) => 
+      member_count: everyone.length,
+      active_count: everyone.filter((m) => m.status === 'active').length,
+      // Null when the members could not be read: not the same as none.
+      completed_count: members === null ? null : placeFigures(everyone).completed,
+      pending_count: everyone.filter((m) =>
         ['pending_approval', 'invited'].includes(m.status)
       ).length,
-      average_progress: membersWithUsers.length > 0
-        ? membersWithUsers.reduce((sum: number, m: any) => sum + (m.progress_pct || 0), 0) / membersWithUsers.length
-        : 0,
+      average_progress: !memberProgress || members === null
+        ? null
+        : places.length > 0
+          ? places.reduce((sum, m) => sum + (m.progress_pct || 0), 0) / places.length
+          : 0,
     }
 
     return apiSuccess({
       ...cohort,
-      cohort_members: membersWithUsers,
+      cohort_members: shown.map((m) => ({ ...m, user: usersMap.get(m.user_id) || null })),
       stats,
     })
 

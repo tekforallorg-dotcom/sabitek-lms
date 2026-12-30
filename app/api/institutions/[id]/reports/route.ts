@@ -2,7 +2,9 @@ import { NextRequest } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { requireInstitutionAdmin } from '@/lib/api-auth'
-import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
+import { memberKey, readCohortMemberProgress } from '@/lib/cohorts/member-progress'
+import { countCohortCertificates, isCompletedPlace, isPlace, placeFigures } from '@/lib/cohorts/places'
+import { readAll, readAllIn } from '@/lib/read-all'
 
 /**
  * Institution reports: the numbers an admin shows their board or funder.
@@ -22,67 +24,79 @@ export async function GET(
     ])
     if ('error' in auth) return auth.error
 
-    const { data: programs } = await supabaseAdmin
-      .from('programs')
-      .select('id, name, status')
-      .eq('institution_id', institutionId)
-    const programIds = (programs || []).map((p) => p.id)
+    // Every query reads all its rows, and one that fails fails the report: a
+    // figure is either right or not shown.
+    const [programs, courses, teamMembers] = await Promise.all([
+      readAll(() => supabaseAdmin.from('programs').select('id, name, status').eq('institution_id', institutionId)),
+      readAll(() => supabaseAdmin.from('courses').select('id, title, status').eq('institution_id', institutionId)),
+      readAll(() =>
+        supabaseAdmin.from('institution_members').select('id, role, status').eq('institution_id', institutionId)
+      ),
+    ])
+    const programIds = programs.map((p) => p.id)
 
-    const [cohortsRes, coursesRes, membersRes] = await Promise.all([
-      programIds.length > 0
-        ? supabaseAdmin
-            .from('cohorts')
-            .select('id, name, status, start_date, end_date, seat_limit, program_id')
-            .in('program_id', programIds)
-        : Promise.resolve({ data: [] as any[] }),
-      supabaseAdmin
-        .from('courses')
-        .select('id, title, status')
-        .eq('institution_id', institutionId),
-      supabaseAdmin
-        .from('institution_members')
-        .select('id, role, status')
-        .eq('institution_id', institutionId),
+    const [cohorts, programCourses] = await Promise.all([
+      readAllIn(programIds, (batch) =>
+        supabaseAdmin
+          .from('cohorts')
+          .select('id, name, status, start_date, end_date, seat_limit, program_id')
+          .in('program_id', batch)
+      ),
+      readAllIn(programIds, (batch) =>
+        supabaseAdmin.from('program_courses').select('id, program_id, course_id, added_at').in('program_id', batch)
+      ),
     ])
 
-    const cohorts = cohortsRes.data || []
-    const cohortIds = cohorts.map((c) => c.id)
+    const cohortMembers = await readAllIn(
+      cohorts.map((c) => c.id),
+      (batch) =>
+        supabaseAdmin
+          .from('cohort_members')
+          .select('id, cohort_id, user_id, status, progress_pct, joined_at, created_at, applied_at, invited_at, completed_at, last_activity_at')
+          .in('cohort_id', batch)
+    )
 
-    // One query for all cohort members, aggregated in memory
-    const { data: cohortMembers } =
-      cohortIds.length > 0
-        ? await supabaseAdmin
-            .from('cohort_members')
-            .select('cohort_id, user_id, status, progress_pct, courses_completed, completed_at, last_activity_at')
-            .in('cohort_id', cohortIds)
-        : { data: [] as any[] }
+    const certificates = await readAllIn(
+      cohortMembers.filter((m) => m.joined_at).map((m) => m.user_id),
+      (batch) =>
+        supabaseAdmin
+          .from('certificates')
+          .select('id, user_id, course_id, program_id, issued_at')
+          .in('user_id', batch)
+          .is('revoked_at', null)
+    )
+
+    const coursesOfProgram = new Map<string, Map<string, string | null>>()
+    for (const pc of programCourses) {
+      const added = coursesOfProgram.get(pc.program_id) ?? new Map<string, string | null>()
+      coursesOfProgram.set(pc.program_id, added.set(pc.course_id, pc.added_at))
+    }
 
     // progress_pct is a column nothing writes; fill it from real course progress.
-    const memberProgress = await loadCohortMemberProgress(cohorts, cohortMembers || [])
-    for (const m of cohortMembers || []) {
+    const memberProgress = await readCohortMemberProgress(cohorts, cohortMembers)
+    for (const m of cohortMembers) {
       m.progress_pct = memberProgress.get(memberKey(m.cohort_id, m.user_id)) ?? 0
     }
 
     const byCohort = new Map<string, any[]>()
-    for (const m of cohortMembers || []) {
+    for (const m of cohortMembers) {
       const list = byCohort.get(m.cohort_id) || []
       list.push(m)
       byCohort.set(m.cohort_id, list)
     }
 
-    const programName = new Map((programs || []).map((p) => [p.id, p.name]))
+    const programName = new Map(programs.map((p) => [p.id, p.name]))
     const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000)
 
     const cohortReports = cohorts.map((c) => {
-      const members = (byCohort.get(c.id) || []).filter((m) => m.status === 'active')
+      const members = (byCohort.get(c.id) || []).filter(isPlace)
       const avgProgress =
         members.length > 0
           ? Math.round(members.reduce((s, m) => s + (Number(m.progress_pct) || 0), 0) / members.length)
           : 0
-      const completed = members.filter((m) => m.completed_at).length
       const atRisk = members.filter(
         (m) =>
-          !m.completed_at &&
+          !isCompletedPlace(m) &&
           (!m.last_activity_at || new Date(m.last_activity_at) < twoWeeksAgo)
       ).length
       return {
@@ -95,29 +109,36 @@ export async function GET(
         seat_limit: c.seat_limit,
         active_members: members.length,
         avg_progress: avgProgress,
-        completed,
+        completed: placeFigures(members).completed,
         at_risk: atRisk,
       }
     })
 
-    const allActiveMembers = (cohortMembers || []).filter((m) => m.status === 'active')
+    const places = cohortMembers.filter(isPlace)
+    const figures = placeFigures(cohortMembers)
     // One person in two cohorts is one learner.
-    const activeLearnerCount = new Set(allActiveMembers.map((m) => m.user_id)).size
+    const learnerCount = new Set(places.map((m) => m.user_id)).size
 
     return apiSuccess({
       totals: {
-        programs: (programs || []).length,
+        programs: programs.length,
         cohorts: cohorts.length,
-        courses: (coursesRes.data || []).length,
-        published_courses: (coursesRes.data || []).filter((c) => c.status === 'published').length,
-        team_members: (membersRes.data || []).filter((m) => m.status === 'active').length,
-        active_learners: activeLearnerCount,
-        completions: allActiveMembers.filter((m) => m.completed_at).length,
+        courses: courses.length,
+        published_courses: courses.filter((c) => c.status === 'published').length,
+        team_members: teamMembers.filter((m) => m.status === 'active').length,
+        active_learners: learnerCount,
+        places: figures.places,
+        completions: figures.completed,
+        completion_rate: figures.completion_rate,
+        certificates: countCohortCertificates(certificates, cohortMembers, {
+          programOfCohort: new Map(cohorts.map((c) => [c.id, c.program_id])),
+          coursesOfProgram,
+        }),
         avg_progress:
-          allActiveMembers.length > 0
+          places.length > 0
             ? Math.round(
-                allActiveMembers.reduce((s, m) => s + (Number(m.progress_pct) || 0), 0) /
-                  allActiveMembers.length
+                places.reduce((s, m) => s + (Number(m.progress_pct) || 0), 0) /
+                  places.length
               )
             : 0,
       },

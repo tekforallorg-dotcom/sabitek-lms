@@ -96,6 +96,7 @@ export async function GET(request: NextRequest) {
     // Execute query
     const { data: programs, error, count } = await programQuery
       .order('created_at', { ascending: false })
+      .order('id')
       .range(offset, offset + limit - 1)
 
     if (error) {

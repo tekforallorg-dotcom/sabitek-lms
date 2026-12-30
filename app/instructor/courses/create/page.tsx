@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { generateSlug } from '@/lib/utils'
+import { COURSE_CATEGORIES, DIFFICULTY_LEVELS, DIFFICULTY_VALUES } from '@/lib/courses/course-options'
 import FileUploader from '@/components/upload/file-uploader'
 import {
   Image,
@@ -29,7 +30,7 @@ const courseSchema = z.object({
     .min(1, 'Description is required')
     .min(10, 'Description must be at least 10 characters')
     .max(500, 'Description must be less than 500 characters'),
-  difficulty_level: z.enum(['beginner', 'intermediate', 'advanced', 'expert', 'all-levels']),
+  difficulty_level: z.enum(DIFFICULTY_VALUES),
   category: z.string().min(1, 'Category is required'),
   intro_video_url: z.string().optional(),
   is_free: z.boolean(),
@@ -37,54 +38,6 @@ const courseSchema = z.object({
 })
 
 type CourseInput = z.infer<typeof courseSchema>
-
-const categories = [
-  'Technology & IT',
-  'Web Development',
-  'Mobile Development',
-  'Data Science & Analytics',
-  'Artificial Intelligence',
-  'Cybersecurity',
-  'Cloud Computing',
-  'Business & Entrepreneurship',
-  'Digital Marketing',
-  'Finance & Accounting',
-  'Project Management',
-  'Design & Creative',
-  'UI/UX Design',
-  'Graphic Design',
-  'Video & Animation',
-  'Photography',
-  'Music & Audio',
-  'Writing & Content',
-  'Personal Development',
-  'Leadership & Management',
-  'Communication Skills',
-  'Health & Wellness',
-  'Fitness & Nutrition',
-  'Languages',
-  'Education & Teaching',
-  'Engineering',
-  'Science & Research',
-  'Agriculture & Farming',
-  'Law & Legal',
-  'Real Estate',
-  'Hospitality & Tourism',
-  'Fashion & Beauty',
-  'Arts & Crafts',
-  'Religion & Spirituality',
-  'Parenting & Family',
-  'Career Development',
-  'Other'
-]
-
-const difficultyLevels = [
-  { value: 'beginner', label: 'Beginner', description: 'No prior knowledge needed' },
-  { value: 'intermediate', label: 'Intermediate', description: 'Comfortable with the basics' },
-  { value: 'advanced', label: 'Advanced', description: 'Significant experience needed' },
-  { value: 'expert', label: 'Expert', description: 'Professional-level content' },
-  { value: 'all-levels', label: 'All Levels', description: 'Suitable for everyone' },
-]
 
 const builderSteps = [
   { number: 1, label: 'Details', sublabel: 'Title, category & pricing', status: 'current' as const },
@@ -352,7 +305,7 @@ export default function CreateCoursePage() {
                       {...register('category')}
                     >
                       <option value="">Select a category</option>
-                      {categories.map(cat => (
+                      {COURSE_CATEGORIES.map(cat => (
                         <option key={cat} value={cat}>{cat}</option>
                       ))}
                     </select>
@@ -373,14 +326,14 @@ export default function CreateCoursePage() {
                       className="flex h-10 w-full rounded-xl border border-gray-200 bg-white/70 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:border-red-400"
                       {...register('difficulty_level')}
                     >
-                      {difficultyLevels.map(level => (
+                      {DIFFICULTY_LEVELS.map(level => (
                         <option key={level.value} value={level.value}>
                            {level.label}
                         </option>
                       ))}
                     </select>
                     <p className="text-xs text-gray-500">
-                      {difficultyLevels.find(l => l.value === difficultyLevel)?.description || 'Select a difficulty level'}
+                      {DIFFICULTY_LEVELS.find(l => l.value === difficultyLevel)?.description || 'Select a difficulty level'}
                     </p>
                   </div>
                 </div>

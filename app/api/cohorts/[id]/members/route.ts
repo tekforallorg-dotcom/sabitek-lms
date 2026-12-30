@@ -5,11 +5,42 @@ import { cohortMemberQuerySchema } from '@/lib/validations/program'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
+import { memberCounts } from '@/lib/cohorts/member-list'
+import { readAll, readCount } from '@/lib/read-all'
 
 
 interface RouteParams {
   params: Promise<{ id: string }>
 }
+
+// cohort_members has four links to users, so the embed names the one it means.
+const MEMBER_COLUMNS = `
+  id,
+  user_id,
+  status,
+  sponsorship,
+  progress_pct,
+  joined_at,
+  invited_at,
+  applied_at,
+  last_activity_at,
+  completed_at,
+  invited_by,
+  approved_by,
+  removed_by,
+  removed_at,
+  created_at,
+  user:users!cohort_members_user_id_fkey!inner(id, full_name, email, avatar_url)
+` as const
+
+/**
+ * The text as a value for `imatch`, which finds it anywhere in a column. Each
+ * character with a meaning is escaped, first for the pattern and then for the
+ * quotes around it. Not `ilike`: there the data API turns every * into a
+ * wildcard, and nothing escapes it.
+ */
+const containing = (text: string) =>
+  `"${text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&').replace(/[\\"]/g, '\\$&')}"`
 
 /**
  * GET /api/cohorts/[id]/members
@@ -76,38 +107,47 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       search: searchParams.get('search') || undefined,
     })
 
-    const { page, limit, status, search } = query
-    const offset = (page - 1) * limit
+    const { limit, status, search } = query
 
-    // Build query for members - WITHOUT joined user to avoid ambiguous relationship
-    let membersQuery = supabaseAdmin
-      .from('cohort_members')
-      .select(`
-        id,
-        user_id,
-        status,
-        sponsorship,
-        progress_pct,
-        joined_at,
-        invited_at,
-        applied_at,
-        last_activity_at,
-        completed_at,
-        invited_by,
-        approved_by,
-        removed_by,
-        removed_at,
-        created_at
-      `, { count: 'exact' })
-      .eq('cohort_id', cohortId)
-      .order('joined_at', { ascending: false })
-      .range(offset, offset + limit - 1)
-
-    if (status) {
-      membersQuery = membersQuery.eq('status', status)
+    // Who matches, over the whole cohort. The database does the filtering, so
+    // a page is cut from the people who match and the total is all of them.
+    const matching = (countOnly = false) => {
+      let rows = supabaseAdmin
+        .from('cohort_members')
+        .select(MEMBER_COLUMNS, countOnly ? { count: 'exact', head: true } : undefined)
+        .eq('cohort_id', cohortId)
+      if (status === 'completed') {
+        // The same people as isCompletedPlace.
+        rows = rows.or('status.eq.completed,and(status.eq.active,completed_at.not.is.null)')
+      } else if (status) {
+        rows = rows.eq('status', status)
+      }
+      if (search?.trim()) {
+        const text = containing(search.trim())
+        rows = rows.or(`full_name.imatch.${text},email.imatch.${text}`, { referencedTable: 'user' })
+      }
+      return rows
     }
 
-    const { data: members, error: membersError, count } = await membersQuery
+    const [totalAnswer, everyone] = await Promise.all([
+      matching(true),
+      readAll(() =>
+        supabaseAdmin.from('cohort_members').select('id, status, completed_at').eq('cohort_id', cohortId)
+      ),
+    ])
+    const total = readCount(totalAnswer)
+
+    // The last page may have emptied since it was offered: give the one before it.
+    const total_pages = Math.ceil(total / limit)
+    const page = Math.min(query.page, Math.max(total_pages, 1))
+    const offset = (page - 1) * limit
+
+    // By name, then id: people with the same name keep one order, so nobody
+    // is on two pages or on none.
+    const { data: members, error: membersError } = await matching()
+      .order('user(full_name)', { ascending: true, nullsFirst: false })
+      .order('id')
+      .range(offset, offset + limit - 1)
 
     if (membersError) {
       console.error('Error fetching members:', membersError)
@@ -115,80 +155,19 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     // progress_pct is a column nothing writes; fill it from real course progress.
-    const { data: cohortRow } = await supabaseAdmin
-      .from('cohorts')
-      .select('program_id')
-      .eq('id', cohortId)
-      .maybeSingle()
+    // Null when that could not be read: not the same as 0%.
     const memberProgress = await loadCohortMemberProgress(
-      [{ id: cohortId, program_id: cohortRow?.program_id ?? null }],
+      [{ id: cohortId, program_id: cohort.program_id }],
       (members || []).map((m) => ({ cohort_id: cohortId, user_id: m.user_id }))
     )
     for (const m of members || []) {
-      m.progress_pct = memberProgress.get(memberKey(cohortId, m.user_id)) ?? 0
+      m.progress_pct = memberProgress ? memberProgress.get(memberKey(cohortId, m.user_id)) ?? 0 : null
     }
-
-    // Fetch user details separately
-    const userIds = (members || []).map(m => m.user_id).filter(Boolean)
-    let usersMap = new Map<string, any>()
-
-    if (userIds.length > 0) {
-      const { data: users, error: usersError } = await supabaseAdmin
-        .from('users')
-        .select('id, full_name, email, avatar_url')
-        .in('id', userIds)
-
-      if (!usersError && users) {
-        usersMap = new Map(users.map(u => [u.id, u]))
-      }
-
-      // Apply search filter on users if needed
-      if (search) {
-        const searchLower = search.toLowerCase()
-        const matchingUserIds = users
-          ?.filter(u => 
-            u.full_name?.toLowerCase().includes(searchLower) ||
-            u.email?.toLowerCase().includes(searchLower)
-          )
-          .map(u => u.id) || []
-        
-        // Filter members to only those matching search
-        const filteredMembers = (members || []).filter(m => 
-          matchingUserIds.includes(m.user_id)
-        )
-        
-        // Merge user data into members
-        const membersWithUsers = filteredMembers.map(m => ({
-          ...m,
-          user: usersMap.get(m.user_id) || null
-        }))
-
-        return apiSuccess({
-          members: membersWithUsers,
-          pagination: {
-            page,
-            limit,
-            total: filteredMembers.length,
-            total_pages: Math.ceil(filteredMembers.length / limit),
-          },
-        })
-      }
-    }
-
-    // Merge user data into members
-    const membersWithUsers = (members || []).map(m => ({
-      ...m,
-      user: usersMap.get(m.user_id) || null
-    }))
 
     return apiSuccess({
-      members: membersWithUsers,
-      pagination: {
-        page,
-        limit,
-        total: count || 0,
-        total_pages: Math.ceil((count || 0) / limit),
-      },
+      members: members || [],
+      pagination: { page, limit, total, total_pages },
+      counts: memberCounts(everyone),
     })
 
   } catch (error) {

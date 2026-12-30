@@ -51,7 +51,7 @@ export default function AnalyticsAdminPage() {
       const { data: { user } } = await supabase.auth.getUser()
 
       if (!user) {
-        router.push('/login')
+        router.push('/auth/login?redirect=/admin/sabiquiz/analytics')
         return
       }
 
