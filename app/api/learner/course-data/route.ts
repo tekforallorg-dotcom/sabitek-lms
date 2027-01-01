@@ -50,9 +50,11 @@ export async function GET(request: NextRequest) {
       .from('courses')
       .select('*, instructor:users!courses_instructor_id_fkey(full_name)')
       .eq('slug', courseSlug)
-      .single()
+      .maybeSingle()
 
-    if (courseError || !course) {
+    // Not being able to look is not the same as there being no such course.
+    if (courseError) throw new Error(courseError.message)
+    if (!course) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
@@ -77,6 +79,7 @@ export async function GET(request: NextRequest) {
         .order('order_index', { ascending: true }),
     ])
 
+    if (lessonsRes.error || modulesRes.error) throw new Error((lessonsRes.error ?? modulesRes.error)!.message)
     const lessons = lessonsRes.data || []
     const modules = modulesRes.data || []
     const lessonIds = lessons.map((l) => l.id)
@@ -124,6 +127,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    if (enrollmentRes.error) throw new Error(enrollmentRes.error.message)
     const isEnrolled = !!enrollmentRes.data
 
     let completedLessonIds: string[] = []
@@ -145,6 +149,10 @@ export async function GET(request: NextRequest) {
           .eq('user_id', userId)
           .in('lesson_id', lessonIds),
       ])
+
+      // Without these, work that is done would look undone.
+      const unread = progressRes.error ?? quizzesRes.error ?? attemptsRes.error
+      if (unread) throw new Error(unread.message)
 
       completedLessonIds = (progressRes.data || []).map((p) => p.lesson_id)
       quizLessonIds = (quizzesRes.data || [])

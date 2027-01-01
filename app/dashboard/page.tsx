@@ -3,14 +3,15 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { Button } from '@/components/ui/button'
-import { supabase } from '@/lib/supabase'
+import { askServer } from '@/lib/ask-server'
 import Link from 'next/link'
 import Image from 'next/image'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import GamificationStrip from '@/components/dashboard/GamificationStrip'
 import OnboardingChecklist from '@/components/onboarding/OnboardingChecklist'
 import LeaderboardCard from '@/components/dashboard/LeaderboardCard'
-import ResumeCard from '@/components/dashboard/ResumeCard'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import type { Resume } from '@/lib/learner/resume.server'
 import { Lock,
   BookOpen,
   Award,
@@ -218,8 +219,12 @@ export default function DashboardPage() {
   const [enrolledCourses, setEnrolledCourses] = useState<EnrolledCourse[]>([])
   const [certificates, setCertificates] = useState<Certificate[]>([])
   const [coursesLoading, setCoursesLoading] = useState(true)
+  const [loaded, setLoaded] = useState(false)
   const [cohorts, setCohorts] = useState<any[]>([])
   const [showAllCourses, setShowAllCourses] = useState(false)
+  const [resume, setResume] = useState<Resume | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [incomplete, setIncomplete] = useState(false)
 
   useEffect(() => {
     if (!loading) {
@@ -234,39 +239,37 @@ export default function DashboardPage() {
   }, [user, userProfile, loading, router])
 
   const fetchDashboardData = async () => {
-    try {
-      // Single consolidated loader: verifies the token server-side and runs
-      // enrollments + courses + certificates + cohorts in parallel, returning
-      // one payload (replaces the old browser-side query waterfall).
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session) {
-        return
-      }
-
-      const res = await fetch('/api/learner/dashboard-data', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-
-      if (res.ok) {
-        const json = await res.json()
-        const payload = json.data || json
-        setEnrolledCourses(payload.enrolledCourses || [])
-        setCertificates(payload.certificates || [])
-        setCohorts(payload.cohorts || [])
-      }
-    } catch (error) {
-      console.error('Error fetching dashboard data:', error)
-    } finally {
-      setCoursesLoading(false)
+    // Single consolidated loader: verifies the token server-side and runs
+    // enrollments + courses + certificates + cohorts in parallel, returning
+    // one payload (replaces the old browser-side query waterfall).
+    const answer = await askServer<{
+      enrolledCourses: EnrolledCourse[]
+      certificates: Certificate[]
+      cohorts: any[]
+      resume: Resume | null
+      incomplete: boolean
+    }>('/api/learner/dashboard-data')
+    if (answer.kind === 'ok') {
+      setEnrolledCourses(answer.data.enrolledCourses || [])
+      setCertificates(answer.data.certificates || [])
+      setCohorts(answer.data.cohorts || [])
+      setResume(answer.data.resume ?? null)
+      setIncomplete(!!answer.data.incomplete)
     }
+    // What is on screen stays there when a later read fails.
+    setFailed(answer.kind !== 'ok')
+    setLoaded((before) => before || answer.kind === 'ok')
+    setCoursesLoading(false)
   }
 
   const completedCount = enrolledCourses.filter(c => c.progress_percentage === 100).length
   const inProgressCount = enrolledCourses.filter(c => c.progress_percentage > 0 && c.progress_percentage < 100).length
-  // Most recently enrolled course that is started but unfinished, for the resume card.
-  const continueCourse = enrolledCourses.find(
-    c => c.progress_percentage > 0 && c.progress_percentage < 100
-  ) || enrolledCourses.find(c => c.progress_percentage < 100)
+  // For the resume card: the course the server says to go on with, or else one not finished.
+  const continueCourse =
+    enrolledCourses.find(c => c.course_id === resume?.course_id) ||
+    enrolledCourses.find(c => c.progress_percentage > 0 && c.progress_percentage < 100) ||
+    enrolledCourses.find(c => c.progress_percentage < 100)
+  const nextLesson = continueCourse && resume?.course_id === continueCourse.course_id ? resume : null
 
   if (loading || routeResolving || coursesLoading) {
     return (
@@ -274,8 +277,32 @@ export default function DashboardPage() {
     )
   }
 
+  if (!loaded) {
+    return (
+      <ConnectionProblem
+        title="We could not open your dashboard."
+        onRetry={() => {
+          setCoursesLoading(true)
+          fetchDashboardData()
+        }}
+      />
+    )
+  }
+
   return (
     <div className="min-h-screen bg-gray-50">
+      {(failed || incomplete) && (
+        <div role="alert" className="border-b border-gray-200 bg-white px-4 py-2 text-center text-base text-gray-700">
+          We could not load everything. Your work is safe.{' '}
+          <button
+            type="button"
+            onClick={fetchDashboardData}
+            className="min-h-12 px-2 font-medium text-red-600 underline underline-offset-4 hover:text-red-700 cursor-pointer"
+          >
+            Try again
+          </button>
+        </div>
+      )}
       {/* ── Greeting + resume strip ── */}
       <section className="relative overflow-hidden border-b border-gray-200">
         <div className="relative max-w-6xl mx-auto px-4 sm:px-6 py-7 sm:py-9">
@@ -299,7 +326,7 @@ export default function DashboardPage() {
 
             {/* Resume card */}
             {continueCourse ? (
-              <Link href={`/courses/${continueCourse.course.slug}`} className="lg:w-96">
+              <Link href={nextLesson ? nextLesson.href : `/courses/${continueCourse.course.slug}`} className="lg:w-96">
                 <div className="group flex items-center gap-4 bg-white rounded-xl border border-gray-200 p-4 transition-all cursor-pointer">
                   <div className="relative w-14 h-14 rounded-xl overflow-hidden bg-red-50 border border-gray-200 flex-shrink-0">
                     {continueCourse.course.cover_image_url ? (
@@ -316,14 +343,17 @@ export default function DashboardPage() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-xs font-medium uppercase tracking-wider text-red-500 mb-1">
-                      Continue learning
+                      Continue lesson
                     </p>
                     <p className="text-sm font-medium text-gray-900 truncate">
-                      {continueCourse.course.title}
+                      {nextLesson ? nextLesson.lesson_title : continueCourse.course.title}
                     </p>
+                    {nextLesson && (
+                      <p className="truncate text-xs text-gray-500">{continueCourse.course.title}</p>
+                    )}
                     <div className="mt-2 h-1 rounded-full bg-red-50 overflow-hidden">
                       <div
-                        style={{ width: `${Math.max(continueCourse.progress_percentage, 3)}%` }}
+                        style={{ width: `${Math.max(continueCourse.progress_percentage || 0, 3)}%` }}
                         className="h-full rounded-full bg-red-600"
                       />
                     </div>
@@ -347,7 +377,6 @@ export default function DashboardPage() {
 
       {/* ── Onboarding checklist + gamification strip ── */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-4">
-        <ResumeCard />
         <OnboardingChecklist persona="learner" />
         <GamificationStrip />
       </div>

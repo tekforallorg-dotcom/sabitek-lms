@@ -136,6 +136,8 @@ export const createCohortSchema = z.object({
 })
 
 export const updateCohortSchema = z.object({
+  /** Only while the class is a draft with nobody in it, and within the same school. */
+  program_id: z.string().uuid().optional(),
   name: z.string().min(2).max(200).optional(),
   description: z.string().max(2000).optional().nullable(),
   enrollment_mode: cohortEnrollmentModeSchema.optional(),

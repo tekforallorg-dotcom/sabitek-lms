@@ -5554,6 +5554,10 @@ export type Database = {
         Args: { p_program_id: string; p_user_id: string }
         Returns: boolean
       }
+      reorder_modules: {
+        Args: { p_course: string; p_modules: string[] }
+        Returns: number
+      }
       update_study_streak: { Args: { p_user_id: string }; Returns: undefined }
       wallet_apply: {
         Args: {

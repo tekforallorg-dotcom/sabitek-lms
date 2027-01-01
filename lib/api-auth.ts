@@ -29,7 +29,7 @@ export async function requireInstitutionAdmin(
   } = await supabaseAdmin.auth.getUser(token)
   if (!user) return { error: ApiErrors.unauthorized() }
 
-  const { data: membership } = await supabaseAdmin
+  const { data: membership, error } = await supabaseAdmin
     .from('institution_members')
     .select('role, status')
     .eq('institution_id', institutionId)
@@ -37,6 +37,8 @@ export async function requireInstitutionAdmin(
     .eq('status', 'active')
     .maybeSingle()
 
+  // Not being able to look is not a "no".
+  if (error) return { error: ApiErrors.internal('Could not check your role. Please try again.') }
   if (!membership || !allowedRoles.includes(membership.role)) {
     return { error: ApiErrors.forbidden('Only institution admins can do this') }
   }

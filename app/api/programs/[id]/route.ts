@@ -50,11 +50,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         institution:institutions(id, name, slug, logo_url)
       `)
       .eq('id', id)
-      .single()
+      .maybeSingle()
 
+    // Not being able to look is not the same as there being no such program.
     if (error) {
       console.error('Program fetch error:', error.message, error.code)
-      return ApiErrors.notFound('Program not found')
+      return ApiErrors.internal('Failed to load the program')
     }
 
     if (!program) {
@@ -65,13 +66,14 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     console.log('Program found:', program.name)
 
     // Step 2: Verify user has access
-    const { data: membership } = await supabaseAdmin
+    const { data: membership, error: membershipError } = await supabaseAdmin
       .from('institution_members')
       .select('role')
       .eq('institution_id', program.institution_id)
       .eq('user_id', user.id)
       .eq('status', 'active')
-      .single()
+      .maybeSingle()
+    if (membershipError) throw new Error(membershipError.message)
 
     console.log('Membership:', membership?.role || 'none')
 
@@ -97,33 +99,29 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .eq('program_id', id)
       .order('created_at', { ascending: false })
 
-    if (cohortsError) {
-      console.log('Cohorts fetch error (non-fatal):', cohortsError.message)
-    }
+    if (cohortsError) throw new Error(cohortsError.message)
 
-    // Step 4: Fetch program_courses separately (table may not exist or have different schema)
-    let programCourses: any[] = []
-    try {
-      const { data: courses, error: coursesError } = await supabaseAdmin
-        .from('program_courses')
-        .select(`
-          id,
-          position,
-          is_required,
-          course_id
-        `)
-        .eq('program_id', id)
-        .order('position', { ascending: true })
+    // Step 4: The courses, each with its title, so nobody is asked about "Course 1"
+    const { data: rows, error: coursesError } = await supabaseAdmin
+      .from('program_courses')
+      .select('id, position, is_required, course_id')
+      .eq('program_id', id)
+      .order('position', { ascending: true })
+    if (coursesError) throw new Error(coursesError.message)
 
-      if (coursesError) {
-        console.log('program_courses fetch error (non-fatal):', coursesError.message)
-      } else {
-        programCourses = courses || []
-      }
-    } catch (e) {
-      // Table might not exist yet
-      console.log('program_courses query skipped')
-    }
+    const { data: courses, error: titlesError } = rows.length
+      ? await supabaseAdmin
+          .from('courses')
+          .select('id, title, slug, cover_image_url, status, is_free, price')
+          .in('id', rows.map((row) => row.course_id))
+      : { data: [], error: null }
+    if (titlesError) throw new Error(titlesError.message)
+    // A course still being written is for those who choose the courses, as in ./courses.
+    const shown = (courses || []).filter((course) => canManageProgram(membership?.role) || course.status === 'published')
+    const programCourses = rows.map((row) => ({
+      ...row,
+      course: shown.find((course) => course.id === row.course_id) ?? null,
+    }))
 
     console.log('=== PROGRAM GET SUCCESS ===')
 

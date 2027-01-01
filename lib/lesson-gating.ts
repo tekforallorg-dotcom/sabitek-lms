@@ -125,3 +125,23 @@ export function computeLockMap(
 
   return map
 }
+
+/**
+ * Where a learner goes on: the first lesson that is not done. When it is locked
+ * behind the quiz of a lesson that is done, that lesson, because its quiz is
+ * what is left to do there. Null when every lesson is done and no quiz is open.
+ *
+ * Takes what `computeLockMap` takes, so it never points at a locked lesson.
+ */
+export function lessonToContinue<T extends GatingLesson>(
+  sequence: T[],
+  completedIds: Set<string>,
+  quizLessonIds: Set<string>,
+  passedQuizIds: Set<string>
+): T | null {
+  return (
+    sequence.find(
+      ({ id }) => !completedIds.has(id) || (quizLessonIds.has(id) && !passedQuizIds.has(id))
+    ) ?? null
+  )
+}
