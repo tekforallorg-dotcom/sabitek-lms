@@ -93,7 +93,7 @@ export default function LessonReader({ content }: { content: string }) {
     <div className={`lesson-print-root ${card}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-6 border-b border-gray-200 px-5 py-1 sm:px-8">
         <p className="flex min-h-12 items-center text-base text-gray-600">{readingMinutes} min read</p>
-        <div className="lesson-print-hide flex flex-wrap items-center gap-x-6">
+        <div className="lesson-print-hide flex flex-wrap items-center gap-x-3 sm:gap-x-6">
           {toc.length > 1 && (
             <button type="button" aria-expanded={tocOpen} onClick={() => setTocOpen(!tocOpen)} className={tool}>On this page</button>
           )}
