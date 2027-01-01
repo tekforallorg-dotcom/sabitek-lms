@@ -45,6 +45,8 @@ beforeAll(async () => {
   }
   await run(`update courses set status = 'published' where id = $1`, [COURSE])
   await run('insert into course_enrollments (user_id, course_id) values ($1, $3), ($2, $3), ($2, $4)', [ADA, BOLA, COURSE, OTHER])
+  // The other one of that day is run first.
+  await pg.exec(migration('20270105_grades_and_certificates.sql'))
   // What was there before: work with and without its points.
   await done(ADA, L1)
   await done(ADA, L2, null)
@@ -54,6 +56,7 @@ beforeAll(async () => {
   await attempt(ADA, L2, 40, false)
   await done(BOLA, L1)
   await run(`insert into xp_events (user_id, source, points, ref_id, created_at) values ($1, 'lesson_complete', 20, $2, '2026-11-30T10:00:00Z')`, [BOLA, L1])
+  await done(BOLA, L3, '2099-01-01T00:00:00Z')
   await pg.exec(migration(FILE))
   await pg.exec(migration(FILE))
 }, 60_000)
@@ -68,7 +71,10 @@ describe('points', () => {
       ['quiz_perfect', XP_VALUES.quiz_perfect, L1, '2026-12-03T10:00:00.000Z'],
     ])
     // What was given before stays as it was.
-    expect((await points(BOLA)).map((p) => p.created_at.toISOString())).toEqual(['2026-11-30T10:00:00.000Z'])
+    const [kept, future] = (await points(BOLA)).map((p) => p.created_at)
+    expect(kept.toISOString()).toBe('2026-11-30T10:00:00.000Z')
+    // Dated 2099 by the browser: counted in this week and no other.
+    expect(future.getTime()).toBeLessThanOrEqual(Date.now())
   })
 
   it('a pupil who marks a lesson done in the browser gets them, once', async () => {
@@ -80,6 +86,12 @@ describe('points', () => {
     await as(ADA, 'delete from user_progress where user_id = $1 and lesson_id = $2', [ADA, L2])
     await as(ADA, mark, [ADA, L2, COURSE, '2026-12-20T10:00:00Z'])
     expect(await total(ADA)).toBe(before + XP_VALUES.lesson_complete)
+  })
+
+  it('are dated by the server, whatever date the browser sends', async () => {
+    await as(ADA, 'update user_progress set completed_at = $3 where user_id = $1 and lesson_id = $2', [ADA, L2, '2099-01-01T00:00:00Z'])
+    const given = (await points(ADA)).find((p) => p.ref_id === L2)!
+    expect(Math.abs(given.created_at.getTime() - Date.now())).toBeLessThan(60_000)
   })
 
   it('opening a lesson, or failing a quiz, gives none', async () => {
@@ -109,8 +121,8 @@ describe('points', () => {
   })
 
   it('are added up by person since a moment, for some or for all', async () => {
-    expect(await call('points_since($1)', ['2026-12-02T00:00:00Z'])).toEqual({ [ADA]: 50 })
-    expect(await call('points_since($1, $2)', ['2026-11-01T00:00:00Z', [BOLA]])).toEqual({ [BOLA]: 20 })
+    expect(await call('points_since($1)', ['2026-12-02T00:00:00Z'])).toMatchObject({ [ADA]: 50 })
+    expect(await call('points_since($1, $2)', ['2026-11-01T00:00:00Z', [BOLA]])).toEqual({ [BOLA]: 40 })
     expect(await call('points_since($1)', ['2030-01-01T00:00:00Z'])).toEqual({})
   })
 })
@@ -158,12 +170,30 @@ describe('what an AI request may use', () => {
     expect(await ask(500)).toMatchObject({ ok: true, used: 0 })
   })
 
-  it('one that is never settled is let go, and still recorded if it is settled late', async () => {
+  it('one that is never settled is charged in full, and put right if it is settled late', async () => {
     const { id: reservation } = await ask(900)
     await run(`update ai_reservations set expires_at = now() - interval '1 second'`)
-    expect(await ask(900)).toMatchObject({ ok: true })
+    expect(await ask(200)).toMatchObject({ ok: false, reason: 'daily_budget', used: 900 })
+    expect(await held()).toBe(0)
+    expect(await run('select id, model, input_tokens from ai_usage')).toEqual([{ id: reservation, model: 'unsettled', input_tokens: 900 }])
     await settle(reservation, 300)
-    expect(await ask(800, null)).toMatchObject({ ok: false, reason: 'daily_budget', used: 300 })
+    await settle(reservation, 1)
+    expect(await ask(800)).toMatchObject({ ok: false, reason: 'daily_budget', used: 300 })
+  })
+
+  it('one that ran out yesterday is charged to yesterday', async () => {
+    await ask(900)
+    await run(`update ai_reservations set created_at = now() - interval '25 hours', expires_at = now() - interval '24 hours'`)
+    expect(await ask(900)).toMatchObject({ ok: true, used: 0 })
+  })
+
+  it('reserving and settling take the same lock for a person, before they look or write', async () => {
+    const bodies = await run(`select proname, prosrc from pg_proc where proname in ('reserve_ai_use', 'settle_ai_use')`)
+    expect(bodies).toHaveLength(2)
+    for (const { proname, prosrc } of bodies) {
+      const code = prosrc.slice(prosrc.indexOf('begin')).replace(/--.*/g, '')
+      expect(code.trim().split(';')[0], proname).toMatch(/perform pg_advisory_xact_lock\(hashtextextended\('ai:' \|\| p_user_id::text, 0\)\)$/)
+    }
   })
 })
 

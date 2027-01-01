@@ -1,4 +1,3 @@
-import { isMissingFunction } from '@/lib/missing-function'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { TokenUsage } from './models'
 
@@ -126,8 +125,12 @@ export class AIQuotaError extends Error {
 }
 
 export interface AIReservation {
-  /** The call was answered, and paid for: record what it used. */
-  settle(model: string, usage: TokenUsage): Promise<void>
+  /**
+   * The call was answered, and paid for: record what it used. When that is not
+   * known (the answer broke off, or came without its figures), what was set
+   * aside is charged.
+   */
+  settle(model: string, usage: TokenUsage | null): Promise<void>
   /** The call was refused before anything was used: give back what was set aside. */
   release(): Promise<void>
 }
@@ -135,7 +138,7 @@ export interface AIReservation {
 /**
  * Set aside the most one call can use, or throw `AIQuotaError`. Settle or
  * release what comes back. When neither happens (the server stopped, or the
- * provider never answered) it is let go after ten minutes.
+ * provider never answered) it is charged in full after ten minutes.
  */
 export async function reserveAIUse(entry: {
   userId: string | null
@@ -144,12 +147,14 @@ export async function reserveAIUse(entry: {
   tokens: number
 }): Promise<AIReservation> {
   const { userId, feature, role } = entry
-  const unreserved: AIReservation = {
-    settle: (model, usage) => recordAIUsage({ userId, feature, model, usage }),
-    release: async () => {},
-  }
+  const charged = (usage: TokenUsage | null): TokenUsage =>
+    usage && usage.inputTokens + usage.cacheReadTokens + usage.outputTokens > 0
+      ? usage
+      : { inputTokens: entry.tokens, cacheReadTokens: 0, outputTokens: 0 }
   // Work the site does for itself is nobody's allowance.
-  if (!userId) return unreserved
+  if (!userId) {
+    return { settle: (model, usage) => recordAIUsage({ userId, feature, model, usage: charged(usage) }), release: async () => {} }
+  }
 
   const { data, error } = await supabaseAdmin.rpc('reserve_ai_use', {
     p_user_id: userId,
@@ -158,13 +163,6 @@ export async function reserveAIUse(entry: {
     p_call_limit: callLimit(feature, role),
     p_token_budget: DAILY_TOKEN_BUDGET,
   })
-
-  // Until 20270105_faster_and_setup.sql has been run: looked at, not set aside.
-  if (isMissingFunction(error)) {
-    const decision = await checkAIQuota(userId, feature, role)
-    if (!decision.ok) throw new AIQuotaError(decision)
-    return unreserved
-  }
 
   const answer = data as { ok: boolean; id?: string; reason?: string; used: number } | null
   if (error || !answer) {
@@ -180,7 +178,8 @@ export async function reserveAIUse(entry: {
 
   const id = answer.id
   return {
-    async settle(model, usage) {
+    async settle(model, used) {
+      const usage = charged(used)
       // Safe to send twice: it is counted once.
       for (let attempt = 1; attempt <= 2; attempt++) {
         const { error: failed } = await supabaseAdmin.rpc('settle_ai_use', {

@@ -46,13 +46,6 @@ function generateSlug(name: string): string {
     .slice(0, 60)
 }
 
-/**
- * Generate a random temporary password (16 chars, URL-safe).
- */
-function generateTempPassword(): string {
-  return crypto.randomBytes(12).toString('base64url')
-}
-
 interface Application {
   id: string
   status: string
@@ -62,12 +55,16 @@ interface Application {
   org_type: string
   country: string | null
   institution_id: string | null
+  /** The account the school was approved for. Once it is set, the address is never looked up again. */
+  applicant_user_id: string | null
 }
 
 type Setup =
   | { ok: false; error: string }
   /** `userId`: the applicant, or null when somebody else runs the school by now. */
-  | { ok: true; institutionId: string; userId: string | null; tempPassword?: string }
+  | { ok: true; institutionId: string; userId: string | null }
+
+const failed = (error: string) => ({ ok: false as const, error })
 
 /**
  * Set up the school of an approved application, or finish what an earlier try
@@ -76,85 +73,63 @@ type Setup =
  *
  * It says `ok` only when somebody can run the school.
  *
- *   1. Find or create the applicant's account
+ *   1. Settle which account the school is for, and write that down for good
  *   2. Find or create the school, under the application's own id
- *   3. Give the applicant their place as its admin
+ *   3. Give that account its place as the admin
  */
-async function setUpSchool(application: Application): Promise<Setup> {
+async function setUpSchool(application: Application, again: boolean): Promise<Setup> {
   const email = application.email.toLowerCase()
-  const failed = (error: string): Setup => ({ ok: false, error })
-  let tempPassword: string | undefined
-  let userId: string
 
   // A school sign-in name is a pupil's, with no mailbox: it cannot own an organisation.
   if (isClassEmail(email)) {
     return failed('That address is a school sign-in name for a pupil. An organisation needs a real email address.')
   }
 
-  // 1. An existing account is found by the address it signs in with NOW, asked of
-  // the sign-in service's own table through a server-only function. A profile's
-  // address is a copy taken when the account was made and can be out of date in
-  // either direction: it must not decide who gets a workspace.
-  const { data: existingAccountId, error: lookupError } = await supabaseAdmin.rpc('account_id_for_email', { p_email: email })
-  if (lookupError) {
-    console.error('Failed to look up the applicant:', lookupError)
-    return failed('We could not look up the applicant.')
-  }
-
-  if (existingAccountId) {
-    userId = existingAccountId
-    if (await isClassListAccount(userId)) {
-      return failed("That account is a pupil's school sign-in account. It cannot own an organisation.")
-    }
-  } else {
-    // Create new auth user with temp password
-    tempPassword = generateTempPassword()
-    // The sign-up gate lets the server create this one account, under this id (see lib/signup-pass.server.ts).
-    const passId = await issueSignupPass(email, 'institution_application')
-    if (!passId) return failed('Their account could not be made.')
-    const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
-      id: passId,
-      email,
-      password: tempPassword,
-      email_confirm: true,
-      user_metadata: {
-        full_name: application.full_name,
-        role: 'learner',
-      },
-      // A record of where the account came from. The sign-up gate does not rely
-      // on it (it is written after the gate has run): the pass above is what counts.
-      app_metadata: { provisioned_by: 'server' },
-    })
-
-    if (createError || !newAuth.user) {
-      await withdrawSignupPass(email, passId)
-      console.error('Failed to create auth user:', createError)
-      return failed('Their account could not be made.')
-    }
-    userId = newAuth.user.id
-  }
-
-  const { data: profile, error: profileError } = await supabaseAdmin
-    .from('users')
-    .select('id, status')
-    .eq('id', userId)
+  // The school has the application's own id, so a second try finds the first one's.
+  const { data: school, error: schoolError } = await supabaseAdmin
+    .from('institutions')
+    .select('id, created_by')
+    .eq('id', application.institution_id ?? application.id)
     .maybeSingle()
-  if (profileError) return failed('We could not look up the applicant.')
-  if (profile && profile.status !== 'active') {
-    return failed('The applicant’s account is closed. Open it again under Users first.')
+  if (schoolError) return failed('We could not look up the school.')
+
+  // Somebody runs it already: there is nothing to set up, and nobody to choose.
+  // (Before the account was written down, the school itself said who it was made for.)
+  const known = application.applicant_user_id ?? school?.created_by ?? null
+  const running = school && application.institution_id ? (await adminsOf([school.id])).get(school.id) : undefined
+  if (school && running) {
+    return { ok: true, institutionId: school.id, userId: known && running.includes(known) ? known : null }
   }
-  if (!profile) {
-    const { error } = await supabaseAdmin.from('users').insert({
-      id: userId,
-      email,
-      full_name: application.full_name,
-      role: 'learner', // base role; institution access via institution_members
-    })
-    if (error) return failed('Their account could not be made.')
+
+  // 1.
+  let userId = known
+  if (!userId) {
+    const applicant = await findOrCreateAccount(application, email, again)
+    if (!applicant.ok) return applicant
+    userId = applicant.userId
   }
+  if (await isClassListAccount(userId)) {
+    return failed("That account is a pupil's school sign-in account. It cannot own an organisation.")
+  }
+  // One that is only the school's own word is checked before it is written down.
+  let problem = known ? await problemWith(userId, application, email) : null
+  if (problem) return failed(problem)
+  if (!application.applicant_user_id) {
+    // Only if nobody has: two tries at the same moment are for one account.
+    const { data: written, error } = await supabaseAdmin
+      .from('institution_applications')
+      .update({ applicant_user_id: userId })
+      .eq('id', application.id)
+      .is('applicant_user_id', null)
+      .select('id')
+    if (error) console.error('Failed to write down whose school it is:', error)
+    if (error || written.length === 0) return failed('We could not save whose school it is.')
+  }
+  if (!known) problem = await problemWith(userId, application, email)
+  if (problem) return failed(problem)
 
   // 2.
-  const institutionId = await findOrCreateSchool(application, userId, email)
+  const institutionId = school?.id ?? (await createSchool(application, userId, email))
   if (!institutionId) return failed('The workspace could not be made.')
 
   const { error: linkError } = await supabaseAdmin
@@ -166,8 +141,7 @@ async function setUpSchool(application: Application): Promise<Setup> {
     return failed('The workspace could not be linked to the application.')
   }
 
-  // 3. A school that already has an admin is left as it is: they may have
-  // changed who runs it since.
+  // 3. A school that got an admin meanwhile is left as it is.
   const admins = (await adminsOf([institutionId])).get(institutionId)
   if (admins && !admins.includes(userId)) return { ok: true, institutionId, userId: null }
   if (!admins) {
@@ -187,21 +161,107 @@ async function setUpSchool(application: Application): Promise<Setup> {
     }
   }
 
-  return { ok: true, institutionId, userId, tempPassword }
+  return { ok: true, institutionId, userId }
 }
 
-async function findOrCreateSchool(application: Application, userId: string, email: string): Promise<string | null> {
-  if (application.institution_id) return application.institution_id
-
-  // The school has the application's own id, so a second try finds the first one's.
-  const existing = async () => {
-    const { data, error } = await supabaseAdmin.from('institutions').select('id').eq('id', application.id).maybeSingle()
-    if (error) throw new Error(error.message)
-    return data?.id ?? null
+/** The applicant's account, by the address they applied with. Asked once for an application: see `applicant_user_id`. */
+async function findOrCreateAccount(
+  application: Application,
+  email: string,
+  again: boolean
+): Promise<{ ok: false; error: string } | { ok: true; userId: string }> {
+  // An existing account is found by the address it signs in with NOW, asked of
+  // the sign-in service's own table through a server-only function. A profile's
+  // address is a copy taken when the account was made and can be out of date in
+  // either direction: it must not decide who gets a workspace.
+  const { data: userId, error: lookupError } = await supabaseAdmin.rpc('account_id_for_email', { p_email: email })
+  if (lookupError) {
+    console.error('Failed to look up the applicant:', lookupError)
+    return failed('We could not look up the applicant.')
   }
-  const found = await existing()
-  if (found) return found
 
+  // Approved before, and nothing says for whom: an earlier release may have made
+  // the school without writing that down. Which one it is, is not guessed.
+  if (again) {
+    const earlier = await schoolLike(application, email, userId)
+    if (earlier) {
+      return failed(`There is already a school called ${earlier}, which may be this one. Nothing was made. Check which school it is, and have it linked to this application.`)
+    }
+  }
+
+  if (userId) return { ok: true, userId }
+
+  // The sign-up gate lets the server create this one account, under this id (see lib/signup-pass.server.ts).
+  const passId = await issueSignupPass(email, 'institution_application')
+  if (!passId) return failed('Their account could not be made.')
+  const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
+    id: passId,
+    email,
+    // Nobody is told this one: they choose their own from the welcome email.
+    password: crypto.randomBytes(24).toString('base64url'),
+    email_confirm: true,
+    user_metadata: {
+      full_name: application.full_name,
+      role: 'learner',
+    },
+    // A record of where the account came from. The sign-up gate does not rely
+    // on it (it is written after the gate has run): the pass above is what counts.
+    app_metadata: { provisioned_by: 'server' },
+  })
+
+  if (createError || !newAuth.user) {
+    await withdrawSignupPass(email, passId)
+    console.error('Failed to create auth user:', createError)
+    return failed('Their account could not be made.')
+  }
+  return { ok: true, userId: newAuth.user.id }
+}
+
+/** Why this account may not be given the school, or null. Makes its profile if it has none. */
+async function problemWith(userId: string, application: Application, email: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId)
+  if (error && error.status !== 404) return 'We could not look up the applicant.'
+  if (data.user?.email?.toLowerCase() !== email) {
+    return `The account this school was approved for no longer uses ${email}. Nobody was given the school. Ask the school who should run it.`
+  }
+
+  const { data: profile, error: profileError } = await supabaseAdmin.from('users').select('id, status').eq('id', userId).maybeSingle()
+  if (profileError) return 'We could not look up the applicant.'
+  if (profile) return profile.status === 'active' ? null : 'The applicant’s account is closed. Open it again under Users first.'
+
+  const { error: notMade } = await supabaseAdmin.from('users').insert({
+    id: userId,
+    email,
+    full_name: application.full_name,
+    role: 'learner', // base role; institution access via institution_members
+  })
+  return notMade ? 'Their account could not be made.' : null
+}
+
+/** A school that no application is linked to, of this applicant or of this name. */
+async function schoolLike(application: Application, email: string, userId: string | null): Promise<string | null> {
+  const schools = () => supabaseAdmin.from('institutions').select('id, name')
+  const name = application.organisation_name.trim().replace(/[\\%_]/g, '\\$&')
+  const answers = await Promise.all([
+    schools().ilike('name', name),
+    schools().eq('contact_email', email),
+    ...(userId ? [schools().eq('created_by', userId)] : []),
+  ])
+  const found = answers.flatMap(({ data, error }) => {
+    if (error) throw new Error(error.message)
+    return data
+  })
+  if (found.length === 0) return null
+  const { data: linked, error } = await supabaseAdmin
+    .from('institution_applications')
+    .select('institution_id')
+    .in('institution_id', found.map((school) => school.id))
+  if (error) throw new Error(error.message)
+  const taken = new Set(linked.map((other) => other.institution_id))
+  return found.find((school) => !taken.has(school.id))?.name ?? null
+}
+
+async function createSchool(application: Application, userId: string, email: string): Promise<string | null> {
   const base = generateSlug(application.organisation_name) || 'school'
   for (const slug of [base, ...Array.from({ length: 10 }, (_, i) => `${base}-${i + 1}`), `${base}-${Date.now().toString(36)}`]) {
     const { data: taken } = await supabaseAdmin.from('institutions').select('id').eq('slug', slug).maybeSingle()
@@ -226,38 +286,38 @@ async function findOrCreateSchool(application: Application, userId: string, emai
       console.error('Failed to create institution:', error)
       return null
     }
-    const ours = await existing()
-    if (ours) return ours
+    const { data: ours } = await supabaseAdmin.from('institutions').select('id').eq('id', application.id).maybeSingle()
+    if (ours) return ours.id
   }
   return null
 }
 
 /**
- * A new first password for somebody whose account was made here and who has never
- * signed in: the one in an earlier email may not have arrived. Anybody else
- * signs in with the password they have.
+ * Write to the admin of the school, if this account still has the address it was
+ * approved with. Somebody who has never signed in gets a link to choose a
+ * password; anybody else is told to sign in. No password is ever set or sent.
  */
-async function newFirstPassword(userId: string): Promise<string | undefined> {
-  const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId)
-  if (error || !data.user) throw new Error(error?.message ?? 'no such account')
-  if (data.user.last_sign_in_at || data.user.app_metadata?.provisioned_by !== 'server') return undefined
-  const password = generateTempPassword()
-  const { error: notSet } = await supabaseAdmin.auth.admin.updateUserById(userId, { password })
-  if (notSet) throw new Error(notSet.message)
-  return password
-}
-
-/** Was it accepted for delivery? A failure is said to the admin, who can send it again. */
-async function sendWelcome(application: Application, userId: string, firstPassword?: string): Promise<boolean> {
+async function sendWelcome(application: Application, userId: string): Promise<boolean> {
   try {
-    const tempPassword = firstPassword ?? (await newFirstPassword(userId))
+    const email = application.email.toLowerCase()
+    const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId)
+    if (error) throw error
+    if (data.user.email?.toLowerCase() !== email) throw new Error('the account has another address now')
+
+    let choosePasswordUrl: string | undefined
+    if (!data.user.last_sign_in_at) {
+      const { data: link, error: noLink } = await supabaseAdmin.auth.admin.generateLink({ type: 'recovery', email })
+      if (noLink) throw noLink
+      // The link is for whoever has the address at this moment: it has to be the same person.
+      if (link.user.id !== userId) throw new Error('the address belongs to another account now')
+      choosePasswordUrl = `${APP_URL}/auth/confirm?type=recovery&token_hash=${encodeURIComponent(link.properties.hashed_token)}`
+    }
     const result = await sendWorkspaceWelcomeEmail({
-      to: application.email.toLowerCase(),
+      to: email,
       userName: application.full_name,
       organisationName: application.organisation_name,
       loginUrl: `${APP_URL}/auth/login`,
-      isNewUser: !!tempPassword,
-      tempPassword,
+      choosePasswordUrl,
     })
     if (result?.error) console.error('Workspace welcome email failed:', result.error)
     return !result?.error
@@ -270,7 +330,7 @@ async function sendWelcome(application: Application, userId: string, firstPasswo
 /** Set the school up (again) and, when it is ready, write to its admin. */
 async function setUpAndTell(application: Application, again = false) {
   const school = application.organisation_name
-  const setup = await setUpSchool(application).catch((error): Setup => {
+  const setup = await setUpSchool(application, again).catch((error): Setup => {
     console.error('Setting up the school stopped:', error)
     return { ok: false, error: 'Something did not answer.' }
   })
@@ -286,7 +346,7 @@ async function setUpAndTell(application: Application, again = false) {
   }
   const ready = { status: 'approved', provisioned: true, institution_id: setup.institutionId }
   if (!setup.userId) return { ...ready, email_sent: null, message: `${school} is ready. It already has an admin.` }
-  const emailSent = await sendWelcome(application, setup.userId, setup.tempPassword)
+  const emailSent = await sendWelcome(application, setup.userId)
   return {
     ...ready,
     email_sent: emailSent,
@@ -298,15 +358,16 @@ async function setUpAndTell(application: Application, again = false) {
 
 /** The welcome email once more, to the applicant, while they still run the school. */
 async function sendWelcomeAgain(application: Application): Promise<{ sent: boolean; message: string }> {
-  const { data: userId, error } = await supabaseAdmin.rpc('account_id_for_email', { p_email: application.email.toLowerCase() })
+  const notTheirs = { sent: false, message: `${application.email} is not an admin of ${application.organisation_name}, so the email was not sent.` }
+  if (!application.institution_id) return notTheirs
+  const { data: school, error } = await supabaseAdmin.from('institutions').select('created_by').eq('id', application.institution_id).maybeSingle()
   if (error) throw new Error(error.message)
-  const admins = application.institution_id ? await adminsOf([application.institution_id]) : new Map<string, string[]>()
-  if (!userId || !application.institution_id || !admins.get(application.institution_id)?.includes(userId)) {
-    return { sent: false, message: `${application.email} is not an admin of ${application.organisation_name}, so the email was not sent.` }
-  }
+  const userId = application.applicant_user_id ?? school?.created_by
+  const admins = (await adminsOf([application.institution_id])).get(application.institution_id)
+  if (!userId || !admins?.includes(userId)) return notTheirs
   return (await sendWelcome(application, userId))
     ? { sent: true, message: `We sent the welcome email to ${application.email}.` }
-    : { sent: false, message: 'The email was not sent. Please try again in a few minutes.' }
+    : { sent: false, message: `The email was not sent. Try again in a few minutes. If it keeps failing, check that they still use ${application.email}.` }
 }
 
 /**

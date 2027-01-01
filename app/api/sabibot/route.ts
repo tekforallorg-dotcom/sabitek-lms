@@ -756,6 +756,7 @@ export async function POST(request: NextRequest) {
       async start(controller) {
         const reader = upstream.body?.getReader()
         if (!reader) {
+          await settle(null)
           controller.close()
           return
         }
@@ -767,13 +768,12 @@ export async function POST(request: NextRequest) {
 
         // The provider was called whether or not the stream finishes, so the
         // call is metered either way. If the stream breaks before its last
-        // event the token counts are unknown and recorded as zero; the call
-        // still counts towards the daily limit.
+        // event the token counts are unknown, and what was set aside is charged.
         let metered = false
         const meter = async () => {
           if (metered) return
           metered = true
-          await settle(normalizeDeepseekUsage(usage))
+          await settle(usage && normalizeDeepseekUsage(usage))
         }
 
         try {
@@ -803,11 +803,12 @@ export async function POST(request: NextRequest) {
             }
           }
 
+          // Before the answer ends: afterwards the server may be stopped.
+          await meter()
           controller.enqueue(encoder.encode(`data: [DONE]\n\n`))
           controller.close()
 
           // ── Post-stream background work ──
-          await meter()
 
           if (userContext?.userId && messages.length > 0) {
             const baseUrl = appOrigin

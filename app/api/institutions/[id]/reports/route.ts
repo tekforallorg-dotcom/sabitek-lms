@@ -12,8 +12,9 @@ import { readAll, readAllIn } from '@/lib/read-all'
  * Cohort-level progress and completion, program/course inventory, and
  * headline totals - all computed from live rows, never self-reported.
  *
- * `?only=totals` is for the dashboard: its five figures, without reading how far
- * each learner has got in each course. None of the five may depend on that.
+ * `?only=totals` is for the dashboard: its five figures, without the course
+ * inventory and the report on each cohort. Progress is still read: who has
+ * finished is worked out from it.
  */
 export async function GET(
   request: NextRequest,
@@ -33,7 +34,9 @@ export async function GET(
     // figure is either right or not shown.
     const [programs, courses, teamMembers] = await Promise.all([
       readAll(() => supabaseAdmin.from('programs').select('id, name, status').eq('institution_id', institutionId)),
-      readAll(() => supabaseAdmin.from('courses').select('id, title, status').eq('institution_id', institutionId)),
+      totalsOnly
+        ? []
+        : readAll(() => supabaseAdmin.from('courses').select('id, title, status').eq('institution_id', institutionId)),
       readAll(() =>
         supabaseAdmin.from('institution_members').select('id, role, status').eq('institution_id', institutionId)
       ),
@@ -81,6 +84,26 @@ export async function GET(
     const progress = await readCohortProgress(cohorts, memberRows)
     const cohortMembers = withProgress(memberRows, progress)
 
+    const places = cohortMembers.filter(isPlace)
+    const figures = placeFigures(cohortMembers)
+    // One person in two cohorts is one learner.
+    const learnerCount = new Set(places.map((m) => m.user_id)).size
+
+    const certificateCount = countCohortCertificates(certificates, cohortMembers, {
+      programOfCohort: new Map(cohorts.map((c) => [c.id, c.program_id])),
+      coursesOfProgram,
+    })
+    if (totalsOnly) {
+      const totals: InstitutionTotals = {
+        programs: programs.length,
+        active_learners: learnerCount,
+        team_members: teamMembers.filter((m) => m.status === 'active').length,
+        certificates: certificateCount,
+        completion_rate: figures.completion_rate,
+      }
+      return apiSuccess({ totals })
+    }
+
     const byCohort = new Map<string, typeof cohortMembers>()
     for (const m of cohortMembers) {
       const list = byCohort.get(m.cohort_id) || []
@@ -111,26 +134,6 @@ export async function GET(
         at_risk: members.filter((m) => isAtRisk(m)).length,
       }
     })
-
-    const places = cohortMembers.filter(isPlace)
-    const figures = placeFigures(cohortMembers)
-    // One person in two cohorts is one learner.
-    const learnerCount = new Set(places.map((m) => m.user_id)).size
-
-    const certificateCount = countCohortCertificates(certificates, cohortMembers, {
-      programOfCohort: new Map(cohorts.map((c) => [c.id, c.program_id])),
-      coursesOfProgram,
-    })
-    if (totalsOnly) {
-      const totals: InstitutionTotals = {
-        programs: programs.length,
-        active_learners: learnerCount,
-        team_members: teamMembers.filter((m) => m.status === 'active').length,
-        certificates: certificateCount,
-        completion_rate: figures.completion_rate,
-      }
-      return apiSuccess({ totals })
-    }
 
     return apiSuccess({
       totals: {

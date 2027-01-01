@@ -12,7 +12,7 @@ const db = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   selectError: null as { message: string } | null,
   insertError: null as { message: string } | null,
-  /** What the database answers to each function; missing until the migration has been run. */
+  /** What the database answers to each function; one that is not here is not in the database. */
   functions: {} as Record<string, (args: Record<string, unknown>) => { data?: unknown; error?: { message: string } }>,
   called: [] as Array<[string, Record<string, unknown>]>,
   released: [] as unknown[],
@@ -115,7 +115,11 @@ beforeEach(() => {
   db.rows = []
   db.selectError = null
   db.insertError = null
-  db.functions = {}
+  db.functions.reserve_ai_use = () => ({ data: { ok: true, id: 'r', used: 0 } })
+  db.functions.settle_ai_use = (a) => {
+    db.inserts.push({ user_id: a.p_user_id, feature: a.p_feature, model: a.p_model, input_tokens: a.p_input, cache_read_tokens: a.p_cached, output_tokens: a.p_output })
+    return {}
+  }
   db.called.length = db.released.length = 0
   resetProviderState()
   vi.stubEnv('DEEPSEEK_API_KEY', 'test-deepseek')
@@ -418,10 +422,13 @@ describe('daily limits', () => {
     expect(quotaMessage(decision)).toContain('try again')
 
     const calls = stubFetch([deepseekReply('no')])
+    delete db.functions.reserve_ai_use
     await expect(generateText({ prompt: 'hi', maxTokens: 50, userId: 'user-1' })).rejects.toMatchObject({
       name: 'AIQuotaError',
       status: 503,
     })
+    // Not there, or not answering: either way nothing is asked.
+    expect(db.called.map(([name]) => name)).toEqual(['reserve_ai_use'])
     db.functions.reserve_ai_use = () => ({ error: { message: 'timeout' } })
     await expect(generateText({ prompt: 'hi', maxTokens: 50, userId: 'user-1' })).rejects.toMatchObject({ status: 503 })
     expect(calls).toHaveLength(0)
@@ -453,6 +460,15 @@ describe('what a call may use is set aside first', () => {
     expect(db.inserts).toEqual([])
   })
 
+  it.each([
+    ['an answer without its figures', { json: { choices: [{ message: { content: 'hello' } }] } }],
+    ['an answer that broke off', { text: '' }],
+  ])('%s is charged what was set aside, never nothing', async (_, reply) => {
+    stubFetch([reply])
+    await ask({ attempts: 1 }).catch(() => null)
+    expect(named('settle_ai_use')[0]).toMatchObject({ p_input: 552, p_cached: 0, p_output: 0 })
+  })
+
   it('a text in any language is set aside in full: a letter can be three bytes', async () => {
     stubFetch([deepseekReply('hello')])
     await ask({ prompt: 'ọọọ' })
@@ -466,7 +482,15 @@ describe('what a call may use is set aside first', () => {
     expect(named('settle_ai_use').map((a) => a.p_id)).toEqual(['r2'])
   })
 
-  it('one that got no answer may have been used: it is left to run out', async () => {
+  it('one that could not be connected at all is given back', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code: 'ECONNREFUSED' }) })
+    })
+    await expect(ask({ attempts: 1 })).rejects.toMatchObject({ kind: 'unavailable' })
+    expect(db.released).toEqual(['r1'])
+  })
+
+  it('one that got no answer may have been used: it is left to run out, and be charged', async () => {
     vi.stubGlobal('fetch', async () => {
       throw new Error('socket hang up')
     })
@@ -514,6 +538,9 @@ describe('what a call may use is set aside first', () => {
     expect(named('settle_ai_use')).toEqual([])
     await chat.settle({ inputTokens: 5, cacheReadTokens: 0, outputTokens: 2 })
     expect(named('settle_ai_use')[0]).toMatchObject({ p_id: 'r1', p_model: AI_MODELS.deepseek, p_input: 5, p_output: 2 })
+    // One that broke off before it said what it used.
+    await chat.settle(null)
+    expect(named('settle_ai_use')[1]).toMatchObject({ p_input: 1202 })
   })
 })
 

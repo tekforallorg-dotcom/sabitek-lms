@@ -1,19 +1,24 @@
 -- =============================================================================
--- Points when work is saved, and AI use held back before it is spent
+-- Points when work is saved, AI use held back before it is spent, and whose school it is
 -- =============================================================================
 -- Safe to run more than once. Undo with 20270105_faster_and_setup_rollback.sql.
--- The site works with or without it, and so does the release before this one.
+-- Run it BEFORE the release that needs it: without it that release gives no AI
+-- answers and sets up no schools. The release before it works with it as well.
 --
 -- 1. Points. A pupil's points were worked out again from all their lessons and
 --    quizzes each time a home page opened. They are now given when the work is
 --    saved, here in the database, because the lesson page marks a lesson done
 --    straight from the browser. The same points as before, once for each lesson
---    and quiz. Everybody's work so far is filled in once.
+--    and quiz, dated by this clock and not the browser's. Everybody's work so
+--    far is filled in once.
 -- 2. AI. What a request could cost at most is set aside before it is made, and
 --    replaced by what it did cost afterwards, so forty at once cannot pass the
---    day's limit together. What is never settled is let go after ten minutes.
+--    day's limit together. What is never settled is charged in full after ten
+--    minutes: nobody knows that it cost less.
 -- 3. The ten most popular courses are counted here, not by reading every
 --    enrolment there has ever been.
+-- 4. An approved application keeps the account its school is for, so that a
+--    second try can never give the school to whoever has the address by then.
 begin;
 -- Nobody can finish a lesson or a quiz while this runs (a moment), so none is
 -- missed. Give up instead of waiting: if this says "lock timeout", nothing was
@@ -32,7 +37,7 @@ set search_path to ''
 as $function$
 begin
   insert into public.xp_events (user_id, source, points, ref_id, created_at)
-  values (new.user_id, 'lesson_complete', 20, new.lesson_id::text, new.completed_at)
+  values (new.user_id, 'lesson_complete', 20, new.lesson_id::text, now())
   on conflict (user_id, source, ref_id) do nothing;
   return null;
 exception when others then
@@ -73,9 +78,9 @@ create trigger points_for_quiz after insert or update of passed, score_percentag
   for each row when (new.passed)
   execute function public.points_for_quiz();
 
--- Everybody's work so far, dated when it was done.
+-- Everybody's work so far, dated when it was done, and never in the future.
 insert into public.xp_events (user_id, source, points, ref_id, created_at)
-select user_id, 'lesson_complete', 20, lesson_id::text, completed_at
+select user_id, 'lesson_complete', 20, lesson_id::text, least(completed_at, now())
   from public.user_progress
  where completed_at is not null
 union all
@@ -89,6 +94,8 @@ select user_id, 'quiz_perfect', 20, lesson_id::text, min(created_at)
  where passed and score_percentage = 100
  group by user_id, lesson_id
 on conflict (user_id, source, ref_id) do nothing;
+-- A future date would count in every week until then.
+update public.xp_events set created_at = now() where created_at > now();
 
 -- Points since a moment, as {"<person>": points}: for these people, or everybody.
 create or replace function public.points_since(p_since timestamptz, p_user_ids uuid[] default null)
@@ -117,6 +124,7 @@ create table if not exists public.ai_reservations (
   user_id uuid not null references public.users (id) on delete cascade,
   feature text not null,
   tokens integer not null check (tokens >= 0),
+  created_at timestamptz not null default now(),
   expires_at timestamptz not null default now() + interval '10 minutes'
 );
 create index if not exists ai_reservations_user_idx on public.ai_reservations (user_id);
@@ -146,9 +154,17 @@ declare
   held_calls integer;
   reserved uuid;
 begin
-  -- One at a time for each person.
+  -- One at a time for each person, settling included: otherwise a request that
+  -- is settled between the two sums below would be in neither.
   perform pg_advisory_xact_lock(hashtextextended('ai:' || p_user_id::text, 0));
-  delete from public.ai_reservations where user_id = p_user_id and expires_at <= now();
+
+  -- What ran out unsettled is charged as it was set aside, on the day it was made.
+  with gone as (
+    delete from public.ai_reservations where user_id = p_user_id and expires_at <= now() returning *
+  )
+  insert into public.ai_usage (id, user_id, feature, model, input_tokens, created_at)
+  select id, user_id, feature, 'unsettled', tokens, created_at from gone
+  on conflict (id) do nothing;
 
   select coalesce(sum(input_tokens + cache_read_tokens + output_tokens), 0), count(*) filter (where feature = p_feature)
     into spent, calls
@@ -175,7 +191,7 @@ $function$;
 
 -- What the request did use, in place of what was set aside. The record takes the
 -- reservation's own id, so settling twice counts once, and one that ran out
--- before it was settled is still recorded.
+-- before it was settled is put right.
 create or replace function public.settle_ai_use(
   p_id uuid, p_user_id uuid, p_feature text, p_model text, p_input integer, p_cached integer, p_output integer
 )
@@ -185,9 +201,13 @@ security definer
 set search_path to ''
 as $function$
 begin
-  insert into public.ai_usage (id, user_id, feature, model, input_tokens, cache_read_tokens, output_tokens)
+  perform pg_advisory_xact_lock(hashtextextended('ai:' || p_user_id::text, 0));
+  insert into public.ai_usage as u (id, user_id, feature, model, input_tokens, cache_read_tokens, output_tokens)
   values (p_id, p_user_id, p_feature, p_model, p_input, p_cached, p_output)
-  on conflict (id) do nothing;
+  on conflict (id) do update
+    set model = excluded.model, input_tokens = excluded.input_tokens,
+        cache_read_tokens = excluded.cache_read_tokens, output_tokens = excluded.output_tokens
+    where u.model = 'unsettled';
   delete from public.ai_reservations where id = p_id;
 end;
 $function$;
@@ -228,6 +248,11 @@ $function$;
 
 revoke execute on function public.popular_courses(integer) from public, anon, authenticated;
 grant execute on function public.popular_courses(integer) to service_role;
+
+-- 4 ---------------------------------------------------------------------------
+alter table public.institution_applications add column if not exists applicant_user_id uuid;
+comment on column public.institution_applications.applicant_user_id is
+  'The account the school is for, written down before the school is made and never looked up again. Kept when the account is deleted: the school then waits for a person to decide.';
 
 commit;
 

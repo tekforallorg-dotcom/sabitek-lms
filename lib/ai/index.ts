@@ -56,9 +56,9 @@ function checkLength(provider: AIProvider, request: ProviderRequest) {
   }
 }
 
-/** Nothing was used: the provider said no, or was never asked. Without an answer it may have been. */
+/** Nothing was used: the provider said no, or was never reached. Without an answer it may have been. */
 async function giveBackUnused(reservation: AIReservation, error: unknown) {
-  if (error instanceof AIError && !error.billed && (error.status !== undefined || error.kind === 'not_configured')) {
+  if (error instanceof AIError && !error.billed && (error.status !== undefined || error.kind === 'not_configured' || error.neverSent)) {
     await reservation.release()
   }
 }
@@ -171,8 +171,8 @@ export async function generateText(input: GenerateTextInput): Promise<GenerateTe
 
 /**
  * Open a streamed chat for SabiBot. The caller reads the event stream and
- * calls `settle` once the stream ends (the token counts arrive in the last
- * event).
+ * calls `settle` once the stream ends, however it ends (the token counts arrive
+ * in the last event; null when it never came).
  */
 export async function openChatStream(input: {
   userId: string | null
@@ -182,7 +182,7 @@ export async function openChatStream(input: {
   messages: ChatMessage[]
   maxTokens: number
   temperature?: number
-}): Promise<{ response: Response; settle: (usage: TokenUsage) => Promise<void> }> {
+}): Promise<{ response: Response; settle: (usage: TokenUsage | null) => Promise<void> }> {
   checkLength('deepseek', input)
   const reservation = await reserveAIUse({ ...input, tokens: mostTokens('deepseek', input) })
   try {

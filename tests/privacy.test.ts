@@ -13,7 +13,8 @@ afterAll(() => {
 /* ── SabiBot ── */
 
 const asked = vi.hoisted(() => [] as { system: string; messages: { role: string; content: string }[] }[])
-const answerIs = vi.hoisted(() => ({ text: 'Light makes sugar.' }))
+const answerIs = vi.hoisted(() => ({ text: 'Light makes sugar.', response: null as Response | null }))
+const settled = vi.hoisted(() => [] as unknown[])
 const written = vi.hoisted(() => [] as Record<string, string>[])
 vi.mock('@/lib/supabase-admin', () => ({
   supabaseAdmin: {
@@ -37,7 +38,7 @@ vi.mock('@/lib/ai', async (original) => ({
   checkAIQuota: async () => ({ ok: true }),
   openChatStream: async (input: (typeof asked)[number]) => {
     asked.push(input)
-    return { settle: async () => {}, response: new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answerIs.text } }] })}\n\ndata: [DONE]\n\n`) }
+    return { settle: async (usage: unknown) => void settled.push(usage), response: answerIs.response ?? new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answerIs.text } }] })}\n\ndata: [DONE]\n\n`) }
   },
 }))
 
@@ -73,6 +74,32 @@ describe('SabiBot: nothing is kept for the next pupil', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(written).toEqual([])
     expect(touched).not.toContain('qa_cache')
+  })
+})
+
+describe('SabiBot: every answer is settled, however it ends', () => {
+  const line = (data: object) => new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`)
+  const part = line({ choices: [{ delta: { content: 'Light' } }] })
+  const stream = (end: (c: ReadableStreamDefaultController) => void, ...parts: Uint8Array[]) => {
+    const left = [...parts]
+    return new Response(new ReadableStream({ pull: (c) => { const next = left.shift(); if (next) c.enqueue(next); else end(c) } }))
+  }
+  it.each([
+    ['with its figures', () => stream((c) => c.close(), part, line({ usage: { prompt_tokens: 9, completion_tokens: 3 } })), { inputTokens: 9, cacheReadTokens: 0, outputTokens: 3 }],
+    ['without them', () => stream((c) => c.close(), part), null],
+    ['broken off', () => stream((c) => c.error(new Error('reset')), part), null],
+    ['with nothing to read', () => new Response(null), null],
+  ])('%s', async (_, response, used) => {
+    resetFake()
+    fake.userId = 'ada'
+    fake.tables = { users: [{ id: 'ada', full_name: 'Adaeze Obi', role: 'learner' }] }
+    vi.stubGlobal('fetch', async () => Response.json(PERSONAL))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    settled.length = 0
+    answerIs.response = response()
+    await ask([user('Hi')], null).catch(() => null)
+    answerIs.response = null
+    expect(settled).toEqual([used])
   })
 })
 

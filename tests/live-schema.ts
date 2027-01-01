@@ -93,6 +93,8 @@ export function clientFor(pg: PGlite, signedIn: () => string | null) {
       },
       delete: () => ((write = (where) => `delete from public.${table} ${where} returning *`), chain),
       eq: (c: string, v: unknown) => filter(`${c} = ${put(v)}`),
+      is: (c: string, _null: null) => filter(`${c} is null`),
+      ilike: (c: string, v: string) => filter(`${c} ilike ${put(v)}`),
       gt: (c: string, v: unknown) => filter(`${c} > ${put(v)}`),
       in: (c: string, v: unknown[]) => filter(`${c}::text = any (${put(v)}::text[])`),
       order: (c: string) => ((order = `order by ${c}`), chain),
@@ -122,7 +124,7 @@ export function clientFor(pg: PGlite, signedIn: () => string | null) {
   const account = async (sql: string, values: unknown[]) => {
     const { data, error } = await ask(`${sql}`, values)
     const row = data?.[0]
-    return { data: { user: row ? { ...row, app_metadata: row.raw_app_meta_data ?? {} } : null }, error: error ?? (row ? null : { message: 'User not found' }) }
+    return { data: { user: row ? { ...row, app_metadata: row.raw_app_meta_data ?? {} } : null }, error: error ?? (row ? null : { message: 'User not found', status: 404 }) }
   }
   const auth = {
     getUser: async () => (signedIn() ? { data: { user: { id: signedIn() } }, error: null } : { data: { user: null }, error: { message: 'no session' } }),
@@ -132,6 +134,11 @@ export function clientFor(pg: PGlite, signedIn: () => string | null) {
           user.id, user.email, user.password, JSON.stringify(user.user_metadata), JSON.stringify(user.app_metadata),
         ]),
       getUserById: (id: string) => account('select * from auth.users where id = $1', [id]),
+      // As the real one: for whoever has the address now, and it takes the place of an earlier link.
+      generateLink: async ({ email }: { email: string }) => {
+        const { data, error } = await account('select * from auth.users where lower(email) = lower($1)', [email])
+        return { data: { user: data.user, properties: { hashed_token: `link+for/${data.user?.id}` } }, error }
+      },
       updateUserById: (id: string, { password }: { password?: string }) =>
         account('update auth.users set encrypted_password = coalesce($2, encrypted_password) where id = $1 returning *', [id, password ?? null]),
     },

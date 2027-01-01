@@ -156,9 +156,9 @@ export type Database = {
         Relationships: []
       }
       ai_reservations: {
-        Row: { expires_at: string; feature: string; id: string; tokens: number; user_id: string }
-        Insert: { expires_at?: string; feature: string; id?: string; tokens: number; user_id: string }
-        Update: { expires_at?: string; feature?: string; id?: string; tokens?: number; user_id?: string }
+        Row: { created_at: string; expires_at: string; feature: string; id: string; tokens: number; user_id: string }
+        Insert: { created_at?: string; expires_at?: string; feature: string; id?: string; tokens: number; user_id: string }
+        Update: { created_at?: string; expires_at?: string; feature?: string; id?: string; tokens?: number; user_id?: string }
         Relationships: []
       }
       ai_usage: {
@@ -1825,6 +1825,7 @@ export type Database = {
       }
       institution_applications: {
         Row: {
+          applicant_user_id: string | null
           country: string | null
           created_at: string
           description: string | null
@@ -1844,6 +1845,7 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          applicant_user_id?: string | null
           country?: string | null
           created_at?: string
           description?: string | null
@@ -1863,6 +1865,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          applicant_user_id?: string | null
           country?: string | null
           created_at?: string
           description?: string | null

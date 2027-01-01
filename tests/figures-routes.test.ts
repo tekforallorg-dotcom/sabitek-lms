@@ -115,6 +115,10 @@ describe('the organisation report', () => {
     expect(Object.keys(short.totals).sort()).toEqual(['active_learners', 'certificates', 'completion_rate', 'programs', 'team_members'])
     expect(totals).toMatchObject(short.totals)
     expect(totals).toMatchObject({ active_learners: 2, certificates: 1, programs: 2 })
+    // It does not read the courses, which the dashboard has no figure for.
+    fake.failing.add('courses')
+    expect((await report('?only=totals')).totals).toEqual(short.totals)
+    expect((await report()).status).toBe(500)
   })
 
   it('the dashboard’s short answer is refused to the same people', async () => {

@@ -41,6 +41,12 @@ const person = async (user: string, email: string) => {
   await run(`insert into signup_passes (email, user_id, purpose, expires_at) values ($1, $2, 'institution_application', now() + interval '1 minute')`, [email, user])
   await run('insert into auth.users (id, email, encrypted_password, raw_user_meta_data) values ($1, $2, $3, $4)', [user, email, 'own password', { full_name: email }])
 }
+const accountOf = async (email: string) => (await run('select id from auth.users where email = $1', [email]))[0].id as string
+/** They sign in with another address from now on. */
+const move = async (user: string) => {
+  await run(`update auth.users set email = 'moved@hilltop.test' where id = $1`, [user])
+  await run(`update users set email = 'moved@hilltop.test' where id = $1`, [user])
+}
 /** From now on, this write is refused; `mend` puts it right. */
 const broken = async (table: string, when = 'insert') => {
   await pg.exec(`create function break_it() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
@@ -49,7 +55,7 @@ const broken = async (table: string, when = 'insert') => {
 }
 
 beforeAll(async () => {
-  pg = await liveDatabase('20270105')
+  pg = await liveDatabase('20270106')
   live.client = clientFor(pg, () => live.userId)
   await person(BOSS, 'boss@sabitek.test')
   await run('update users set is_super_admin = true where id = $1', [BOSS])
@@ -63,7 +69,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks()
   await pg.exec(`drop function if exists break_it() cascade;
-    update institution_applications set institution_id = null, status = 'pending';
+    update institution_applications set institution_id = null, applicant_user_id = null, status = 'pending';
     delete from institutions; delete from audit_logs; delete from signup_passes;
     delete from users where email ilike '%hilltop%'; delete from auth.users where email ilike '%hilltop%';`)
 })
@@ -78,7 +84,9 @@ describe('approving a school', () => {
       { role: 'institution_admin', status: 'active', email: 'head@hilltop.test' },
     ])
     expect(live.mail).toHaveLength(1)
-    expect(live.mail[0].tempPassword).toBe((await run(`select encrypted_password p from auth.users where email = 'head@hilltop.test'`))[0].p)
+    expect(live.mail[0].choosePasswordUrl).toBe(`https://sabitek.app/auth/confirm?type=recovery&token_hash=${encodeURIComponent(`link+for/${await accountOf('head@hilltop.test')}`)}`)
+    expect(JSON.stringify(live.mail)).not.toContain((await run(`select encrypted_password p from auth.users where email = 'head@hilltop.test'`))[0].p)
+    expect((await run('select applicant_user_id from institution_applications'))[0].applicant_user_id).toBe(await accountOf('head@hilltop.test'))
     expect(await row()).toMatchObject({ status: 'approved', ready: true })
   })
 
@@ -96,9 +104,7 @@ describe('approving a school', () => {
     expect(await act('finish_setup')).toMatchObject({ provisioned: true, email_sent: true })
     expect(await schools()).toHaveLength(1)
     expect(await row()).toMatchObject({ ready: true })
-    // The password from the first try was never sent: this one is theirs.
     expect(live.mail).toHaveLength(1)
-    expect(live.mail[0].tempPassword).toBe((await run(`select encrypted_password p from auth.users where email = 'head@hilltop.test'`))[0].p)
   })
 
   it.each(['users', 'institutions'])('when %s cannot be written, it can be finished later', async (table) => {
@@ -126,8 +132,76 @@ describe('approving a school', () => {
     expect(await row()).toMatchObject({ ready: false })
     expect(await act('finish_setup')).toMatchObject({ provisioned: true, institution_id: id(60) })
     expect(await schools()).toHaveLength(1)
-    // They had an account of their own: their password is left alone.
-    expect(live.mail[0]).toMatchObject({ isNewUser: false, tempPassword: undefined })
+    expect((await run('select applicant_user_id a from institution_applications'))[0].a).toBe(HEAD)
+  })
+
+  describe('whose school it is does not change', () => {
+    /** The school is made, and nobody is its admin yet. */
+    const halfway = async () => {
+      const mend = await broken('institution_members')
+      await act('approve')
+      await mend()
+      return accountOf('head@hilltop.test')
+    }
+    const stopped = async (words: string) => {
+      const answer = await act('finish_setup')
+      expect(answer).toMatchObject({ provisioned: false })
+      expect(answer.message).toContain(words)
+      expect(await run('select 1 from institution_members')).toEqual([])
+      expect(live.mail).toEqual([])
+    }
+
+    it('the address went to somebody else meanwhile: nobody gets it', async () => {
+      const first = await halfway()
+      await move(first)
+      await person(SECOND, 'head@hilltop.test')
+      await stopped('no longer uses head@hilltop.test')
+      // Nor once the first person is gone altogether.
+      await run('update institutions set created_by = $1', [BOSS])
+      await run('delete from users where id = $1', [first])
+      await run('delete from auth.users where id = $1', [first])
+      await stopped('no longer uses')
+    })
+
+    it('the same for a school the release before this one left halfway', async () => {
+      await person(HEAD, 'moved@hilltop.test')
+      await person(SECOND, 'head@hilltop.test')
+      await run(`insert into institutions (id, name, slug, created_by, status) values ($1, 'Hilltop School', 'hilltop-school', $2, 'approved')`, [id(60), HEAD])
+      await run(`update institution_applications set status = 'approved', institution_id = $1`, [id(60)])
+      await stopped('no longer uses')
+      // Left for a person to write down.
+      expect((await run('select applicant_user_id a from institution_applications'))[0].a).toBeNull()
+    })
+
+    it('the account was closed meanwhile', async () => {
+      await run(`update users set status = 'suspended' where id = $1`, [await halfway()])
+      await stopped('account is closed')
+    })
+
+    it('a school with an admin, approved before this, is left as it is', async () => {
+      await person(SECOND, 'second@hilltop.test')
+      await run(`insert into institutions (id, name, slug, created_by, status) values ($1, 'Hilltop School', 'hilltop-school', $2, 'approved')`, [id(60), BOSS])
+      await run(`insert into institution_members (institution_id, user_id, role, status) values ($1, $2, 'institution_admin', 'active')`, [id(60), SECOND])
+      await run(`update institution_applications set status = 'approved', institution_id = $1`, [id(60)])
+      expect(await act('finish_setup')).toMatchObject({ provisioned: true, email_sent: null })
+      expect(await run(`select 1 from auth.users where email = 'head@hilltop.test'`)).toEqual([])
+    })
+  })
+
+  it.each([
+    ['of the same name', 'hilltop school', 'other@x.test'],
+    ['of the same address', 'Hilltop (main)', 'head@hilltop.test'],
+  ])('a school the release before this one never linked, %s, is not made again', async (_, name, contact) => {
+    await run(`insert into institutions (id, name, slug, created_by, contact_email, status) values ($1, $2, 'hilltop', $3, $4, 'approved')`, [id(60), name, BOSS, contact])
+    await run(`update institution_applications set status = 'approved'`)
+    const answer = await act('finish_setup')
+    expect(answer).toMatchObject({ provisioned: false })
+    expect(answer.message).toContain(`already a school called ${name}`)
+    // Again: still nothing, and nobody was given anything.
+    expect(await act('finish_setup')).toMatchObject({ provisioned: false })
+    expect(await schools()).toHaveLength(1)
+    expect((await run('select applicant_user_id a from institution_applications'))[0].a).toBeNull()
+    expect(await run(`select 1 from auth.users where email = 'head@hilltop.test'`)).toEqual([])
   })
 
   it('a second school of the same name gets its own address', async () => {
@@ -166,7 +240,7 @@ describe('approving a school', () => {
 })
 
 describe('the welcome email again', () => {
-  it('with a new first password until they have signed in, and never after', async () => {
+  it('with a link to choose a password until they have signed in, and no password is touched', async () => {
     live.mailFails = true
     const answer = await act('approve')
     expect(answer).toMatchObject({ provisioned: true, email_sent: false })
@@ -174,14 +248,20 @@ describe('the welcome email again', () => {
 
     live.mailFails = false
     expect(await act('send_welcome')).toMatchObject({ email_sent: true })
-    const [first, second] = live.mail
-    expect(second.tempPassword).toBeTruthy()
-    expect(second.tempPassword).not.toBe(first.tempPassword)
+    expect(live.mail[1].choosePasswordUrl).toContain('/auth/confirm?type=recovery&token_hash=')
 
     await run(`update auth.users set last_sign_in_at = now(), encrypted_password = 'chosen' where email = 'head@hilltop.test'`)
     expect(await act('send_welcome')).toMatchObject({ email_sent: true })
-    expect(live.mail[2]).toMatchObject({ isNewUser: false, tempPassword: undefined })
+    expect(live.mail[2]).toHaveProperty('choosePasswordUrl', undefined)
     expect((await run(`select encrypted_password p from auth.users where email = 'head@hilltop.test'`))[0].p).toBe('chosen')
+  })
+
+  it('not when the address is somebody else’s by now', async () => {
+    await act('approve')
+    await move(await accountOf('head@hilltop.test'))
+    await person(SECOND, 'head@hilltop.test')
+    expect(await act('send_welcome')).toMatchObject({ email_sent: false })
+    expect(live.mail).toHaveLength(1)
   })
 
   it('not to somebody who no longer runs the school', async () => {

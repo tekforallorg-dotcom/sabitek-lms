@@ -11,5 +11,6 @@ drop function if exists public.reserve_ai_use(uuid, text, integer, integer, inte
 drop function if exists public.settle_ai_use(uuid, uuid, text, text, integer, integer, integer);
 drop table if exists public.ai_reservations;
 drop function if exists public.popular_courses(integer);
+alter table public.institution_applications drop column if exists applicant_user_id;
 commit;
 notify pgrst, 'reload schema';
