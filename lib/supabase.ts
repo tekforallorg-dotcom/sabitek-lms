@@ -1,5 +1,6 @@
 import { createBrowserClient } from '@supabase/ssr'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { holdRecoveryLink } from '@/lib/recovery-link'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -26,6 +27,8 @@ let supabaseInstance: SupabaseClient | null = null
  */
 const getSupabaseClient = (): SupabaseClient => {
   if (!supabaseInstance) {
+    // Before the client reads the address, which it does as soon as it is made.
+    if (typeof window !== 'undefined') holdRecoveryLink()
     supabaseInstance = createBrowserClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         flowType: 'pkce',

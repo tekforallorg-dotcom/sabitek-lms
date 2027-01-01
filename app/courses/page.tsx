@@ -1,5 +1,6 @@
 'use client'
-import { useState, useEffect, useMemo } from 'react'
+import { GIVE_UP_AFTER, inTime } from '@/lib/ask-server'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { Input } from '@/components/ui/input'
@@ -7,6 +8,7 @@ import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
 import Image from 'next/image'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { catalogueFilters, matchesSearch } from '@/lib/courses/course-options'
 import { BookOpen, User, Search, Filter, ArrowRight, Play } from 'lucide-react'
 
@@ -73,12 +75,13 @@ export default function CoursesPage() {
     try {
       // Cached catalog route: the public-course portion is shared-cached for
       // 60s server-side, proprietary courses are merged in fresh per user.
-      const { data: { session } } = await supabase.auth.getSession()
+      const { data: { session } } = await inTime(supabase.auth.getSession())
       if (stale()) return
       // The session on hand must be this person's: never ask with another's.
       if (session && session.user.id === forUser) {
         const res = await fetch('/api/catalog', {
           headers: { Authorization: `Bearer ${session.access_token}` },
+          signal: AbortSignal.timeout(GIVE_UP_AFTER),
         })
         if (stale()) return
         if (res.ok) {
@@ -105,9 +108,11 @@ export default function CoursesPage() {
     setCoursesLoading(false)
   }
 
+  const current = useRef<{ live: boolean } | null>(null)
   useEffect(() => {
     const ticket = { live: true }
     if (userId) fetchCourses(userId, ticket)
+    current.current = ticket
     return () => {
       // Whatever is still on its way belongs to the load that just ended.
       ticket.live = false
@@ -173,15 +178,18 @@ export default function CoursesPage() {
       </section>
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7">
-        {courses.length === 0 ? (
-          <div role={failed ? 'alert' : undefined} className="bg-white rounded-xl border border-gray-200 p-10 text-center">
-            <h2 className="text-xl font-medium text-gray-900 mb-2">{failed ? 'We could not load your courses' : EMPTY[whyEmpty][0]}</h2>
-            <p className="text-base text-gray-600">{failed ? 'Check your internet connection, then try again.' : EMPTY[whyEmpty][1]}</p>
-            {failed && (
-              <button type="button" onClick={() => window.location.reload()} className="mt-5 min-h-12 rounded-full bg-red-600 px-6 text-base font-medium text-white hover:bg-red-700 cursor-pointer">
-                Try again
-              </button>
-            )}
+        {failed ? (
+          <ConnectionProblem
+            inPage
+            title="We could not load your courses."
+            onRetry={() => {
+              if (userId && current.current) fetchCourses(userId, current.current)
+            }}
+          />
+        ) : courses.length === 0 ? (
+          <div className="bg-white rounded-xl border border-gray-200 p-10 text-center">
+            <h2 className="text-xl font-medium text-gray-900 mb-2">{EMPTY[whyEmpty][0]}</h2>
+            <p className="text-base text-gray-600">{EMPTY[whyEmpty][1]}</p>
           </div>
         ) : (
         <>

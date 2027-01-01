@@ -49,6 +49,7 @@ export async function getMyCohortsForUser(userId: string) {
 
   if (programsError) {
     console.error('Error fetching programs:', programsError)
+    throw new Error('Failed to fetch your programs')
   }
 
   const programsMap = new Map((programs || []).map((p) => [p.id, p]))
@@ -62,6 +63,7 @@ export async function getMyCohortsForUser(userId: string) {
 
   if (pcError) {
     console.error('Error fetching program courses:', pcError)
+    throw new Error('Failed to fetch program courses')
   }
 
   // Step 5: Get course details
@@ -69,31 +71,29 @@ export async function getMyCohortsForUser(userId: string) {
   let coursesMap = new Map<string, any>()
 
   if (courseIds.length > 0) {
-    const { data: courses } = await supabaseAdmin
+    const { data: courses, error: coursesError } = await supabaseAdmin
       .from('courses')
       .select('id, title, slug, cover_image_url, status')
       .in('id', courseIds)
 
-    if (courses) {
-      coursesMap = new Map(courses.map((c) => [c.id, c]))
-    }
+    if (coursesError) throw new Error('Failed to fetch program courses')
+    coursesMap = new Map(courses.map((c) => [c.id, c]))
   }
 
   // Step 6: Get user's enrollment progress for these courses
   let enrollmentsMap = new Map<string, number>()
 
   if (courseIds.length > 0) {
-    const { data: enrollments } = await supabaseAdmin
+    const { data: enrollments, error: enrollmentsError } = await supabaseAdmin
       .from('course_enrollments')
       .select('course_id, progress_percentage')
       .eq('user_id', userId)
       .in('course_id', courseIds)
 
-    if (enrollments) {
-      enrollmentsMap = new Map(
-        enrollments.map((e) => [e.course_id, e.progress_percentage || 0])
-      )
-    }
+    if (enrollmentsError) throw new Error('Failed to fetch your progress')
+    enrollmentsMap = new Map(
+      enrollments.map((e) => [e.course_id, e.progress_percentage || 0])
+    )
   }
 
   // Step 7: Assemble response (with program sequence states)

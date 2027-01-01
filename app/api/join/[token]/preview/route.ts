@@ -87,7 +87,9 @@ export async function GET(
       .eq('token', token)
       .maybeSingle()
 
-    if (error || !invite) {
+    // Not an answer about the invite: the page offers to try again.
+    if (error) throw new Error(error.message)
+    if (!invite) {
       return ApiErrors.notFound('Invite not found')
     }
 

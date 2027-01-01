@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 /**
@@ -27,70 +28,123 @@ export interface SanitizedQuiz {
   pass_percentage: number
   time_limit: number | null
   questions: Array<{ id: string; question: string; options: string[] }>
+  /** Sent back with the answers: see quizVersion. */
+  version: string
+}
+
+/** The questions as a learner sees them: correct answers and explanations deliberately withheld. */
+function asShown(questions: any[]): SanitizedQuiz['questions'] {
+  return questions.map((q, i) => ({ id: q.id || `q-${i}`, question: q.question, options: q.options }))
 }
 
 /**
- * Sanitized quiz delivery for a lesson.
+ * A short mark of the questions and options as shown. An answer is the place of
+ * an option in its list, so after a teacher moves or rewords one, "the second"
+ * means something else: grading compares this with the quiz as it is now.
+ * Changing which answer is right, or the pass mark, does not change it.
+ */
+export function quizVersion(questions: any[]): string {
+  return createHash('sha256').update(JSON.stringify(asShown(questions))).digest('hex').slice(0, 16)
+}
+
+/**
+ * A lesson's quiz with its answers, for grading. Null when it has none, or none
+ * with questions. Throws when it could not be read.
+ *
+ * Nothing in the database stops a lesson having two quizzes. The oldest with
+ * questions counts, here and on the lesson page, so what is graded is what was
+ * shown.
+ */
+export async function readLessonQuiz(lessonId: string) {
+  // Select only columns that exist on `quizzes`. An earlier version asked for
+  // `description` and `time_limit`, which the table does not have; the query
+  // failed, its error was ignored, and no learner was ever shown a quiz.
+  const { data, error } = await supabaseAdmin
+    .from('quizzes')
+    .select('id, title, pass_percentage, time_limit_minutes, questions')
+    .eq('lesson_id', lessonId)
+    .order('created_at')
+    .order('id')
+  if (error) throw new Error(`Failed to load lesson quiz: ${error.message}`)
+  for (const quiz of data ?? []) {
+    const questions = parseQuizQuestions(quiz.questions)
+    if (questions.length > 0) {
+      return { ...quiz, questions, pass_percentage: quiz.pass_percentage ?? DEFAULT_PASS_PERCENTAGE }
+    }
+  }
+  return null
+}
+
+/**
+ * The quiz of one lesson, for the person taking it.
  *
  * Learners get questions WITHOUT correct answers or explanations (those
- * come back from /api/quizzes/grade after submission). Also returns which
- * lessons in the course carry a real quiz, for sequential gating - so the
- * client never needs to read the quizzes table directly.
- *
- * This is the single source of truth for answer-stripping: both
- * /api/quizzes/for-lesson and the consolidated lesson-data loader call it,
- * so correct_answer / explanation can never leak into a client payload.
+ * come back from /api/quizzes/grade after submission). This is the single
+ * source of truth for answer-stripping: both /api/quizzes/for-lesson and the
+ * consolidated lesson-data loader call it, so correct_answer / explanation can
+ * never leak into a client payload.
  */
+export async function getLessonQuiz(lessonId: string): Promise<SanitizedQuiz | null> {
+  const quiz = await readLessonQuiz(lessonId)
+  return quiz && {
+    id: quiz.id,
+    lesson_id: lessonId,
+    title: quiz.title,
+    description: null, // the quizzes table has no description column
+    pass_percentage: quiz.pass_percentage,
+    time_limit: quiz.time_limit_minutes,
+    questions: asShown(quiz.questions),
+    version: quizVersion(quiz.questions),
+  }
+}
+
+/**
+ * Which of these lessons have a quiz with questions in it, for sequential
+ * gating. Asks for the first question's words instead of every question bank
+ * in the course. A quiz with none to show (no questions yet, or questions an
+ * old version saved as text) is read in full, so the answer is always the one
+ * `parseQuizQuestions` would give.
+ *
+ * Throws when they could not be read: "no quizzes" would open every lesson that
+ * is waiting for one to be passed.
+ */
+export async function getQuizLessonIds(lessonIds: string[]): Promise<string[]> {
+  if (lessonIds.length === 0) return []
+  const { data, error } = await supabaseAdmin
+    .from('quizzes')
+    .select('id, lesson_id, first:questions->0->>question')
+    .in('lesson_id', lessonIds)
+  if (error) throw new Error(`Failed to load lesson quizzes: ${error.message}`)
+  const rows = (data ?? []) as unknown as { id: string; lesson_id: string | null; first?: string | null }[]
+
+  const unclear = rows.filter((row) => !row.first).map((row) => row.id)
+  const filled = new Set<string>()
+  if (unclear.length > 0) {
+    const { data: whole, error: failed } = await supabaseAdmin.from('quizzes').select('id, questions').in('id', unclear)
+    if (failed) throw new Error(`Failed to load lesson quizzes: ${failed.message}`)
+    for (const quiz of whole ?? []) if (parseQuizQuestions(quiz.questions).length > 0) filled.add(quiz.id)
+  }
+
+  return rows
+    .filter((row) => row.first || filled.has(row.id))
+    .map((row) => row.lesson_id)
+    .filter((id): id is string => !!id)
+}
+
+/** A lesson's quiz, and which lessons of the course have one. The quiz is null for a lesson of another course. */
 export async function getSanitizedLessonQuiz(
   courseId: string,
   lessonId: string
 ): Promise<{ quiz: SanitizedQuiz | null; quizLessonIds: string[] }> {
-  const { data: lessonRows } = await supabaseAdmin
+  const { data: lessonRows, error } = await supabaseAdmin
     .from('lessons')
     .select('id')
     .eq('course_id', courseId)
+  if (error) throw new Error(error.message)
   const lessonIds = (lessonRows || []).map((l) => l.id)
-
-  // Select only columns that exist on `quizzes`. An earlier version asked for
-  // `description` and `time_limit`, which the table does not have; the query
-  // failed, its error was ignored, and no learner was ever shown a quiz.
-  const { data: quizRows, error: quizError } = await supabaseAdmin
-    .from('quizzes')
-    .select('id, lesson_id, title, pass_percentage, time_limit_minutes, questions')
-    .in('lesson_id', lessonIds.length > 0 ? lessonIds : ['00000000-0000-0000-0000-000000000000'])
-
-  if (quizError) {
-    // Log loudly: without its quiz a gated lesson cannot be completed. The
-    // lesson itself still loads, so a database hiccup does not blank the page.
-    console.error('Failed to load lesson quizzes:', quizError.message)
-  }
-
-  const quizLessonIds = (quizRows || [])
-    .filter((q) => parseQuizQuestions(q.questions).length > 0)
-    .map((q) => q.lesson_id)
-    .filter((id): id is string => !!id)
-
-  const current = (quizRows || []).find((q) => q.lesson_id === lessonId) || null
-  let quiz: SanitizedQuiz | null = null
-  if (current) {
-    const questions = parseQuizQuestions(current.questions)
-    if (questions.length > 0) {
-      quiz = {
-        id: current.id,
-        lesson_id: lessonId,
-        title: current.title,
-        description: null, // the quizzes table has no description column
-        pass_percentage: current.pass_percentage ?? DEFAULT_PASS_PERCENTAGE,
-        time_limit: current.time_limit_minutes,
-        questions: questions.map((q: any, i: number) => ({
-          id: q.id || `q-${i}`,
-          question: q.question,
-          options: q.options,
-          // correct_answer and explanation deliberately withheld
-        })),
-      }
-    }
-  }
-
+  const [quiz, quizLessonIds] = await Promise.all([
+    lessonIds.includes(lessonId) ? getLessonQuiz(lessonId) : null,
+    getQuizLessonIds(lessonIds),
+  ])
   return { quiz, quizLessonIds }
 }

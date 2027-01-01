@@ -1,5 +1,6 @@
 'use client'
 import { useState, useEffect } from 'react'
+import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import {
   ChevronUp,
@@ -35,6 +36,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { supabase } from '@/lib/supabase'
+import { authFetch } from '@/lib/auth-fetch'
+import { askServer, inTime } from '@/lib/ask-server'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import { checkPublish, mayPublish, publishRefusal, type PublishCheck } from '@/lib/lessons/publish-check'
 import { generateSlug } from '@/lib/utils'
 import { DIFFICULTY_LEVELS, categoryOptions } from '@/lib/courses/course-options'
 import {
@@ -73,6 +78,8 @@ interface Lesson {
   lesson_order: number
   duration_minutes?: number
   module_id?: string | null
+  /** Changes at every save of the lesson: which version this is. */
+  updated_at?: string | null
 }
 
 interface Module {
@@ -200,6 +207,10 @@ export default function CourseManagementPage() {
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [modules, setModules] = useState<Module[]>([])
   const [courseLoading, setCourseLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  /** What is still missing before publishing. Null: not known, so nothing is said. */
+  const [publishCheck, setPublishCheck] = useState<PublishCheck | null>(null)
+  const [publishing, setPublishing] = useState(false)
 
   // Course edit state
   const [isEditingCourse, setIsEditingCourse] = useState(false)
@@ -229,6 +240,7 @@ export default function CourseManagementPage() {
     duration_minutes: 0,
     module_id: '',
   })
+  const [savingLesson, setSavingLesson] = useState(false)
   const [isSavingOrder, setIsSavingOrder] = useState(false)
 
   // Module state
@@ -276,20 +288,31 @@ export default function CourseManagementPage() {
 
   const fetchCourseData = async () => {
     try {
-      const { data: courseData, error: courseError } = await supabase
-        .from('courses')
-        .select('*')
-        .eq('slug', params.slug)
-        .eq('instructor_id', user?.id)
-        .single()
+      const { data: courseData, error: courseError } = await inTime(
+        supabase.from('courses').select('*').eq('slug', params.slug).eq('instructor_id', user?.id).maybeSingle()
+      )
 
-      if (courseError || !courseData) {
+      if (courseError) throw courseError
+      if (!courseData) {
         console.error('Course not found or unauthorized')
         router.push('/instructor')
         return
       }
 
+      // Everything is read before anything is shown: a part that did not come
+      // must not look like "No lessons yet".
+      const [{ data: lessonsData, error: lessonsError }, modulesAnswer] = await Promise.all([
+        inTime(supabase.from('lessons').select('*').eq('course_id', courseData.id).order('lesson_order')),
+        askServer<{ modules: Module[] }>(`/api/courses/${courseData.id}/modules`),
+      ])
+      if (lessonsError) throw lessonsError
+      if (modulesAnswer.kind !== 'ok') throw new Error('The modules could not be read')
+
+      setFailed(false)
       setCourse(courseData)
+      setLessons(lessonsData)
+      setModules(modulesAnswer.data.modules || [])
+      readPublishCheck(lessonsData)
       setCourseForm({
         title: courseData.title,
         description: courseData.description,
@@ -300,35 +323,40 @@ export default function CourseManagementPage() {
         is_free: courseData.is_free,
         price: courseData.price || 0,
       })
-
-      // Fetch lessons
-      const { data: lessonsData, error: lessonsError } = await supabase
-        .from('lessons')
-        .select('*')
-        .eq('course_id', courseData.id)
-        .order('lesson_order')
-
-      if (!lessonsError && lessonsData) {
-        setLessons(lessonsData)
-      }
-
-      // Fetch modules via API (returns with lesson_count)
-      const { data: sessionData } = await supabase.auth.getSession()
-      if (sessionData.session) {
-        const modRes = await fetch(`/api/courses/${courseData.id}/modules`, {
-          headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
-        })
-        if (modRes.ok) {
-          const modJson = await modRes.json()
-          setModules(modJson.data?.modules || modJson.modules || [])
-        }
-      }
     } catch (error) {
       console.error('Error fetching course:', error)
+      setFailed(true)
     } finally {
       setCourseLoading(false)
     }
   }
+
+  /** Read again and not guessed: questions are written on another page, or in another tab. */
+  const readPublishCheck = async (ofLessons: Pick<Lesson, 'id' | 'title' | 'content_type'>[]) => {
+    let check: PublishCheck | null = null
+    if (ofLessons.length === 0) {
+      check = checkPublish([], [])
+    } else {
+      const { data, error } = await supabase
+        .from('quizzes')
+        .select('lesson_id, questions')
+        .in('lesson_id', ofLessons.map((lesson) => lesson.id))
+      if (!error) check = checkPublish(ofLessons, data)
+    }
+    setPublishCheck(check)
+    return check
+  }
+
+  // Something is missing for publishing: back from the tab where it was put right, look again.
+  const blocked = publishCheck !== null && !mayPublish(publishCheck)
+  useEffect(() => {
+    if (!blocked) return
+    const back = () => {
+      if (document.visibilityState === 'visible') readPublishCheck(lessons)
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [blocked, lessons])
 
   const handleUpdateCourse = async () => {
     if (!course || !courseForm.title || courseForm.description.length > 500) {
@@ -560,9 +588,11 @@ export default function CourseManagementPage() {
 
   // ── LESSON HANDLERS ──────────────────────────────────────────────
 
-  const handleAddOrUpdateLesson = async () => {
-    if (!course || !lessonForm.title) return
+  // `over`: the version the teacher has been told about and chose to replace.
+  const handleAddOrUpdateLesson = async (over?: string | null) => {
+    if (!course || !lessonForm.title || savingLesson) return
 
+    setSavingLesson(true)
     try {
       // Auto-assign module: if user didn't choose, put in first module (or create "Main Content" if none exist)
       let moduleIdToUse = lessonForm.module_id || editingLesson?.module_id || null
@@ -611,22 +641,38 @@ export default function CourseManagementPage() {
         pdf_url: lessonForm.pdf_url || null,
         powerpoint_url: lessonForm.powerpoint_url || null,
         duration_minutes: lessonForm.duration_minutes || null,
-        // Highest order in the course plus 10. Counting lessons instead gave a
-        // new lesson the same order as an existing one after a deletion, and
-        // two lessons with one order can lock a learner out.
-        lesson_order: editingLesson ? editingLesson.lesson_order : orderAfterAll(lessons),
       }
 
       if (editingLesson) {
-        const { error } = await supabase.from('lessons').update(lessonData).eq('id', editingLesson.id)
+        // Saved only over the version that was opened. Another tab may have
+        // saved the same lesson since, and that work is not to be lost silently.
+        // (The order is not sent: it may have been changed since as well.)
+        const opened = over !== undefined ? over : editingLesson.updated_at ?? null
+        const save = supabase
+          .from('lessons')
+          .update({ ...lessonData, updated_at: new Date().toISOString() })
+          .eq('id', editingLesson.id)
+        const { data: saved, error } = await (
+          opened === null ? save.is('updated_at', null) : save.eq('updated_at', opened)
+        ).select('id')
         if (error) throw error
+        if (saved.length === 0) {
+          const { data: now, error: nowError } = await supabase.from('lessons').select('*').eq('id', editingLesson.id).maybeSingle()
+          if (nowError) throw nowError
+          // The same in every part: it is this save, and word of it was lost.
+          const mine = now && Object.entries(lessonData).every(([part, value]) => ((now as Record<string, unknown>)[part] ?? null) === (value ?? null))
+          if (!mine) {
+            explainConflict(now)
+            return
+          }
+        }
 
         // A lesson moved into a module that ends in a quiz goes in front of the quiz.
         if (!error && !isModuleQuiz(editingLesson)) {
           const moved = quizOrderAfterNewLesson(
             lessons.filter((l) => l.id !== editingLesson.id),
             moduleIdToUse,
-            lessonData.lesson_order
+            lessons.find((l) => l.id === editingLesson.id)?.lesson_order ?? editingLesson.lesson_order
           )
           if (moved) {
             await supabase.from('lessons').update({ lesson_order: moved.lesson_order }).eq('id', moved.id)
@@ -653,12 +699,16 @@ export default function CourseManagementPage() {
           setEditingLesson(null)
         }
       } else {
-        const { error } = await supabase.from('lessons').insert(lessonData)
+        // Highest order in the course plus 10. Counting lessons instead gave a
+        // new lesson the same order as an existing one after a deletion, and
+        // two lessons with one order can lock a learner out.
+        const lesson_order = orderAfterAll(lessons)
+        const { error } = await supabase.from('lessons').insert({ ...lessonData, lesson_order })
         if (error) throw error
 
         if (!error) {
           // The module's quiz stays last: move it behind the lesson just added.
-          const moved = quizOrderAfterNewLesson(lessons, moduleIdToUse, lessonData.lesson_order)
+          const moved = quizOrderAfterNewLesson(lessons, moduleIdToUse, lesson_order)
           if (moved) {
             await supabase.from('lessons').update({ lesson_order: moved.lesson_order }).eq('id', moved.id)
           }
@@ -681,8 +731,38 @@ export default function CourseManagementPage() {
       fetchCourseData()
     } catch (error) {
       console.error('Error saving lesson:', error)
-      toast.error('The lesson was not saved. Check your connection and try again.')
+      toast.error('The lesson was not saved. Your text is still here. Check your connection and try again.')
+    } finally {
+      setSavingLesson(false)
     }
+  }
+
+  /** Nothing was saved: the lesson is not the one that was opened. What is typed stays in the form. */
+  const explainConflict = (now: { updated_at: string | null } | null) => {
+    if (!now) {
+      showModal(
+        'This lesson was deleted',
+        'It was deleted in another tab. Your text is still here. Copy it, then add it as a new lesson.',
+        'warning'
+      )
+      return
+    }
+    showModal(
+      'Not saved: this lesson has changed',
+      'It was saved in another tab after you opened it here. Your text is still here, and it has not replaced the other version.\n\nOpen the course in a new tab to see the other version, or save yours over it.',
+      'warning',
+      [
+        { label: 'Keep my text open', onClick: closeModal, variant: 'secondary' },
+        {
+          label: 'Save mine over it',
+          onClick: () => {
+            closeModal()
+            handleAddOrUpdateLesson(now.updated_at)
+          },
+          variant: 'primary',
+        },
+      ]
+    )
   }
 
   // A module quiz is a quiz-only lesson at the end of the module. It reuses
@@ -771,7 +851,7 @@ export default function CourseManagementPage() {
     showModal(
       'Publish course',
       isInstitutionCourse
-        ? `Publish "${course.title}"?\n\nIt will appear in your institution's Course Library, ready for your admin to add to programs and cohorts. It will not appear in the public catalog.`
+        ? `Publish "${course.title}"?\n\nIt goes to your school's Course Library. Your class will see it when a school admin adds it to the class's programme.`
         : `Publish "${course.title}"?\n\nLogged-in learners will be able to find and enroll in it from the course catalog.`,
       'confirm',
       [
@@ -789,34 +869,72 @@ export default function CourseManagementPage() {
 
   const publishCourse = async () => {
     if (!course) return
+    setPublishing(true)
 
     try {
-      const { error } = await supabase
+      // As it is now: a lesson or the questions may have changed in another tab.
+      const { data: lessonsNow, error: lessonsError } = await supabase
+        .from('lessons')
+        .select('id, title, content_type')
+        .eq('course_id', course.id)
+        .order('lesson_order')
+      if (lessonsError) throw lessonsError
+      const check = await readPublishCheck(lessonsNow as Lesson[])
+      if (!check) throw new Error('The quizzes could not be read')
+      if (!mayPublish(check)) {
+        toast.warning('Not published yet. See what is missing under Publish.')
+        return
+      }
+
+      const { data: published, error } = await supabase
         .from('courses')
         .update({ status: 'published', published_at: new Date().toISOString() })
         .eq('id', course.id)
+        .select('id')
 
-      if (error) throw error
-      {
-        if (course.institution_id) {
-          toast.success('Published to your institution\'s Course Library. Your admin has been notified.')
-          // Fire-and-forget: bell + email for the institution admins.
-          supabase.auth.getSession().then(({ data: { session } }) => {
-            if (!session) return
-            fetch(`/api/instructor/courses/${course.id}/notify-published`, {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${session.access_token}` },
-            }).catch(() => {})
-          })
-        } else {
-          toast.success('Course published! Learners can now find it in the catalog.')
-        }
-        setCourse({ ...course, status: 'published' })
+      if (error) {
+        const refusal = publishRefusal(error.message)
+        if (!refusal) throw error
+        toast.warning(refusal)
+        fetchCourseData()
+        return
+      }
+      if (published.length === 0) throw new Error('No course was published')
+
+      setCourse({ ...course, status: 'published' })
+      if (course.institution_id) {
+        const next = "A school admin still needs to add it to your class's programme. Your class will see it after that."
+        showModal('Published to Course Library', `${next}\n\nTelling your school admin...`, 'success')
+        const told = await tellAdmins(course.id)
+        setModal((open) => (open.title === 'Published to Course Library' ? { ...open, message: `${next}\n\n${told}` } : open))
+      } else {
+        toast.success('Course published! Learners can now find it in the catalog.')
       }
     } catch (error) {
       console.error('Error publishing course:', error)
-      toast.error('Failed to publish course')
+      toast.error('We could not tell if the course was published. Check your connection, then look at the Publish step again.')
+      // It may be saved all the same, when only the answer was lost: then the
+      // school admin is still to be told.
+      const { data: now } = await supabase.from('courses').select('status').eq('id', course.id).maybeSingle()
+      if (now?.status === 'published' && course.institution_id) toast.success(`It is published. ${await tellAdmins(course.id)}`)
+      fetchCourseData()
+    } finally {
+      setPublishing(false)
     }
+  }
+
+  /** What became of telling the school's admins, in words for the teacher. */
+  const tellAdmins = async (courseId: string): Promise<string> => {
+    try {
+      const res = await authFetch(`/api/instructor/courses/${courseId}/notify-published`, { method: 'POST' })
+      const { notified } = await res.json()
+      if (res.ok && notified > 0) {
+        return notified === 1 ? 'We told your school admin.' : `We told your ${notified} school admins.`
+      }
+    } catch {
+      // Said below: nobody is known to have been told.
+    }
+    return 'We could not tell your school admin. Please tell them yourself.'
   }
 
   const unpublishCourse = async () => {
@@ -957,8 +1075,35 @@ export default function CourseManagementPage() {
     )
   }
 
+  // A read that fails later leaves what is on screen where it is.
+  if (!course) {
+    return failed ? (
+      <ConnectionProblem
+        title="We could not open this course."
+        onRetry={() => {
+          setCourseLoading(true)
+          fetchCourseData()
+        }}
+      />
+    ) : (
+      <SabiPageLoader text="Loading course..." />
+    )
+  }
+
   return (
     <div className="min-h-screen bg-gray-50">
+      {failed && (
+        <div role="alert" className="border-b border-gray-200 bg-white px-4 py-2 text-center text-base text-gray-700">
+          This page may be out of date. We could not get the latest.{' '}
+          <button
+            type="button"
+            onClick={fetchCourseData}
+            className="min-h-12 px-2 font-medium text-red-600 underline underline-offset-4 hover:text-red-700 cursor-pointer"
+          >
+            Try again
+          </button>
+        </div>
+      )}
       {/* Modal */}
       <Modal
         isOpen={modal.isOpen}
@@ -1055,13 +1200,13 @@ export default function CourseManagementPage() {
                 Edit
               </Button>
               <Button
-                onClick={() => window.open(`/courses/${course?.slug}`, '_blank', 'noopener,noreferrer')}
+                onClick={() => window.open(`/courses/${course?.slug}?preview=1`, '_blank', 'noopener,noreferrer')}
                 variant="outline"
                 className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white text-gray-700 rounded-full shadow-sm"
                 size="sm"
               >
                 <Eye className="w-3.5 h-3.5 mr-2" />
-                Preview as learner
+                Preview as pupil
               </Button>
               <Button
                 onClick={() => router.push(`/instructor/courses/${course?.slug}/analytics`)}
@@ -1072,7 +1217,7 @@ export default function CourseManagementPage() {
                 <BarChart3 className="w-3.5 h-3.5 mr-2" />
                 Analytics
               </Button>
-              {course?.status === 'published' ? (
+              {course?.status === 'published' && (
                 <Button
                   onClick={unpublishCourse}
                   variant="outline"
@@ -1081,15 +1226,6 @@ export default function CourseManagementPage() {
                 >
                   <EyeOff className="w-4 h-4 mr-2" />
                   Unpublish
-                </Button>
-              ) : (
-                <Button
-                  onClick={confirmPublish}
-                  className="relative overflow-hidden bg-green-600 hover:bg-green-700 text-white font-medium rounded-full ring-1 ring-green-600/50 transition-all"
-                  size="sm"
-                >
-                  <Globe className="w-4 h-4 mr-2" />
-                  Publish
                 </Button>
               )}
               <Button
@@ -1183,21 +1319,66 @@ export default function CourseManagementPage() {
                   )}
                 </span>
                 <span className="block text-xs text-gray-500">
-                  {isPublished ? 'Visible to learners' : 'Make your course visible'}
+                  {!isPublished
+                    ? 'Make your course visible'
+                    : course.institution_id
+                      ? 'In your Course Library'
+                      : 'Visible to learners'}
                 </span>
               </span>
               {!isPublished && (
                 <Button
                   onClick={confirmPublish}
+                  disabled={publishing || blocked}
                   size="sm"
                   className="ml-1 relative overflow-hidden bg-green-600 hover:bg-green-700 text-white font-medium rounded-full ring-1 ring-green-600/50 transition-all"
                 >
                   <Globe className="w-4 h-4 mr-2" />
-                  Publish
+                  {publishing ? 'Publishing...' : 'Publish'}
                 </Button>
               )}
             </div>
           </div>
+
+          {publishCheck?.noLessons && !isPublished && (
+            <p className="mt-4 border-t border-gray-200 pt-4 text-sm text-gray-700">
+              Add a lesson before publishing.{' '}
+              <button
+                type="button"
+                onClick={() => scrollToSection('builder-lessons')}
+                className="font-medium text-red-600 underline underline-offset-4 hover:text-red-700 cursor-pointer"
+              >
+                Go to lessons
+              </button>
+            </p>
+          )}
+          {publishCheck && publishCheck.emptyQuizzes.length > 0 && (
+            <div className="mt-4 border-t border-gray-200 pt-4 text-sm text-gray-700">
+              <p>
+                {isPublished
+                  ? 'These quizzes have no questions yet, and your learners can see them:'
+                  : 'Before publishing, add questions to:'}
+              </p>
+              <ul className="mt-2 space-y-2">
+                {publishCheck.emptyQuizzes.map((lesson) => (
+                  <li key={lesson.id}>
+                    <Link
+                      href={`/instructor/lessons/${lesson.id}/quiz`}
+                      className="font-medium text-red-600 underline underline-offset-4 hover:text-red-700"
+                    >
+                      {lesson.title}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {isPublished && course.institution_id && (
+            <p className="mt-4 border-t border-gray-200 pt-4 text-sm text-gray-700">
+              Published to Course Library. A school admin still needs to add it to your class&apos;s programme, if they
+              have not done so yet.
+            </p>
+          )}
         </div>
 
         {/* Edit Course Card */}
@@ -1560,7 +1741,7 @@ export default function CourseManagementPage() {
         {/* ══════════════════════════════════════════════════════════════
              COURSE LESSONS CARD
              ══════════════════════════════════════════════════════════════ */}
-        <Card className="relative overflow-hidden bg-white rounded-xl border border-gray-200">
+        <Card id="builder-lessons" className="relative overflow-hidden bg-white rounded-xl border border-gray-200">
           <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
           <CardHeader className="pb-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1727,10 +1908,11 @@ export default function CourseManagementPage() {
                       Cancel
                     </Button>
                     <Button
-                      onClick={handleAddOrUpdateLesson}
+                      onClick={() => handleAddOrUpdateLesson()}
+                      disabled={savingLesson}
                       className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all"
                     >
-                      {editingLesson ? 'Update Lesson' : 'Add Lesson'}
+                      {savingLesson ? 'Saving...' : editingLesson ? 'Update Lesson' : 'Add Lesson'}
                     </Button>
                   </div>
                 </div>

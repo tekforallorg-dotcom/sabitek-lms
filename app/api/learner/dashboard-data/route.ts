@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { getMyCohortsForUser } from '@/lib/cohorts/my-cohorts'
+import { resumeFor } from '@/lib/learner/resume.server'
 
 /**
  * GET /api/learner/dashboard-data
@@ -24,8 +25,9 @@ export async function GET(request: NextRequest) {
     if (authError || !user) return ApiErrors.unauthorized()
     const userId = user.id
 
-    // Kick off the independent reads together.
-    const [enrollmentsRes, certsRes, cohorts] = await Promise.all([
+    // Kick off the independent reads together. A part that fails is named in
+    // the answer, so the page never shows it as if there were none.
+    const [enrollmentsRes, certsRes, cohorts, resume] = await Promise.all([
       supabaseAdmin
         .from('course_enrollments')
         .select('*')
@@ -39,10 +41,16 @@ export async function GET(request: NextRequest) {
         .limit(3),
       getMyCohortsForUser(userId).catch((e) => {
         console.error('dashboard-data cohorts error:', e)
-        return [] as Awaited<ReturnType<typeof getMyCohortsForUser>>
+        return null
+      }),
+      // Only a shortcut: without it the card opens the course page.
+      resumeFor(userId).catch((e) => {
+        console.error('dashboard-data resume error:', e)
+        return null
       }),
     ])
 
+    if (enrollmentsRes.error) throw new Error(enrollmentsRes.error.message)
     const enrollments = enrollmentsRes.data || []
 
     // Fixes the N+1: one .in() query hydrates every enrolled course (with
@@ -50,12 +58,13 @@ export async function GET(request: NextRequest) {
     let enrolledCourses: any[] = []
     const courseIds = enrollments.map((e) => e.course_id).filter(Boolean)
     if (courseIds.length > 0) {
-      const { data: courseDetails } = await supabaseAdmin
+      const { data: courseDetails, error: coursesError } = await supabaseAdmin
         .from('courses')
         .select('*, instructor:users!courses_instructor_id_fkey(full_name)')
         .in('id', courseIds)
+      if (coursesError) throw new Error(coursesError.message)
 
-      const courseMap = new Map((courseDetails || []).map((c) => [c.id, c]))
+      const courseMap = new Map(courseDetails.map((c) => [c.id, c]))
       enrolledCourses = enrollments
         .map((enrollment) => ({
           ...enrollment,
@@ -67,7 +76,9 @@ export async function GET(request: NextRequest) {
     return apiSuccess({
       enrolledCourses,
       certificates: certsRes.data || [],
-      cohorts,
+      cohorts: cohorts || [],
+      resume,
+      incomplete: cohorts === null || !!certsRes.error,
     })
   } catch (error) {
     console.error('dashboard-data error:', error)

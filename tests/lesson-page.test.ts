@@ -1,0 +1,566 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/** The lesson page in a browser stand-in, with the server's answers made up here. */
+
+const { router, auth, params, progress, session, notes, toasts } = vi.hoisted(() => ({
+  router: { push: vi.fn() },
+  auth: { user: { id: 'ada' } as { id: string } | null, loading: false },
+  params: { slug: 'maths', lessonSlug: 'one' },
+  progress: { error: null as null | { code: string; message: string }, hangs: false },
+  session: { get: async () => ({ data: { session: { access_token: 't' } as { access_token: string } | null }, error: null as null | { name: string } }) },
+  notes: { saved: [] as string[], error: null as null | { code: string; message: string } },
+  toasts: [] as string[],
+}))
+vi.mock('next/navigation', () => ({ useRouter: () => router, useParams: () => params }))
+vi.mock('@/components/providers/auth-provider', () => ({ useAuthContext: () => auth }))
+vi.mock('@/components/ai/lesson-summary', () => ({ default: () => null }))
+vi.mock('@/components/ai/lesson-qa', () => ({ default: () => null }))
+vi.mock('@/components/lessons/LessonQuestions', () => ({ default: () => null }))
+vi.mock('@/components/ui/toast', () => ({ toast: { warning: (text: string) => toasts.push(text) } }))
+vi.mock('@/lib/auth-fetch', () => ({ authFetch: async () => Response.json({}) }))
+vi.mock('@/lib/supabase', () => {
+  const table = (name: string) => {
+    const chain: Record<string, unknown> = {}
+    const write = (row: { notes?: string } | { content?: string }[]) => {
+      const words = Array.isArray(row) ? row[0].content : row.notes
+      if (name === 'lesson_notes' && !notes.error) notes.saved.push(words!)
+      return chain
+    }
+    for (const step of ['upsert', 'eq', 'not', 'select', 'abortSignal', 'single', 'maybeSingle']) chain[step] = () => chain
+    chain.update = write
+    chain.insert = write
+    chain.then = (done: (answer: unknown) => void) => {
+      if (progress.hangs) return
+      if (name === 'lesson_notes') return done({ data: notes.saved.length ? { id: 1 } : null, error: notes.error })
+      done({ data: [], error: progress.error })
+    }
+    return chain
+  }
+  return { supabase: { auth: { getSession: () => session.get() }, from: table } }
+})
+
+import LessonPage from '@/app/courses/[slug]/lessons/[lessonSlug]/page'
+
+const quiz = {
+  id: 'quiz', lesson_id: 'l1', title: 'Check', pass_percentage: 50, version: 'v1',
+  questions: [1, 2].map((n) => ({ id: `q${n}`, question: `What is ${n}?`, options: ['a', 'b'] })),
+}
+const payload = (change: Record<string, unknown> = {}, lesson: Record<string, unknown> = {}) => ({
+  course: { id: 'c', title: 'Maths', instructor_id: 'cole', instructor: { full_name: 'Mr Cole' } },
+  isInstructor: false, enrollment: true, modules: [], completedLessonIds: [], notes: null, quiz, quizLessonIds: ['l1'], attempts: [], programLock: null,
+  lessons: [{ id: 'l1', title: 'One', slug: 'one', lesson_order: 1, content_type: 'text', content: '<p>Hello</p>', course_id: 'c', ...lesson }],
+  ...change,
+})
+
+let lessonAnswer: () => Promise<Response>
+let gradeAnswer: () => Promise<Response>
+let sent: { url: string; body: Record<string, unknown> }[]
+let root: Root
+let box: HTMLElement
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  sent = []
+  router.push.mockClear()
+  auth.user = { id: 'ada' }
+  Object.assign(progress, { error: null, hangs: false })
+  Object.assign(notes, { saved: [], error: null })
+  session.get = async () => ({ data: { session: { access_token: 't' } }, error: null })
+  toasts.length = 0
+  localStorage.clear()
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://ours.supabase.co')
+  lessonAnswer = async () => Response.json(payload())
+  gradeAnswer = async () => Response.json({ score: 50, passed: true, correctAnswers: 1, totalQuestions: 2, results: [] })
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : {} })
+    return url.startsWith('/api/quizzes/grade') ? gradeAnswer() : lessonAnswer()
+  })
+  // A phone: the copy of the quiz in the side column is not drawn.
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    return (this.closest('.hidden') ? [] : [{}]) as unknown as DOMRectList
+  })
+  box = document.body.appendChild(document.createElement('div'))
+  root = createRoot(box)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  box.remove()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+})
+
+const draw = () => act(async () => root.render(createElement(LessonPage)))
+/** The sign-in announces itself again: the same person, in a new object. */
+const announce = (id = 'ada') => {
+  auth.user = { id }
+  return draw()
+}
+/** The copy a phone shows. */
+const main = () => box.querySelector('.lg\\:col-span-2')!
+const button = (name: string, within: ParentNode = box) => {
+  const found = Array.from(within.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') ?? b.textContent)!.trim().startsWith(name))
+  if (!found) throw new Error(`No button "${name}" in: ${box.textContent}`)
+  return found
+}
+const press = (name: string, within?: ParentNode) => act(async () => button(name, within).click())
+const choose = (question: number, option: number) =>
+  act(async () => main().querySelectorAll<HTMLInputElement>(`[data-question="${question}"] input`)[option].click())
+const write = (words: string) =>
+  act(async () => {
+    const field = box.querySelector('textarea')!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+/** Gone to another page, or reloaded, and back. */
+const reopen = async (as = 'ada') => {
+  await act(async () => root.unmount())
+  root = createRoot(box)
+  auth.user = { id: as }
+  await draw()
+}
+const kept = () => Object.keys(localStorage).filter((key) => /^sabitek:(quiz|notes):/.test(key))
+const chosen = () => Array.from(main().querySelectorAll('fieldset'), (group) => Array.from(group.querySelectorAll('input')).findIndex((one) => one.checked))
+const loads = () => sent.filter((call) => call.url.includes('lesson-data')).length
+const grades = () => sent.filter((call) => call.url.includes('grade'))
+const offline = async () => {
+  throw new TypeError('Failed to fetch')
+}
+
+describe('a lesson that does not load', () => {
+  it('says so with Try again, stays where it is, and opens on the next try', async () => {
+    for (const failure of [
+      offline,
+      async () => Response.json({ error: 'Too many requests', retryAfter: 12 }, { status: 429 }),
+      async () => Response.json({ error: 'Failed to load lesson' }, { status: 500 }),
+      // A school's own Wi-Fi sign-in page.
+      async () => new Response('<html>Sign in to the network</html>'),
+    ]) {
+      lessonAnswer = failure
+      await draw()
+      expect(box.textContent).toContain('This lesson did not open')
+      await press('Try again')
+      expect(router.push).not.toHaveBeenCalled()
+    }
+    lessonAnswer = async () => Response.json({ retryAfter: 12 }, { status: 429 })
+    await press('Try again')
+    expect(box.textContent).toContain('Wait 12 seconds, then press Try again.')
+    lessonAnswer = async () => Response.json(payload())
+    await press('Try again')
+    expect(box.textContent).toContain('Hello')
+  })
+
+  it('a lesson that is not there, and one that is not theirs, still go where they went', async () => {
+    lessonAnswer = async () => Response.json({ code: 'lesson_not_found' }, { status: 404 })
+    await draw()
+    expect(router.push).toHaveBeenLastCalledWith('/courses/maths')
+    lessonAnswer = async () => Response.json({ code: 'course_not_found' }, { status: 404 })
+    await announce()
+    expect(router.push).toHaveBeenLastCalledWith('/courses')
+  })
+})
+
+describe('while a lesson is open', () => {
+  it('a refresh that fails takes nothing away, and one that works keeps what was typed', async () => {
+    await draw()
+    await press('Start Quiz', main())
+    await choose(0, 1)
+    await write('my note')
+    for (const next of [offline, async () => Response.json({}, { status: 429 }), async () => Response.json({}, { status: 401 }), async () => Response.json(payload({ notes: { id: 1, content: 'older' } }))]) {
+      lessonAnswer = next
+      await announce()
+      expect(box.querySelector('textarea')!.value).toBe('my note')
+      expect(main().querySelectorAll<HTMLInputElement>('[data-question="0"] input')[1].checked).toBe(true)
+    }
+    expect(router.push).not.toHaveBeenCalled()
+  })
+
+  it('asks once while an answer is on its way, however often the sign-in announces itself', async () => {
+    await draw()
+    await announce()
+    expect(loads()).toBe(2)
+    let arrive!: () => void
+    lessonAnswer = () => new Promise((done) => (arrive = () => done(Response.json(payload()))))
+    await announce()
+    await announce()
+    await announce()
+    expect(loads()).toBe(3)
+    await act(async () => arrive())
+  })
+
+  it('another pupil on the same computer starts clean', async () => {
+    await draw()
+    await press('Start Quiz', main())
+    await choose(0, 1)
+    await announce('bola')
+    expect(main().querySelector('[data-question]')).toBeNull()
+    await press('Start Quiz', main())
+    expect(main().querySelector('input:checked')).toBeNull()
+  })
+})
+
+describe('handing in the quiz', () => {
+  const start = async () => {
+    await draw()
+    await press('Start Quiz', main())
+  }
+
+  it('each question and its choices are one group, named by the question', async () => {
+    await start()
+    const groups = Array.from(main().querySelectorAll('fieldset'))
+    expect(groups.map((group) => group.querySelector(':scope > legend')!.textContent)).toEqual(['1. What is 1?', '2. What is 2?'])
+    // The two copies of the quiz do not fight over one choice.
+    await choose(0, 1)
+    expect(Array.from(box.querySelectorAll<HTMLInputElement>('input:checked'))).toHaveLength(2)
+  })
+
+  it('too early: names the first question left out and goes to it', async () => {
+    await start()
+    await choose(0, 1)
+    await press('Submit Quiz', main())
+    expect(main().querySelector('[role=alert]')!.textContent).toBe('Question 2 still needs an answer.')
+    expect(document.activeElement).toBe(main().querySelector('[data-question="1"] input'))
+    expect(grades()).toHaveLength(0)
+  })
+
+  it('two quick taps send once, and the button says it is saving', async () => {
+    let arrive!: () => void
+    gradeAnswer = () => new Promise((done) => (arrive = () => done(Response.json({ score: 0, passed: false, correctAnswers: 0, totalQuestions: 2, results: [] }))))
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await act(async () => {
+      const submit = button('Submit Quiz', main())
+      submit.click()
+      submit.click()
+    })
+    expect(grades()).toHaveLength(1)
+    expect(button('Saving your answers…', main()).disabled).toBe(true)
+    await act(async () => arrive())
+    expect(main().textContent).toContain('Score: 0%')
+  })
+
+  it('a lost connection keeps the answers, and Try again sends the same id', async () => {
+    gradeAnswer = offline
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    expect(main().querySelector('[role=alert]')!.textContent).toContain('Your answers are still here')
+    expect(main().querySelectorAll('input:checked')).toHaveLength(2)
+    gradeAnswer = async () => Response.json({ retryAfter: 5 }, { status: 429 })
+    await press('Try again', main())
+    expect(main().querySelector('[role=alert]')!.textContent).toContain('Wait 5 seconds')
+    // Answers changed before the next try are different answers.
+    await choose(1, 1)
+    gradeAnswer = async () => Response.json({ score: 0, passed: false, correctAnswers: 0, totalQuestions: 2, results: [] })
+    await press('Submit Quiz', main())
+    const ids = grades().map((call) => call.body.submissionId)
+    expect(ids[0]).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+    expect(ids[1]).toBe(ids[0])
+    expect(ids[2]).not.toBe(ids[0])
+    // A new go at the quiz is a new attempt, even with the same answers.
+    await press('Try Again', main())
+    await choose(0, 1)
+    await choose(1, 1)
+    await press('Submit Quiz', main())
+    expect(grades()[3].body.submissionId).not.toBe(ids[2])
+    expect(router.push).not.toHaveBeenCalled()
+  })
+
+  it('passed, but the line dropped before the lesson was marked complete: offers to try again', async () => {
+    progress.error = { code: '', message: 'TypeError: Failed to fetch' }
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    expect(box.textContent).toContain('Not saved yet')
+    progress.error = null
+    await press('Try again')
+    expect(box.textContent).toContain('Get certificate')
+  })
+})
+
+describe('work that is not saved yet', () => {
+  const start = async () => {
+    await draw()
+    await press('Start Quiz', main())
+  }
+
+  it('answers chosen so far are there again, until Cancel', async () => {
+    await start()
+    await choose(1, 0)
+    await reopen()
+    expect(chosen()).toEqual([-1, 0])
+    expect(button('Submit Quiz (1/2)', main())).toBeTruthy()
+    await press('Cancel', main())
+    expect(kept()).toEqual([])
+    await reopen()
+    expect(main().querySelector('fieldset')).toBeNull()
+  })
+
+  it('a hand-in whose result was lost is offered again under the same id, and then forgotten', async () => {
+    gradeAnswer = offline
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    await reopen()
+    expect(chosen()).toEqual([1, 0])
+    expect(main().querySelector('[role=alert]')!.textContent).toContain('we did not get your result')
+    gradeAnswer = async () => Response.json({ score: 50, passed: true, correctAnswers: 1, totalQuestions: 2, results: [] })
+    await press('Try again', main())
+    expect(grades()[1].body).toEqual(grades()[0].body)
+    expect(grades()[0].body.version).toBe('v1')
+    expect(kept()).toEqual([])
+  })
+
+  it('left before the reply came: the same', async () => {
+    gradeAnswer = () => new Promise(() => {})
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    await reopen()
+    expect(button('Try again', main()).disabled).toBe(false)
+  })
+
+  it('notes are there again and say so, until they are saved', async () => {
+    await draw()
+    await write('my note')
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('my note')
+    expect(box.textContent).toContain('They are not saved yet')
+    notes.error = { code: '', message: 'TypeError: Failed to fetch' }
+    await press('Save Notes')
+    expect(box.textContent).toContain('Your notes are kept on this computer for now')
+    expect(kept()).toHaveLength(1)
+    notes.error = null
+    await press('OK')
+    await press('Save Notes')
+    expect(notes.saved).toEqual(['my note'])
+    expect(kept()).toEqual([])
+    expect(box.textContent).not.toContain('They are not saved yet')
+  })
+
+  it('notes that were saved after all are not called unsaved, and an emptied box does not hide them', async () => {
+    await draw()
+    await write('my note')
+    lessonAnswer = async () => Response.json(payload({ notes: { id: 1, content: 'my note' } }))
+    await reopen()
+    expect(box.textContent).not.toContain('They are not saved yet')
+    expect(kept()).toEqual([])
+    await write(' ')
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('my note')
+  })
+
+  it('another pupil sees none of it', async () => {
+    await start()
+    await choose(0, 1)
+    await write('my note')
+    await reopen('bola')
+    expect(box.querySelector('textarea')!.value).toBe('')
+    expect(main().querySelector('fieldset')).toBeNull()
+    await reopen('ada')
+    expect(chosen()).toEqual([1, -1])
+  })
+})
+
+describe('the teacher changes the quiz meanwhile', () => {
+  const changed = { ...quiz, version: 'v2', questions: [quiz.questions[1], quiz.questions[0]] }
+  const showing = (now: unknown) => async () => Response.json(payload({ quiz: now, quizLessonIds: now ? ['l1'] : [] }))
+  const start = async () => {
+    await draw()
+    await press('Start Quiz', main())
+    await choose(0, 1)
+    await choose(1, 0)
+  }
+  const told = () => main().querySelector('[role=alert]')?.textContent
+
+  it('seen on a refresh, or on coming back: told, and the choices are cleared', async () => {
+    for (const again of [announce, reopen]) {
+      lessonAnswer = showing(quiz)
+      await reopen()
+      await start()
+      lessonAnswer = showing(changed)
+      await again()
+      expect(told()).toBe('Your teacher has changed this quiz. Please choose your answers again.')
+      expect(chosen()).toEqual([-1, -1])
+      expect(main().querySelector('legend')!.textContent).toBe('1. What is 2?')
+      expect(kept()).toEqual([])
+      await press('Cancel', main())
+    }
+  })
+
+  it('found by the server on hand-in: told, and the new quiz is fetched', async () => {
+    await start()
+    lessonAnswer = showing(changed)
+    gradeAnswer = async () => Response.json({ error: 'changed', code: 'quiz_changed' }, { status: 409 })
+    await press('Submit Quiz', main())
+    expect(told()).toBe('Your teacher has changed this quiz. Please choose your answers again.')
+    expect(chosen()).toEqual([-1, -1])
+    expect(main().querySelector('legend')!.textContent).toBe('1. What is 2?')
+  })
+
+  it('a refresh without a change keeps every choice, and a result stays on screen', async () => {
+    await start()
+    await announce()
+    expect(chosen()).toEqual([1, 0])
+    await press('Submit Quiz', main())
+    lessonAnswer = showing(changed)
+    await announce()
+    expect(main().textContent).toContain('Score: 50%')
+  })
+
+  it('a quiz that was taken away is gone on the next refresh, and after a hand-in', async () => {
+    await start()
+    lessonAnswer = showing(null)
+    await announce()
+    expect(main().querySelector('fieldset')).toBeNull()
+    expect(box.textContent).not.toContain('Start Quiz')
+    expect(toasts).toEqual(['Your teacher has taken this quiz away.'])
+    expect(kept()).toEqual([])
+    lessonAnswer = showing(quiz)
+    await reopen()
+    await start()
+    lessonAnswer = showing(null)
+    gradeAnswer = async () => Response.json({ error: 'No quiz for this lesson' }, { status: 404 })
+    await press('Submit Quiz', main())
+    expect(box.textContent).not.toContain('Submit Quiz')
+  })
+})
+
+describe('thirty seconds, the sign-in included', () => {
+  const never = () => new Promise<never>(() => {})
+  const wait = () => act(async () => void (await vi.advanceTimersByTimeAsync(30_000)))
+
+  it('a session that cannot be renewed does not hold up a lesson, a hand-in, notes or "Complete"', async () => {
+    vi.useFakeTimers()
+    const real = session.get
+    session.get = never
+    await draw()
+    await wait()
+    expect(box.textContent).toContain('This lesson did not open')
+    session.get = real
+    await press('Try again')
+    await press('Start Quiz', main())
+    await choose(0, 1)
+    await choose(1, 0)
+    session.get = never
+    await press('Submit Quiz', main())
+    expect(button('Saving your answers…', main()).disabled).toBe(true)
+    await wait()
+    expect(button('Try again', main()).disabled).toBe(false)
+    expect(grades()).toHaveLength(0)
+    // The database client renews the session for itself, and hangs the same way.
+    progress.hangs = true
+    await write('my note')
+    await press('Save Notes')
+    await wait()
+    expect(box.textContent).toContain('Your notes are kept on this computer for now')
+    await press('OK')
+    session.get = real
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await reopen()
+    await press('Complete')
+    await wait()
+    expect(box.textContent).toContain('We could not mark this lesson complete')
+  })
+
+  it('a renewal the line refused is a lost connection, not "signed out"', async () => {
+    session.get = async () => ({ data: { session: null }, error: { name: 'AuthRetryableFetchError' } })
+    await draw()
+    expect(box.textContent).toContain('This lesson did not open')
+    expect(router.push).not.toHaveBeenCalled()
+    session.get = async () => ({ data: { session: null }, error: null })
+    await press('Try again')
+    expect(router.push).toHaveBeenCalledWith('/auth/login?redirect=%2Fcourses%2Fmaths%2Flessons%2Fone')
+  })
+})
+
+describe('the end of the course', () => {
+  const certificate = () => Array.from(box.querySelectorAll('a')).find((link) => link.textContent!.includes('Get certificate'))
+
+  it('the finished last lesson leads to the certificate', async () => {
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await draw()
+    expect(certificate()).toBeUndefined()
+    await press('Complete')
+    expect(certificate()!.getAttribute('href')).toBe('/courses/maths')
+  })
+
+  it('not with lessons left, and not for the instructor', async () => {
+    const two = [{ id: 'l0', title: 'Zero', slug: 'zero', lesson_order: 0 }, payload().lessons[0]]
+    for (const change of [{ completedLessonIds: ['l1'], lessons: two }, { completedLessonIds: ['l1'], isInstructor: true }]) {
+      lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [], ...change }))
+      await announce()
+      expect(box.textContent).toContain('Lesson')
+      expect(certificate()).toBeUndefined()
+    }
+  })
+})
+
+describe('videos and files wait to be asked for', () => {
+  const openWith = async (lesson: Record<string, unknown>) => {
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }, lesson))
+    await draw()
+  }
+
+  it('YouTube: nothing is loaded before Play, then a frame with a name, and a link below', async () => {
+    await openWith({ content_type: 'youtube', youtube_url: '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" onload="alert(1)"></iframe>' })
+    expect(box.querySelector('iframe')).toBeNull()
+    expect(box.innerHTML).not.toContain('alert')
+    await press('Play video: One')
+    const frame = box.querySelector('iframe')!
+    expect([frame.title, frame.src]).toEqual(['Video: One', 'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1'])
+    expect(Array.from(box.querySelectorAll('a')).find((a) => a.textContent === 'Open on YouTube')!.href).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+    // Looking away and back does not stop the video.
+    await announce()
+    expect(box.querySelector('iframe')).toBe(frame)
+  })
+
+  it('an uploaded video is not fetched ahead, and one that fails can be tried again', async () => {
+    await openWith({ content_type: 'video', video_url: 'https://files.example/a.mp4' })
+    const video = box.querySelector('video')!
+    expect(video.getAttribute('preload')).toBe('none')
+    await act(async () => video.dispatchEvent(new Event('error')))
+    expect(box.textContent).toContain('The video did not load')
+    await press('Try again')
+    expect(box.querySelector('video')).not.toBe(video)
+    expect(box.querySelector('video')).not.toBeNull()
+  })
+
+  it('a PDF and slides open on a tap', async () => {
+    const file = 'https://ours.supabase.co/storage/v1/object/public/course-materials/a.pdf'
+    await openWith({ content_type: 'pdf', pdf_url: file })
+    expect(box.querySelector('iframe')).toBeNull()
+    await press('Open the PDF')
+    expect(box.querySelector('iframe')!.src).toContain(file)
+  })
+
+  it("somebody else's page is never put in our frame: a link says where it goes", async () => {
+    await openWith({ content_type: 'pdf', pdf_url: 'https://files.example/sign-in' })
+    expect(box.textContent).toContain('This lesson is a PDF on another website: files.example')
+    expect(box.textContent).not.toContain('Open the PDF')
+    const link = Array.from(box.querySelectorAll('a')).find((a) => a.textContent === 'Open the file in a new tab')!
+    expect([link.href, link.target, link.rel]).toEqual(['https://files.example/sign-in', '_blank', 'noopener noreferrer'])
+  })
+
+  it('an address that is not one is never used', async () => {
+    for (const lesson of [
+      { content_type: 'pdf', pdf_url: 'javascript:alert(1)' }, { content_type: 'video', video_url: 'javascript:alert(1)' },
+      { content_type: 'powerpoint', powerpoint_url: 'javascript:alert(1)' }, { content_type: 'youtube', youtube_url: 'javascript:alert(1)' },
+    ]) {
+      await act(async () => root.unmount())
+      root = createRoot(box)
+      await openWith(lesson)
+      expect(box.textContent).toContain('cannot be opened')
+      expect(box.innerHTML).not.toContain('javascript:')
+    }
+  })
+})

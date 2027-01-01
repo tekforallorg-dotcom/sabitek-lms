@@ -1,5 +1,6 @@
 import { ImageResponse } from 'next/og'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { PUBLIC_CERTIFICATE_COLUMNS, publicCertificate } from '@/lib/public-certificate'
 
 export const size = { width: 1200, height: 630 }
 export const contentType = 'image/png'
@@ -7,7 +8,8 @@ export const alt = 'Verified Sabitek certificate'
 
 /**
  * Link-preview card for shared verify links: WhatsApp/LinkedIn unfurl a
- * certificate-styled image with the learner's real name and achievement.
+ * certificate-styled image with the achievement and the learner's initials. Chat
+ * apps keep these images, so the full name is never on them.
  */
 export default async function OgImage({
   params,
@@ -17,7 +19,7 @@ export default async function OgImage({
   const { certificateNumber } = await params
 
   let name = 'A Sabitek learner'
-  let achievement = 'Verified achievement'
+  let achievement = 'Check a certificate'
   let sub = 'Verify at sabitek.app'
   let found = false
 
@@ -25,30 +27,19 @@ export default async function OgImage({
     const admin = supabaseAdmin
     const { data } = await admin
       .from('certificates')
-      .select(
-        'certificate_number, kind, user:users!certificates_user_id_fkey(full_name), course:courses(title), program:programs(name, institution:institutions(name))'
-      )
+      .select(PUBLIC_CERTIFICATE_COLUMNS)
       .eq('certificate_number', certificateNumber)
       .single()
-    if (data) {
+    // A revoked one gets the plain card: nothing here may say it is valid.
+    if (data && !data.revoked_at) {
+      const certificate = publicCertificate(data, null)
       found = true
-      const user: any = Array.isArray(data.user) ? data.user[0] : data.user
-      const course: any = Array.isArray(data.course) ? data.course[0] : data.course
-      const program: any = Array.isArray(data.program) ? data.program[0] : data.program
-      const institution: any = program?.institution
-        ? Array.isArray(program.institution)
-          ? program.institution[0]
-          : program.institution
-        : null
-      name = user?.full_name || name
-      achievement =
-        (data as any).kind === 'program'
-          ? program?.name || 'Program completed'
-          : course?.title || 'Course completed'
+      name = certificate.holder
+      achievement = certificate.title
       sub =
-        (data as any).kind === 'program' && institution?.name
-          ? `Program by ${institution.name} · verify at sabitek.app`
-          : `Verify at sabitek.app · ${data.certificate_number}`
+        certificate.issued_by === 'Sabitek'
+          ? `Verify at sabitek.app · ${certificate.certificate_number}`
+          : `Issued by ${certificate.issued_by} · verify at sabitek.app`
     }
   } catch {
     // Render the generic card

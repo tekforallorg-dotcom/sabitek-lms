@@ -165,6 +165,17 @@ export function answer(db, { method, url, headers, body }) {
     const { id, email } = person
     return { status: 200, body: { id, email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {} } }
   }
+  // The functions the pilot pages call, as far as the pages can tell.
+  if (url.pathname === '/rest/v1/rpc/is_lesson_unlocked') return { status: 200, body: true }
+  if (url.pathname === '/rest/v1/rpc/note_lesson_opened') {
+    for (const today of db.cohort_today.filter((row) => row.lesson_id === body.p_lesson_id)) {
+      const place = { cohort_id: today.cohort_id, lesson_id: today.lesson_id, day: today.day, user_id: body.p_user_id }
+      if (!db.cohort_today_opens.some((row) => row.cohort_id === place.cohort_id && row.user_id === place.user_id)) {
+        db.cohort_today_opens.push({ id: crypto.randomUUID(), ...place })
+      }
+    }
+    return { status: 204 }
+  }
   const table = url.pathname.match(/^\/rest\/v1\/(\w+)$/)?.[1]
   if (!table || !db[table]) return { status: 404, body: { message: `The preview has no ${url.pathname}` } }
   const params = url.searchParams
@@ -174,8 +185,16 @@ export function answer(db, { method, url, headers, body }) {
   } else {
     // Written to the arrays, so it lasts as long as this process.
     if (method === 'POST') {
-      all = [body].flat().map((row) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...clock(row) }))
-      db[table].push(...all)
+      const columns = params.get('on_conflict')?.split(',')
+      const leave = (headers.prefer ?? '').includes('resolution=ignore-duplicates')
+      all = [body].flat().flatMap((row) => {
+        const there = columns && db[table].find((one) => columns.every((column) => one[column] === row[column]))
+        if (there && leave) return []
+        if (there) return [Object.assign(there, clock(row))]
+        const made = { id: randomUUID(), created_at: new Date().toISOString(), ...clock(row) }
+        db[table].push(made)
+        return [made]
+      })
     } else if (method === 'PATCH') {
       all = query(db, table, params, person?.id)
       for (const row of all) Object.assign(row, clock(body))

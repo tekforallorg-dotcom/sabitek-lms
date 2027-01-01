@@ -1,16 +1,23 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Textarea } from '@/components/ui/textarea'
 import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
+import { QUIZ_CHANGED } from '@/lib/api-refusals'
+import { askServer, inTime, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
+import { keepNotesDraft, keepQuizDraft, notesDraft, quizDraft } from '@/lib/lessons/drafts'
+import { signInPath } from '@/lib/post-auth-redirect'
+import { createSubmissions } from '@/lib/quizzes/submission'
 import { useAuthContext } from '@/components/providers/auth-provider'
 import LessonSummary from '@/components/ai/lesson-summary'
 import LessonQA from '@/components/ai/lesson-qa'
 import { Lock } from 'lucide-react'
 import LessonReader from '@/components/viewer/LessonReader'
+import LessonMedia from '@/components/viewer/LessonMedia'
 import LessonQuestions from '@/components/lessons/LessonQuestions'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
@@ -84,7 +91,51 @@ interface Quiz {
   }>
   pass_percentage: number
   time_limit?: number
+  /** Which questions and options these are. Goes back with the answers. */
+  version: string
   created_by: string
+}
+
+const CHANGED = 'Your teacher has changed this quiz. Please choose your answers again.'
+const SENT = 'Your answers are still here, but we did not get your result.'
+
+/** One note for each pupil and lesson. Older ones hold their words in `notes`, newer ones in `content`. Returns its id. */
+async function storeNotes(userId: string, lessonId: string, words: string, signal: AbortSignal): Promise<string> {
+  const at = new Date().toISOString()
+  const { data: existing, error: unread } = await supabase
+    .from('lesson_notes')
+    .select('id')
+    .eq('lesson_id', lessonId)
+    .eq('user_id', userId)
+    .abortSignal(signal)
+    .maybeSingle()
+  if (unread) throw unread
+
+  const { data, error } = existing
+    ? await supabase
+        .from('lesson_notes')
+        // The reader takes `notes` first.
+        .update({ notes: words, updated_at: at })
+        .eq('id', existing.id)
+        .eq('user_id', userId)
+        .select('id')
+        .abortSignal(signal)
+        .single()
+    : await supabase
+        .from('lesson_notes')
+        .insert([{ user_id: userId, lesson_id: lessonId, content: words, created_at: at, updated_at: at }])
+        .select('id')
+        .abortSignal(signal)
+        .single()
+  if (error) throw error
+  return data.id
+}
+
+/** The session, renewed if it has run out. Throws when that could not be done: it is not the same as signed out. */
+async function accessToken(): Promise<string | null> {
+  const { data, error } = await supabase.auth.getSession()
+  if (!data.session && error?.name === 'AuthRetryableFetchError') throw error
+  return data.session?.access_token ?? null
 }
 
 interface ModalProps {
@@ -176,6 +227,8 @@ export default function LessonViewerPage() {
   const [expandedModules, setExpandedModules] = useState<Set<string>>(new Set())
   const [isCompleted, setIsCompleted] = useState(false)
   const [loading, setLoading] = useState(true)
+  // The lesson could not be fetched: what to do about it, in words.
+  const [loadProblem, setLoadProblem] = useState<string | null>(null)
   const [enrollmentStatus, setEnrollmentStatus] = useState(false)
   // Program sequencing: set when this course is still locked behind an
   // earlier course in the learner's program (deep-link guard).
@@ -216,6 +269,10 @@ export default function LessonViewerPage() {
   const [notesId, setNotesId] = useState<string | null>(null)
   const [savingNotes, setSavingNotes] = useState(false)
   const [notesSaved, setNotesSaved] = useState(false)
+  // What is in the notes box and not saved yet. A refresh must not replace it.
+  const unsavedNotes = useRef<string | null>(null)
+  // The box was filled from this computer: typed before, never saved.
+  const [notesKept, setNotesKept] = useState(false)
 
   // Quiz state
   const [quiz, setQuiz] = useState<Quiz | null>(null)
@@ -236,6 +293,28 @@ export default function LessonViewerPage() {
       explanation: string | null
     }>
   } | null>(null)
+
+  // The ref locks the button at once; the state is only drawn a moment later,
+  // which is long enough for a second tap.
+  const sending = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [quizMessage, setQuizMessage] = useState<{ text: string; retry: boolean } | null>(null)
+  const submissions = useRef(createSubmissions())
+
+  // Whose lesson is on screen, and whose is on its way.
+  const shownFor = useRef<string | null>(null)
+  const askingFor = useRef<string | null>(null)
+  // Counts what the pupil has saved from this page. See fetchLessonData.
+  const saves = useRef(0)
+  // The quiz on screen as it is now, for an answer that was asked for earlier.
+  const quizOnScreen = useRef({ version: '', chosen: false, marked: false })
+  useEffect(() => {
+    quizOnScreen.current = {
+      version: quiz?.version ?? '',
+      chosen: Object.keys(selectedAnswers).length > 0,
+      marked: quizSubmitted,
+    }
+  }, [quiz, selectedAnswers, quizSubmitted])
 
   const [modal, setModal] = useState<{
     isOpen: boolean
@@ -278,38 +357,68 @@ export default function LessonViewerPage() {
   const fetchLessonData = async () => {
     if (!user) return
 
+    // The sign-in announces itself several times while a page opens, and again
+    // whenever the tab is looked at. One request at a time is enough, and when
+    // this pupil already has this lesson on screen it is brought up to date
+    // behind what they are doing: nothing is blanked, nothing typed is lost,
+    // and a refresh that fails changes nothing.
+    const wanted = `${user.id}/${params.slug}/${params.lessonSlug}`
+    if (askingFor.current === wanted) return
+    askingFor.current = wanted
+    const quiet = shownFor.current === wanted
+    const savesBefore = saves.current
+    let leaving = false
+    const leaveFor = (path: string) => {
+      leaving = true
+      router.push(path)
+    }
+
     try {
-      setLoading(true)
+      if (!quiet) {
+        shownFor.current = null
+        unsavedNotes.current = null
+        submissions.current.finished()
+        setLoading(true)
+        setLoadProblem(null)
+        setProgramLock(null)
+        setShowQuiz(false)
+        setSelectedAnswers({})
+        setQuizSubmitted(false)
+        setQuizResults(null)
+        setQuizMessage(null)
+      }
 
       // Single consolidated loader: token-verified, service-role, all
       // queries parallel server-side. Replaces the old 5-stage waterfall
       // (course -> [enrollment, lessons, modules, progress] -> [notes,
       // attempts, session] -> access -> quiz). Client-side state/gating
       // logic below is unchanged - it is just fed from one payload.
-      const { data: { session } } = await supabase.auth.getSession()
-      const accessToken = session?.access_token
-      if (!accessToken) {
-        router.push('/auth/login')
-        return
-      }
-
-      const res = await fetch(
+      const lessonPath = `/courses/${params.slug}/lessons/${params.lessonSlug}`
+      const reply = await askServer(
         `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(String(params.lessonSlug))}`,
-        { headers: { Authorization: `Bearer ${accessToken}` } }
+        {},
+        accessToken
       )
+      // Another lesson, or another pupil, was opened meanwhile.
+      if (askingFor.current !== wanted) return
 
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}))
-        if (err.code === 'lesson_not_found') {
-          router.push(`/courses/${params.slug}`)
+      if (reply.status !== 200) {
+        if (worthTryingAgain(reply)) {
+          if (!quiet) setLoadProblem(whatToDo(reply))
+        } else if (reply.status === 401) {
+          if (!quiet) leaveFor(signInPath(lessonPath))
+        } else if (reply.body.code === 'lesson_not_found') {
+          leaveFor(`/courses/${params.slug}`)
         } else {
-          router.push('/courses')
+          leaveFor('/courses')
         }
         return
       }
 
-      const json = await res.json()
-      const data = json.data || json
+      // Something was saved after this was asked for, so it is already out of date.
+      if (quiet && saves.current !== savesBefore) return
+
+      const data = reply.body.data || reply.body
 
       const courseData = data.course
       setCourse(courseData)
@@ -348,13 +457,15 @@ export default function LessonViewerPage() {
       const currentLesson = mappedLessons.find((l) => l.slug === params.lessonSlug)
       if (!currentLesson) {
         console.error('Lesson not found')
-        router.push(`/courses/${params.slug}`)
+        leaveFor(`/courses/${params.slug}`)
         return
       }
       setLesson(currentLesson)
 
       // Expand the module containing the current lesson by default
-      if (currentLesson.module_id) {
+      if (quiet) {
+        // Left as the pupil has it.
+      } else if (currentLesson.module_id) {
         setExpandedModules(new Set([currentLesson.module_id]))
       } else if (modulesData.length > 0) {
         setExpandedModules(new Set([modulesData[0].id]))
@@ -372,18 +483,21 @@ export default function LessonViewerPage() {
           title: data.programLock.title || '',
           slug: data.programLock.slug || '',
         })
-        setLoading(false)
         return
       }
+      setProgramLock(null)
 
       // Notes for the current lesson (normalized server-side).
-      if (data.notes) {
-        setNotesContent(data.notes.content || '')
-        setNotesId(data.notes.id)
-      } else {
-        setNotesContent('')
-        setNotesId(null)
+      if (!quiet) {
+        const kept = notesDraft(user.id, currentLesson.id)
+        // Saved after all: only word of it was lost.
+        if (kept?.trim() === (data.notes?.content || '').trim()) keepNotesDraft(user.id, currentLesson.id, null)
+        else unsavedNotes.current = kept
+        setNotesKept(unsavedNotes.current !== null)
       }
+      setNotesId(data.notes?.id ?? null)
+      // What is still being written stays.
+      setNotesContent((now) => (quiet && unsavedNotes.current !== null ? now : (unsavedNotes.current ?? data.notes?.content ?? '')))
 
       // Sanitized quiz - correct answers never reach the browser (grading
       // happens in /api/quizzes/grade).
@@ -411,20 +525,62 @@ export default function LessonViewerPage() {
       // Deep-link guard: bounce off a locked lesson.
       if (computedLockMap.get(currentLesson.id)?.locked) {
         toast.warning('That lesson is locked. Complete the previous lesson (and pass its quiz) first.')
-        router.push(`/courses/${params.slug}`)
+        leaveFor(`/courses/${params.slug}`)
         return
       }
 
-      if (serverQuiz) {
-        setQuiz(serverQuiz)
-        setQuizAttempts(attemptRows.filter((a) => a.lesson_id === currentLesson.id).length)
-      } else {
-        setQuiz(null)
-      }
+      showQuizFrom(serverQuiz, user.id, currentLesson.id, quiet)
+      if (serverQuiz) setQuizAttempts(attemptRows.filter((a) => a.lesson_id === currentLesson.id).length)
+      shownFor.current = wanted
     } catch (error) {
       console.error('Error fetching lesson data:', error)
+      if (!quiet && askingFor.current === wanted) setLoadProblem(whatToDo({ status: 0, body: null }))
     } finally {
-      setLoading(false)
+      if (askingFor.current === wanted) {
+        askingFor.current = null
+        // On the way to another page the loader stays, instead of half a lesson.
+        if (!leaving) setLoading(false)
+      }
+    }
+  }
+
+  /** The quiz as the teacher has it now, with what this pupil had chosen if that still means the same. */
+  const showQuizFrom = (now: Quiz | null, userId: string, lessonId: string, quiet: boolean) => {
+    const clear = (why?: string) => {
+      keepQuizDraft(userId, lessonId, null)
+      submissions.current.finished()
+      setSelectedAnswers({})
+      setQuizMessage(why ? { text: why, retry: false } : null)
+    }
+
+    if (quiet) {
+      const { version, chosen, marked } = quizOnScreen.current
+      // On its way to be marked: the server says if it has changed. Marked: the
+      // result belongs to the questions it was given for.
+      if (sending.current || (now && marked)) return
+      if (!now && version) {
+        clear()
+        setShowQuiz(false)
+        setQuizSubmitted(false)
+        setQuizResults(null)
+        toast.warning('Your teacher has taken this quiz away.')
+      } else if (now && version && now.version !== version && chosen) {
+        clear(CHANGED)
+      }
+      setQuiz(now)
+      return
+    }
+
+    setQuiz(now)
+    const kept = quizDraft(userId, lessonId)
+    if (!kept) return
+    if (!now) return keepQuizDraft(userId, lessonId, null)
+    setShowQuiz(true)
+    if (kept.version !== now.version) return clear(CHANGED)
+    setSelectedAnswers(kept.answers)
+    if (kept.sent) {
+      submissions.current.resume(lessonId, kept.version, kept.answers, kept.sent)
+      setQuizMessage({ text: `${SENT} Press Try again. Your answers will only count once.`, retry: true })
     }
   }
 
@@ -451,22 +607,45 @@ export default function LessonViewerPage() {
       return
     }
 
-    try {
-      const { error } = await supabase
-        .from('user_progress')
-        .upsert(
+    const notReached = () =>
+      showModal(
+        'Not saved yet',
+        'We could not mark this lesson complete. Check your internet connection, then press Try again.',
+        'warning',
+        [
+          { label: 'Close', onClick: closeModal, variant: 'secondary' },
           {
-            user_id: user.id,
-            lesson_id: lesson.id,
-            course_id: course?.id,
-            completed_at: new Date().toISOString(),
+            label: 'Try again',
+            onClick: () => {
+              closeModal()
+              markAsComplete(options)
+            },
+            variant: 'primary',
           },
-          { onConflict: 'user_id,lesson_id' }
-        )
-        .select()
+        ]
+      )
+
+    try {
+      const { error } = await inTime(async (signal) =>
+        supabase
+          .from('user_progress')
+          .upsert(
+            {
+              user_id: user.id,
+              lesson_id: lesson.id,
+              course_id: course?.id,
+              completed_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id,lesson_id' }
+          )
+          .select()
+          .abortSignal(signal)
+      )
 
       if (error) {
         console.error('Mark complete error:', error)
+        // The database gives every refusal a code. Without one, it was never reached.
+        if (!error.code) return notReached()
         showModal(
           'Not available yet',
           'This lesson cannot be completed yet. You may need to finish the previous lesson, pass its quiz, or complete an earlier course in your program first.',
@@ -474,173 +653,157 @@ export default function LessonViewerPage() {
         )
         return
       }
-
-      setIsCompleted(true)
-      setCompletedLessonIds((prev) => {
-        const next = new Set(prev)
-        next.add(lesson.id)
-        return next
-      })
-
-      // Completing a lesson counts toward the daily goal + streak
-      authFetch('/api/sabibot/memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update_streak' }),
-      }).catch(() => {})
-
-      const { data: completedLessons } = await supabase
-        .from('user_progress')
-        .select('id')
-        .eq('user_id', user.id)
-        .eq('course_id', course?.id)
-        .not('completed_at', 'is', null)
-
-      const progress = Math.round(((completedLessons?.length || 0) / lessons.length) * 100)
-
-      await supabase
-        .from('course_enrollments')
-        .update({ progress_percentage: progress })
-        .eq('user_id', user.id)
-        .eq('course_id', course?.id)
     } catch (error) {
-      console.error('Unexpected error:', error)
-      showModal(
-        'Not available yet',
-        'We could not mark this lesson complete right now. Please refresh the page and try again in a moment.',
-        'error'
-      )
+      console.error('Mark complete error:', error)
+      return notReached()
+    }
+
+    saves.current++
+    setIsCompleted(true)
+    setCompletedLessonIds((prev) => {
+      const next = new Set(prev)
+      next.add(lesson.id)
+      return next
+    })
+
+    // Completing a lesson counts toward the daily goal + streak
+    authFetch('/api/sabibot/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update_streak' }),
+    }).catch(() => {})
+
+    // The lesson is complete whether or not this figure is kept up to date.
+    try {
+      await inTime(async (signal) => {
+        const { data: completedLessons, error } = await supabase
+          .from('user_progress')
+          .select('id')
+          .eq('user_id', user.id)
+          .eq('course_id', course?.id)
+          .not('completed_at', 'is', null)
+          .abortSignal(signal)
+        if (error) throw error
+
+        const progress = Math.round(((completedLessons?.length || 0) / lessons.length) * 100)
+
+        await supabase
+          .from('course_enrollments')
+          .update({ progress_percentage: progress })
+          .eq('user_id', user.id)
+          .eq('course_id', course?.id)
+          .abortSignal(signal)
+      })
+    } catch (error) {
+      console.error('Progress figure not updated:', error)
     }
   }
 
   const saveNotes = async () => {
     if (!lesson || !user || !notesContent.trim()) return
 
+    const typed = notesContent
     setSavingNotes(true)
     setNotesSaved(false)
-
     try {
-      const { data: existingNote } = await supabase
-        .from('lesson_notes')
-        .select('*')
-        .eq('lesson_id', lesson.id)
-        .eq('user_id', user.id)
-        .maybeSingle()
-
-      if (existingNote) {
-        const updateData: any = { updated_at: new Date().toISOString() }
-        if ('notes' in existingNote) updateData.notes = notesContent.trim()
-        else if ('content' in existingNote) updateData.content = notesContent.trim()
-        else if ('note_content' in existingNote) updateData.note_content = notesContent.trim()
-        else updateData.content = notesContent.trim()
-
-        const { error: updateError } = await supabase
-          .from('lesson_notes')
-          .update(updateData)
-          .eq('id', existingNote.id)
-          .eq('user_id', user.id)
-
-        if (updateError) {
-          console.error('Notes update error:', updateError)
-          showModal('Not saved', 'We could not save your notes right now. Please try again in a moment.', 'error')
-        } else {
-          setNotesId(existingNote.id)
-          setNotesSaved(true)
-          setTimeout(() => setNotesSaved(false), 3000)
-        }
-      } else {
-        const noteData = {
-          user_id: user.id,
-          lesson_id: lesson.id,
-          content: notesContent.trim(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }
-
-        const { data: newNote, error: insertError } = await supabase
-          .from('lesson_notes')
-          .insert([noteData])
-          .select()
-          .single()
-
-        if (insertError) {
-          const altNoteData = {
-            user_id: user.id,
-            lesson_id: lesson.id,
-            notes: notesContent.trim(),
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          }
-
-          const { data: altNewNote, error: altInsertError } = await supabase
-            .from('lesson_notes')
-            .insert([altNoteData])
-            .select()
-            .single()
-
-          if (altInsertError) {
-            showModal('Error', 'Failed to create notes. Please check the table structure.', 'error')
-          } else {
-            setNotesId(altNewNote.id)
-            setNotesSaved(true)
-            setTimeout(() => setNotesSaved(false), 3000)
-          }
-        } else {
-          setNotesId(newNote.id)
-          setNotesSaved(true)
-          setTimeout(() => setNotesSaved(false), 3000)
-        }
-      }
+      setNotesId(await inTime((signal) => storeNotes(user.id, lesson.id, typed.trim(), signal)))
+      saves.current++
+      if (unsavedNotes.current === typed) unsavedNotes.current = null
+      // Whatever was typed while this was being saved is still only here.
+      if (notesDraft(user.id, lesson.id) === typed) keepNotesDraft(user.id, lesson.id, null)
+      setNotesKept(false)
+      setNotesSaved(true)
+      setTimeout(() => setNotesSaved(false), 3000)
     } catch (error) {
-      console.error('Unexpected error:', error)
-      showModal('Not saved', 'We could not save your notes right now. Please try again in a moment.', 'error')
+      console.error('Notes not saved:', error)
+      showModal(
+        'Not saved yet',
+        'Your notes are kept on this computer for now. Check your internet connection, then press Save Notes again.',
+        'error'
+      )
     } finally {
       setSavingNotes(false)
     }
   }
 
   const handleAnswerSelect = (questionId: string, answerIndex: number) => {
-    setSelectedAnswers((prev) => ({ ...prev, [questionId]: answerIndex }))
+    setQuizMessage(null)
+    const answers = { ...selectedAnswers, [questionId]: answerIndex }
+    setSelectedAnswers(answers)
+    if (user && lesson && quiz) keepQuizDraft(user.id, lesson.id, { answers, version: quiz.version })
+  }
+
+  /** The quiz is drawn twice, for phones and for wider screens. Only one of the two can be seen. */
+  const goToQuestion = (index: number) => {
+    const choices = document.querySelectorAll<HTMLInputElement>(`[data-question="${index}"] input`)
+    Array.from(choices).find((choice) => choice.getClientRects().length > 0)?.focus()
   }
 
   const submitQuiz = async () => {
-    if (!quiz || !user || !lesson || !course) return
+    if (!quiz || !user || !lesson || !course || sending.current) return
 
-    const answeredCount = Object.keys(selectedAnswers).length
-    if (answeredCount < quiz.questions.length) {
-      showModal(
-        'Incomplete Quiz',
-        `Please answer all questions. You've answered ${answeredCount} out of ${quiz.questions.length} questions.`,
-        'warning'
-      )
+    const unanswered = quiz.questions.findIndex(
+      (question, index) => selectedAnswers[question.id || `q-${index}`] === undefined
+    )
+    if (unanswered !== -1) {
+      setQuizMessage({ text: `Question ${unanswered + 1} still needs an answer.`, retry: false })
+      goToQuestion(unanswered)
       return
     }
 
+    let quizIsOld = false
+    sending.current = true
+    setSubmitting(true)
+    setQuizMessage(null)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session) {
-        showModal('Error', 'Your session expired. Please refresh and try again.', 'error')
-        return
-      }
-
-      const gradeRes = await fetch('/api/quizzes/grade', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
+      const answers = selectedAnswers
+      const submissionId = submissions.current.idFor(lesson.id, quiz.version, answers)
+      // Kept as sent before it is: the page can be left, or closed, before the reply.
+      keepQuizDraft(user.id, lesson.id, { answers, version: quiz.version, sent: submissionId })
+      const reply = await askServer(
+        '/api/quizzes/grade',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lessonId: lesson.id, answers, submissionId, version: quiz.version }),
         },
-        body: JSON.stringify({ lessonId: lesson.id, answers: selectedAnswers }),
-      })
+        accessToken
+      )
 
-      if (!gradeRes.ok) {
-        const err = await gradeRes.json().catch(() => ({}))
-        showModal('Error', err.error || 'Failed to grade quiz. Please try again.', 'error')
+      if (reply.status === 401) {
+        setQuizMessage({
+          text: 'You are signed out. Your answers are still here. Open Sabitek in another tab and sign in, then press Try again here.',
+          retry: true,
+        })
+        return
+      }
+      if (worthTryingAgain(reply)) {
+        setQuizMessage({
+          text: `${SENT} ${whatToDo(reply)} Your answers will only count once.`,
+          retry: true,
+        })
+        return
+      }
+      if (reply.body.code === QUIZ_CHANGED) {
+        keepQuizDraft(user.id, lesson.id, null)
+        submissions.current.finished()
+        setSelectedAnswers({})
+        setQuizMessage({ text: CHANGED, retry: false })
+        quizIsOld = true
+        return
+      }
+      if (reply.status !== 200) {
+        // 404: the teacher has taken the quiz, or the lesson, away.
+        quizIsOld = reply.status === 404
+        setQuizMessage({ text: reply.body.error || 'Your quiz could not be marked. Please tell your teacher.', retry: false })
         return
       }
 
-      const graded = await gradeRes.json()
-      const { score, passed, correctAnswers, totalQuestions, results } = graded
+      const { score, passed, correctAnswers, totalQuestions, results } = reply.body
 
+      submissions.current.finished()
+      keepQuizDraft(user.id, lesson.id, null)
+      saves.current++
       setQuizResults({ score, passed, correctAnswers, totalQuestions, results })
       setQuizSubmitted(true)
       setQuizAttempts((prev) => prev + 1)
@@ -659,7 +822,14 @@ export default function LessonViewerPage() {
       }
     } catch (error) {
       console.error('Error submitting quiz:', error)
-      showModal('Error', 'An error occurred while submitting the quiz. Please try again.', 'error')
+      setQuizMessage({
+        text: `${SENT} ${whatToDo({ status: 0, body: null })} Your answers will only count once.`,
+        retry: true,
+      })
+    } finally {
+      sending.current = false
+      setSubmitting(false)
+      if (quizIsOld) fetchLessonData()
     }
   }
 
@@ -667,6 +837,7 @@ export default function LessonViewerPage() {
     setSelectedAnswers({})
     setQuizSubmitted(false)
     setQuizResults(null)
+    setQuizMessage(null)
     setShowQuiz(false)
   }
 
@@ -692,12 +863,6 @@ export default function LessonViewerPage() {
     })
   }
 
-  const getYouTubeEmbedUrl = useCallback((url: string) => {
-    if (!url) return ''
-    const videoId = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\n?#]+)/)?.[1]
-    return videoId ? `https://www.youtube.com/embed/${videoId}` : url
-  }, [])
-
   const renderContent = () => {
     if (!lesson) return null
 
@@ -705,7 +870,7 @@ export default function LessonViewerPage() {
       case 'quiz':
         // The quiz is the whole item, so it takes the place of the content.
         return (
-          quizCard || (
+          renderQuizCard('main') || (
             <div className="bg-white rounded-xl border border-gray-200 p-6 text-center">
               <p className="text-sm font-medium text-gray-900">This quiz has no questions yet</p>
               <p className="mt-1 text-sm text-gray-500">
@@ -716,133 +881,10 @@ export default function LessonViewerPage() {
         )
 
       case 'youtube':
-        return (
-          <div className="relative aspect-video w-full bg-black rounded-xl overflow-hidden border border-gray-200">
-            {lesson.youtube_url?.includes('<iframe') ? (
-              <div className="w-full h-full" dangerouslySetInnerHTML={{ __html: lesson.youtube_url }} />
-            ) : (
-              <iframe
-                key={lesson.id}
-                src={getYouTubeEmbedUrl(lesson.youtube_url || '')}
-                className="absolute inset-0 w-full h-full"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            )}
-          </div>
-        )
-
       case 'video':
-        return (
-          <div className="relative aspect-video w-full bg-black rounded-xl overflow-hidden border border-gray-200">
-            <video key={lesson.id} src={lesson.video_url} controls className="absolute inset-0 w-full h-full">
-              Your browser does not support the video tag.
-            </video>
-          </div>
-        )
-
       case 'pdf':
-        return (
-          <div className="w-full">
-            <div className="relative aspect-video w-full bg-gray-100 rounded-xl overflow-hidden border border-gray-200">
-              <iframe
-                key={lesson.id}
-                src={`${lesson.pdf_url}#toolbar=1&navpanes=0&scrollbar=1&view=FitH`}
-                className="absolute inset-0 w-full h-full"
-                title={lesson.title}
-                allow="fullscreen"
-              />
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button
-                onClick={() => window.open(lesson.pdf_url, '_blank')}
-                variant="outline"
-                size="sm"
-                className="text-xs bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
-              >
-                Open in New Tab
-              </Button>
-              <Button
-                onClick={() => {
-                  const link = document.createElement('a')
-                  link.href = lesson.pdf_url || ''
-                  link.download = `${lesson.title}.pdf`
-                  link.click()
-                }}
-                variant="outline"
-                size="sm"
-                className="text-xs bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
-              >
-                Download PDF
-              </Button>
-            </div>
-          </div>
-        )
-
       case 'powerpoint':
-        return (
-          <div className="w-full">
-            {lesson.powerpoint_url?.includes('docs.google.com/presentation') ||
-            lesson.powerpoint_url?.includes('onedrive.live.com') ||
-            lesson.powerpoint_url?.includes('office.com') ? (
-              <div className="relative aspect-video w-full bg-gray-100 rounded-xl overflow-hidden border border-gray-200">
-                <iframe
-                  key={lesson.id}
-                  src={lesson.powerpoint_url.replace('/edit', '/embed').replace('/view', '/embed')}
-                  className="absolute inset-0 w-full h-full"
-                  title={lesson.title}
-                  allowFullScreen
-                  allow="autoplay"
-                />
-              </div>
-            ) : lesson.powerpoint_url?.includes('.ppt') || lesson.powerpoint_url?.includes('.pptx') ? (
-              <div className="relative aspect-video w-full bg-gray-100 rounded-xl overflow-hidden border border-gray-200">
-                <iframe
-                  key={lesson.id}
-                  src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(lesson.powerpoint_url)}`}
-                  className="absolute inset-0 w-full h-full"
-                  title={lesson.title}
-                  allowFullScreen
-                />
-              </div>
-            ) : (
-              <div className="bg-white rounded-xl border-2 border-dashed border-gray-200 p-8 text-center">
-                <p className="text-gray-600 mb-4">PowerPoint preview loading...</p>
-                <Button
-                  onClick={() => window.open(lesson.powerpoint_url, '_blank')}
-                  className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all"
-                >
-                  Open Presentation
-                </Button>
-              </div>
-            )}
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button
-                onClick={() => window.open(lesson.powerpoint_url, '_blank')}
-                variant="outline"
-                size="sm"
-                className="text-xs bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
-              >
-                Open in New Tab
-              </Button>
-              {(lesson.powerpoint_url?.includes('.ppt') || lesson.powerpoint_url?.includes('.pptx')) && (
-                <Button
-                  onClick={() => {
-                    const link = document.createElement('a')
-                    link.href = lesson.powerpoint_url || ''
-                    link.download = `${lesson.title}.pptx`
-                    link.click()
-                  }}
-                  variant="outline"
-                  size="sm"
-                  className="text-xs bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
-                >
-                  Download PowerPoint
-                </Button>
-              )}
-            </div>
-          </div>
-        )
+        return <LessonMedia key={lesson.id} {...lesson} content_type={lesson.content_type} />
 
       case 'text':
       default:
@@ -862,6 +904,30 @@ export default function LessonViewerPage() {
   if (authLoading || loading) {
     return (
       <SabiPageLoader text={authLoading ? 'Checking authentication...' : 'Loading lesson...'} />
+    )
+  }
+
+  if (loadProblem) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-gray-50">
+        <Card role="alert" className="max-w-md w-full bg-white rounded-xl border border-gray-200">
+          <CardHeader className="text-center pb-2">
+            <div className="w-14 h-14 bg-red-600 rounded-xl flex items-center justify-center mx-auto mb-3">
+              <AlertCircle className="w-7 h-7 text-white" />
+            </div>
+            <CardTitle className="text-xl font-medium tracking-tight">This lesson did not open</CardTitle>
+          </CardHeader>
+          <CardContent className="text-center">
+            <p className="text-gray-600 text-sm mb-5">{loadProblem}</p>
+            <Button
+              onClick={fetchLessonData}
+              className="w-full bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all"
+            >
+              Try again
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
     )
   }
 
@@ -925,6 +991,10 @@ export default function LessonViewerPage() {
   const previousLesson = currentIndex > 0 ? lessons[currentIndex - 1] : null
   const nextLesson = currentIndex < lessons.length - 1 ? lessons[currentIndex + 1] : null
 
+  // Nothing left to do but claim the certificate, on the course page.
+  const courseFinished =
+    !!gatingBase && !gatingBase.instructor && !!lesson && !nextLesson && lessons.every((l) => completedLessonIds.has(l.id))
+
   // Global lesson index map (for display numbering)
   const lessonIndexMap = new Map<string, number>()
   lessons.forEach((l, idx) => lessonIndexMap.set(l.id, idx))
@@ -945,8 +1015,10 @@ export default function LessonViewerPage() {
   }
 
   // Instructor quiz card, hoisted so it can render in the sidebar (lg+)
-  // and in the main column on mobile without duplicating the JSX.
-  const quizCard =
+  // and in the main column on mobile without duplicating the JSX. Both are in
+  // the page at once, so each names its own choices: with one name between them
+  // the browser would let only one of the two show what was picked.
+  const renderQuizCard = (place: 'main' | 'side') =>
     quiz && quiz.questions && quiz.questions.length > 0 ? (
               <Card className="bg-white rounded-xl border border-gray-200">
                 <CardHeader className="pb-3">
@@ -994,49 +1066,64 @@ export default function LessonViewerPage() {
                               const questionId = question.id || `q-${index}`
                               return (
                                 <div key={questionId} className="p-3 border border-gray-200 rounded-xl bg-gray-50">
-                                  <p className="font-medium text-sm mb-2">
-                                    {index + 1}. {question.question}
-                                  </p>
-                                  <div className="space-y-2">
-                                    {question.options.map((option, optIndex) => (
-                                      <label
-                                        key={optIndex}
-                                        className={`flex items-start gap-2 p-2 rounded-lg cursor-pointer hover:bg-white transition-colors ${
-                                          selectedAnswers[questionId] === optIndex
-                                            ? 'bg-red-50 border-gray-200 border'
-                                            : 'border border-transparent'
-                                        }`}
-                                      >
-                                        <input
-                                          type="radio"
-                                          name={`question-${questionId}`}
-                                          checked={selectedAnswers[questionId] === optIndex}
-                                          onChange={() => handleAnswerSelect(questionId, optIndex)}
-                                          className="mt-1 text-red-600 focus:ring-red-500"
-                                        />
-                                        <span className="text-sm">{option}</span>
-                                      </label>
-                                    ))}
-                                  </div>
+                                  <fieldset data-question={index} disabled={submitting} className="min-w-0">
+                                    <legend className="font-medium text-sm mb-2">
+                                      {index + 1}. {question.question}
+                                    </legend>
+                                    <div className="space-y-2">
+                                      {question.options.map((option, optIndex) => (
+                                        <label
+                                          key={optIndex}
+                                          className={`flex items-start gap-2 p-2 rounded-lg cursor-pointer hover:bg-white transition-colors ${
+                                            selectedAnswers[questionId] === optIndex
+                                              ? 'bg-red-50 border-gray-200 border'
+                                              : 'border border-transparent'
+                                          }`}
+                                        >
+                                          <input
+                                            type="radio"
+                                            name={`${place}-question-${questionId}`}
+                                            checked={selectedAnswers[questionId] === optIndex}
+                                            onChange={() => handleAnswerSelect(questionId, optIndex)}
+                                            className="mt-1 text-red-600 focus:ring-red-500"
+                                          />
+                                          <span className="text-sm">{option}</span>
+                                        </label>
+                                      ))}
+                                    </div>
+                                  </fieldset>
                                 </div>
                               )
                             })}
                           </div>
 
                           <div className="space-y-2">
+                            {quizMessage && (
+                              <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2">
+                                {quizMessage.text}
+                              </p>
+                            )}
+                            <p role="status" className="sr-only">{submitting ? 'Saving your answers…' : ''}</p>
                             <Button
                               className="w-full bg-green-600 hover:bg-green-700 text-white font-medium text-sm rounded-full ring-1 ring-green-600/50 transition-all disabled:opacity-50"
                               onClick={submitQuiz}
                               size="sm"
-                              disabled={Object.keys(selectedAnswers).length === 0}
+                              disabled={submitting}
                             >
-                              Submit Quiz ({Object.keys(selectedAnswers).length}/{quiz.questions.length})
+                              {submitting
+                                ? 'Saving your answers…'
+                                : quizMessage?.retry
+                                  ? 'Try again'
+                                  : `Submit Quiz (${Object.keys(selectedAnswers).length}/${quiz.questions.length})`}
                             </Button>
                             <Button
                               variant="outline"
+                              disabled={submitting}
                               onClick={() => {
                                 setShowQuiz(false)
                                 setSelectedAnswers({})
+                                setQuizMessage(null)
+                                if (user && lesson) keepQuizDraft(user.id, lesson.id, null)
                               }}
                               className="w-full text-sm bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
                               size="sm"
@@ -1272,29 +1359,39 @@ export default function LessonViewerPage() {
                 <ChevronLeft className="w-4 h-4 mr-1" />
                 Previous
               </Button>
-              <Button
-                onClick={() => nextLesson && navigateToLesson(nextLesson)}
-                disabled={!nextLesson || !!lockMap.get(nextLesson.id)?.locked}
-                title={
-                  nextLesson && lockMap.get(nextLesson.id)?.locked
-                    ? 'Complete this lesson (and pass its quiz) to continue'
-                    : undefined
-                }
-                className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
-              >
-                {nextLesson && lockMap.get(nextLesson.id)?.locked ? (
-                  <Lock className="w-4 h-4 mr-2" />
-                ) : null}
-                Next
-                <ChevronRight className="w-4 h-4 ml-1" />
-              </Button>
+              {courseFinished ? (
+                <Link
+                  href={`/courses/${params.slug}`}
+                  className="inline-flex items-center justify-center h-10 px-4 text-sm bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all"
+                >
+                  <Award className="w-4 h-4 mr-2" />
+                  Get certificate
+                </Link>
+              ) : (
+                <Button
+                  onClick={() => nextLesson && navigateToLesson(nextLesson)}
+                  disabled={!nextLesson || !!lockMap.get(nextLesson.id)?.locked}
+                  title={
+                    nextLesson && lockMap.get(nextLesson.id)?.locked
+                      ? 'Complete this lesson (and pass its quiz) to continue'
+                      : undefined
+                  }
+                  className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
+                >
+                  {nextLesson && lockMap.get(nextLesson.id)?.locked ? (
+                    <Lock className="w-4 h-4 mr-2" />
+                  ) : null}
+                  Next
+                  <ChevronRight className="w-4 h-4 ml-1" />
+                </Button>
+              )}
             </div>
 
             {/* ══════════════════════════════════════════════════════
                  LESSON WORKSPACE - Notes / AI Summary / Ask AI / Practice
                  ══════════════════════════════════════════════════════ */}
             {/* Quiz card on mobile: sidebar is hidden on phones, so surface it here */}
-            {!isQuizLesson && <div className="lg:hidden">{quizCard}</div>}
+            {!isQuizLesson && <div className="lg:hidden">{renderQuizCard('main')}</div>}
             {!isQuizLesson && (
             <Card className="relative overflow-hidden bg-white rounded-xl border border-gray-200">
               <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
@@ -1339,12 +1436,19 @@ export default function LessonViewerPage() {
                     </div>
                     <Textarea
                       value={notesContent}
-                      onChange={(e) => setNotesContent(e.target.value)}
+                      onChange={(e) => {
+                        unsavedNotes.current = e.target.value
+                        if (user && lesson) keepNotesDraft(user.id, lesson.id, e.target.value)
+                        setNotesContent(e.target.value)
+                      }}
                       placeholder="Take notes while learning..."
                       rows={7}
                       className="w-full resize-none text-sm bg-white/70 border-gray-200 focus:border-red-300 focus:ring-red-300 rounded-xl"
                     />
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                      {notesKept && (
+                        <p className="text-xs text-amber-700">You wrote these before. They are not saved yet.</p>
+                      )}
                       <Button
                         onClick={saveNotes}
                         disabled={savingNotes || !notesContent.trim()}
@@ -1390,7 +1494,7 @@ export default function LessonViewerPage() {
           {/* Sidebar */}
           <div className={`${showMobileSidebar ? 'block' : 'hidden'} lg:block lg:col-span-1 space-y-4`}>
             {/* Instructor Quiz Card (shared with the mobile main column) */}
-            {!isQuizLesson && quizCard}
+            {!isQuizLesson && renderQuizCard('side')}
 
             {/* ══════════════════════════════════════════════════════
                  COURSE NAVIGATION (Modules → Lessons)

@@ -20,6 +20,9 @@ export const LESSON_BODY_FIELDS = [
   'powerpoint_url',
 ] as const
 
+/** The same fields, as a column list for reading one opened lesson. */
+export const LESSON_BODY_COLUMNS = 'content, youtube_url, video_url, pdf_url, powerpoint_url'
+
 /** A copy of the lesson with its teaching material removed. */
 export function stripLessonBody<T extends Record<string, unknown>>(lesson: T): T {
   const copy: Record<string, unknown> = { ...lesson }

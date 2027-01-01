@@ -173,6 +173,16 @@ export const RATE_LIMIT_SHARED_READ: RateLimitConfig = {
   windowSeconds: 60,
 }
 
+/**
+ * Lessons opened or quizzes handed in from one address while the sign-in
+ * service is too slow to say who is asking: 300 per minute on each. Several
+ * classes at once, with a retry each.
+ */
+export const RATE_LIMIT_UNCHECKED_CLASS: RateLimitConfig = {
+  limit: 300,
+  windowSeconds: 60,
+}
+
 /** Lenient: 60 requests per minute (read-only endpoints) */
 export const RATE_LIMIT_LENIENT: RateLimitConfig = {
   limit: 60,

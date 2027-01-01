@@ -1,27 +1,77 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { XP_VALUES } from '@/lib/gamification/xp'
-import { canAccessCourseContent } from '@/lib/access/course-tenancy'
+import { needsCover, readCourseCover } from '@/lib/access/course-cover.server'
+import { maySeeCourse } from '@/lib/access/course-open.server'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
 import { isLessonLocked, LESSON_LOCKED_MESSAGE } from '@/lib/access/lesson-open'
+import { classworkPupil } from '@/lib/classwork.server'
+import { quizVersion, readLessonQuiz } from '@/lib/quizzes/sanitize'
+import { QUIZ_CHANGED } from '@/lib/api-refusals'
+import { uuidSchema } from '@/lib/validations'
+import type { Json } from '@/types/supabase'
 
-function parseQuestions(raw: unknown): any[] {
-  let qs = raw
-  if (typeof qs === 'string') {
-    try {
-      qs = JSON.parse(qs)
-    } catch {
-      qs = []
+/**
+ * Work started early, whose failure counts only when its turn comes: call the
+ * result for the value, or to have the failure thrown.
+ */
+function early<T>(work: Promise<T>): Promise<() => T> {
+  return work.then(
+    (value) => () => value,
+    (error) => () => {
+      throw error
     }
-  }
-  return Array.isArray(qs) ? qs : []
+  )
 }
+
+interface GradedAnswer {
+  question_id: string
+  selected_answer: number
+  correct_answer: number
+  is_correct: boolean
+  explanation: string | null
+}
+
+/** What the page is told, whether the attempt was saved just now or the first time it was sent. */
+function graded(score: number, passed: boolean, results: GradedAnswer[]) {
+  return NextResponse.json({
+    score,
+    passed,
+    correctAnswers: results.filter((answer) => answer.is_correct).length,
+    totalQuestions: results.length,
+    results,
+  })
+}
+
+/** The attempt these answers were saved as, if they already were. Only ever this pupil's own, for this lesson. */
+async function savedAttempt(userId: string, lessonId: string, submissionId: string) {
+  const { data } = await supabaseAdmin
+    .from('quiz_attempts')
+    .select('score_percentage, passed, answers')
+    .eq('user_id', userId)
+    .eq('lesson_id', lessonId)
+    .eq('submission_id', submissionId)
+    .maybeSingle()
+  // A failed read is not an answer: the unique index still refuses a second copy.
+  return data && graded(data.score_percentage, data.passed, (data.answers ?? []) as unknown as GradedAnswer[])
+}
+
+/** The database does not have `submission_id` until 20270102_lesson_and_quiz.sql has been run. */
+const hasNoSubmissionColumn = (error: { code?: string } | null) => error?.code === 'PGRST204' || error?.code === '42703'
 
 /**
  * Server-side quiz grading. The browser never sees correct answers before
  * submission and cannot assert `passed` - the score, pass verdict, and the
  * quiz_attempts row (which drives lesson gating and certificates) are all
  * computed and written here with the service role.
+ *
+ * `submissionId` is made by the page for one set of answers and sent again with
+ * every retry of it. On a slow line the answers often arrive and the reply does
+ * not: the retry then gets the first result back, and there is one attempt.
+ *
+ * `version` is the mark of the quiz the answers were chosen from. Answers to
+ * questions that have changed since are not graded. A page opened before this
+ * existed sends none, and is graded as it always was.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -30,50 +80,76 @@ export async function POST(request: NextRequest) {
     if (!token) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const { data: userData, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !userData?.user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-    const userId = userData.user.id
+    const pupil = await classworkPupil(request, token)
+    if ('refusal' in pupil) return pupil.refusal
+    const { userId } = pupil
 
     const body = await request.json()
-    const { lessonId, answers } = body as { lessonId?: string; answers?: Record<string, number> }
+    const { lessonId, answers, submissionId, version } = body as {
+      lessonId?: string
+      answers?: Record<string, number>
+      submissionId?: string
+      version?: string
+    }
     if (!lessonId || !answers || typeof answers !== 'object') {
       return NextResponse.json({ error: 'lessonId and answers required' }, { status: 400 })
     }
+    if (submissionId !== undefined && !uuidSchema.safeParse(submissionId).success) {
+      return NextResponse.json({ error: 'submissionId must be a uuid' }, { status: 400 })
+    }
 
-    const { data: lesson } = await supabaseAdmin
+    const { data: lesson, error: lessonError } = await supabaseAdmin
       .from('lessons')
-      .select('id, course_id')
+      .select(
+        'id, course_id, courses!lessons_course_id_fkey(id, status, instructor_id, institution_id, is_free, price)'
+      )
       .eq('id', lessonId)
-      .single()
-    if (!lesson || !lesson.course_id) {
+      .maybeSingle()
+    // 22P02: the id is not a uuid, so it is nobody's lesson.
+    if (lessonError && lessonError.code !== '22P02') throw new Error(lessonError.message)
+    const course = lesson?.courses
+    if (!lesson?.course_id || !course) {
       return NextResponse.json({ error: 'Lesson not found' }, { status: 404 })
     }
     const courseId = lesson.course_id
-    if (!(await canAccessCourseContent(userId, courseId))) {
+
+    // Read together, answered in order: whoever may not be here is told so
+    // first, whatever the later reads came back with.
+    const cover = needsCover(userId, course) ? readCourseCover(userId, courseId) : null
+    const [mayRead, mayWork, isLocked, readQuiz, alreadySaved] = await Promise.all([
+      early(Promise.resolve(cover).then((known) => maySeeCourse(userId, course, known ?? undefined))),
+      early(canDoCourseWork(userId, courseId, course)),
+      early(isLessonLocked(userId, lessonId, courseId, { course, cover })),
+      early(readLessonQuiz(lessonId)),
+      submissionId ? savedAttempt(userId, lessonId, submissionId) : null,
+    ])
+
+    if (!mayRead()) {
       return NextResponse.json({ error: 'No access to this course' }, { status: 403 })
     }
     // A graded attempt feeds lesson unlocking and the certificate, so it is
     // only recorded for people the lesson page would let in.
-    if (!(await canDoCourseWork(userId, courseId))) {
+    if (!mayWork()) {
       return NextResponse.json({ error: 'Enrol in this course to take its quizzes' }, { status: 403 })
     }
     // Grading returns the correct answers and explanations, and a pass counts
     // towards unlocking and the certificate. A quiz is only graded for a
     // lesson the learner has reached.
-    if (await isLessonLocked(userId, lessonId, courseId)) {
+    if (isLocked()) {
       return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
+    if (alreadySaved) return alreadySaved
 
-    const { data: quizRow } = await supabaseAdmin
-      .from('quizzes')
-      .select('id, pass_percentage, questions')
-      .eq('lesson_id', lessonId)
-      .single()
-    const questions = parseQuestions(quizRow?.questions)
-    if (!quizRow || questions.length === 0) {
+    const quizRow = readQuiz()
+    if (!quizRow) {
       return NextResponse.json({ error: 'No quiz for this lesson' }, { status: 404 })
+    }
+    const questions = quizRow.questions
+    if (version !== undefined && version !== quizVersion(questions)) {
+      return NextResponse.json(
+        { error: 'Your teacher has changed this quiz. Please choose your answers again.', code: QUIZ_CHANGED },
+        { status: 409 }
+      )
     }
 
     // Every question must be answered
@@ -90,7 +166,7 @@ export async function POST(request: NextRequest) {
 
     // Grade
     let correctCount = 0
-    const results = questions.map((q: any, i: number) => {
+    const results: GradedAnswer[] = questions.map((q: any, i: number) => {
       const qid = q.id || `q-${i}`
       const selected = answers[qid]
       const isCorrect = selected === q.correct_answer
@@ -105,16 +181,27 @@ export async function POST(request: NextRequest) {
     })
 
     const score = Math.round((correctCount / questions.length) * 100)
-    const passed = score >= (quizRow.pass_percentage ?? 70)
+    const passed = score >= quizRow.pass_percentage
 
-    const { error: insertError } = await supabaseAdmin.from('quiz_attempts').insert({
+    const attempt = {
       user_id: userId,
       lesson_id: lessonId,
       course_id: courseId,
       score_percentage: score,
       passed,
-      answers: results,
-    })
+      answers: results as unknown as Json,
+    }
+    let { error: insertError } = await supabaseAdmin
+      .from('quiz_attempts')
+      .insert(submissionId ? { ...attempt, submission_id: submissionId } : attempt)
+    if (submissionId && hasNoSubmissionColumn(insertError)) {
+      ;({ error: insertError } = await supabaseAdmin.from('quiz_attempts').insert(attempt))
+    }
+    // The same answers sent twice at the same moment: the other copy was saved first.
+    if (submissionId && insertError?.code === '23505') {
+      const first = await savedAttempt(userId, lessonId, submissionId)
+      if (first) return first
+    }
     if (insertError) {
       console.error('quiz attempt insert failed:', insertError)
       return NextResponse.json({ error: 'Failed to save attempt' }, { status: 500 })
@@ -152,13 +239,7 @@ export async function POST(request: NextRequest) {
         if (error) console.log('streak update skipped:', error.message)
       })
 
-    return NextResponse.json({
-      score,
-      passed,
-      correctAnswers: correctCount,
-      totalQuestions: questions.length,
-      results,
-    })
+    return graded(score, passed, results)
   } catch (error) {
     console.error('quiz grade error:', error)
     return NextResponse.json({ error: 'Failed to grade quiz' }, { status: 500 })

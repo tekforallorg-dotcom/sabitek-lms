@@ -27,6 +27,10 @@
  * decides what may be read. A few GET handlers also record something small
  * (a read receipt, an XP sync); those go on too. Refusing them would take a
  * pupil's dashboard away whenever the sign-in service is slow.
+ *
+ * Opening a lesson and handing in a quiz keep the rule another way: their
+ * handlers count the pupil themselves (lib/classwork.server.ts), so a slow
+ * check here lets them through and the pupil still has one allowance.
  */
 import {
   rateLimit,
@@ -37,6 +41,7 @@ import {
   RATE_LIMIT_SHARED_READ,
   RATE_LIMIT_STANDARD,
   RATE_LIMIT_STRICT,
+  RATE_LIMIT_UNCHECKED_CLASS,
   type RateLimitConfig,
 } from '@/lib/rate-limit'
 
@@ -54,9 +59,10 @@ export type Caller =
    * trying again. `held` marks the two cases where even reads are held to the
    * tight allowance: a header the limiter declined to read (two token-shaped
    * values, or far too long), and an address that has used up its allowance of
-   * refused tokens for the minute.
+   * refused tokens for the minute. `slow` marks a token nobody has spoken
+   * against: the sign-in service was not asked, or has not answered.
    */
-  | { kind: 'unverified'; key: string; retryAt?: number; held?: boolean }
+  | { kind: 'unverified'; key: string; retryAt?: number; held?: boolean; slow?: boolean }
 
 /**
  * Tokens the sign-in service may REFUSE for one address per minute, for each
@@ -281,10 +287,10 @@ export function createCallerResolver(deps: CallerResolverDeps) {
     if (spent && spent.count >= VERIFY_BUDGET.limit) return { ...unverified, retryAt: spent.resetAt, held: true }
     // The sign-in service has not been answering for this address: back off for a few seconds.
     const silent = windowOf(`verify-unanswered:${lane}`)
-    if (silent && silent.count >= VERIFY_UNANSWERED.limit) return { ...unverified, retryAt: silent.resetAt, held: true }
+    if (silent && silent.count >= VERIFY_UNANSWERED.limit) return { ...unverified, retryAt: silent.resetAt, held: true, slow: true }
     // Too many checks running already, for the whole server or for this address.
-    if (inFlight.size >= MAX_CHECKS_RUNNING) return { ...unverified, held: true }
-    if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return { ...unverified, held: true }
+    if (inFlight.size >= MAX_CHECKS_RUNNING) return { ...unverified, held: true, slow: true }
+    if ((running.get(lane) ?? 0) >= MAX_CHECKS_PER_ADDRESS) return { ...unverified, held: true, slow: true }
     return null
   }
 
@@ -330,7 +336,7 @@ export function createCallerResolver(deps: CallerResolverDeps) {
 
     // No answer. If this lane is being held (it may have been all along: this request
     // may have joined a check another kind of call started), the request is held too.
-    if (userId === undefined) return holdOn(lane, unverified) ?? unverified
+    if (userId === undefined) return { ...(holdOn(lane, unverified) ?? unverified), slow: true }
     if (userId === null) return refused
     // The token ran out (by more than the allowance for clock differences) while
     // it was being checked: the answer is already stale.
@@ -396,6 +402,14 @@ export function isAddressOnly(pathname: string, method: string): boolean {
   }
   return false
 }
+
+/**
+ * Opening a lesson and handing in a quiz. Their handlers confirm the pupil and
+ * count them there as well (`classworkPupil` in lib/classwork.server.ts), which
+ * is what lets these two through while the check here is slow. A route may only
+ * be added together with that call.
+ */
+const COUNTED_BY_HANDLER = ['/api/learner/lesson-data', '/api/quizzes/grade']
 
 /** Signed-out calls that only ask a question, though they are sent as POST. */
 const READ_ONLY_POSTS = ['/api/auth/signup-check']
@@ -483,6 +497,18 @@ export async function decideRequest(
   }
 
   const allowance = rateLimitFor(pathname, method, caller.kind)!
+
+  // A slow check is no reason to lose a pupil's answers or send them out of a
+  // lesson. The address has a bounded allowance for these, so a flood of tokens
+  // nobody can check still ends here. (Lesson reads that are not being held go
+  // on below, under the allowance a whole school shares.)
+  if (
+    caller.kind === 'unverified' && caller.slow &&
+    COUNTED_BY_HANDLER.includes(pathname) && (allowance.needsIdentity || caller.held)
+  ) {
+    const { success, ...count } = rateLimit(`${caller.key}:${pathname}:unchecked`, RATE_LIMIT_UNCHECKED_CLASS)
+    return success ? { allowed: true, ...count } : { allowed: false, limit: count.limit, resetAt: count.resetAt }
+  }
 
   // A token that looks real but could not be checked. The handler may well
   // accept it, so counting this request by address would give that person a

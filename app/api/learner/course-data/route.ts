@@ -50,9 +50,11 @@ export async function GET(request: NextRequest) {
       .from('courses')
       .select('*, instructor:users!courses_instructor_id_fkey(full_name)')
       .eq('slug', courseSlug)
-      .single()
+      .maybeSingle()
 
-    if (courseError || !course) {
+    // Not being able to look is not the same as there being no such course.
+    if (courseError) throw new Error(courseError.message)
+    if (!course) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
@@ -77,6 +79,7 @@ export async function GET(request: NextRequest) {
         .order('order_index', { ascending: true }),
     ])
 
+    if (lessonsRes.error || modulesRes.error) throw new Error((lessonsRes.error ?? modulesRes.error)!.message)
     const lessons = lessonsRes.data || []
     const modules = modulesRes.data || []
     const lessonIds = lessons.map((l) => l.id)
@@ -109,21 +112,19 @@ export async function GET(request: NextRequest) {
     // Program sequencing augmentation, identical to /api/courses/[id]/access.
     let accessResult: AccessResult = accessRaw as AccessResult
     if (accessResult?.accessType === 'cohort_sponsored') {
-      try {
-        const lock = await getProgramLockForCourse(userId, course.id)
-        if (lock.locked) {
-          accessResult = {
-            ...accessResult,
-            hasAccess: false,
-            accessType: 'sequence_locked',
-            blocking: lock.blocking,
-          }
+      // Not known is neither open nor locked: a failed read fails the request.
+      const lock = await getProgramLockForCourse(userId, course.id)
+      if (lock.locked) {
+        accessResult = {
+          ...accessResult,
+          hasAccess: false,
+          accessType: 'sequence_locked',
+          blocking: lock.blocking,
         }
-      } catch {
-        // Fail open: never lock a learner out on transient errors.
       }
     }
 
+    if (enrollmentRes.error) throw new Error(enrollmentRes.error.message)
     const isEnrolled = !!enrollmentRes.data
 
     let completedLessonIds: string[] = []
@@ -145,6 +146,10 @@ export async function GET(request: NextRequest) {
           .eq('user_id', userId)
           .in('lesson_id', lessonIds),
       ])
+
+      // Without these, work that is done would look undone.
+      const unread = progressRes.error ?? quizzesRes.error ?? attemptsRes.error
+      if (unread) throw new Error(unread.message)
 
       completedLessonIds = (progressRes.data || []).map((p) => p.lesson_id)
       quizLessonIds = (quizzesRes.data || [])

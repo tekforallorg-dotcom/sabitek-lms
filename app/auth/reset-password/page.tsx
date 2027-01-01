@@ -1,7 +1,9 @@
 'use client'
-import { useState, useEffect, Suspense } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
+import { enter } from '@/lib/enter'
+import { beginReset, leave } from '@/lib/leave'
+import { RESET_PAGE, forgetRecoveryLink, recoveryLink } from '@/lib/recovery-link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -9,9 +11,69 @@ import Link from 'next/link'
 import { Sparkles, Lock, Eye, EyeOff, CheckCircle, AlertCircle, Shield, KeyRound, ArrowRight } from 'lucide-react'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 
-function ResetPasswordForm() {
-  const router = useRouter()
-  const searchParams = useSearchParams()
+const LINK = `${RESET_PAGE}/link`
+
+/** Why the link cannot be used, and what to do about it. */
+const WHY = {
+  none: 'To choose a new password, ask for a link. We send it to your email.',
+  expired: 'This link has been used already, or it is too old. Please ask for a new one.',
+  other_browser: 'This link only works in the browser where you asked for it. Ask for a new link here, then open that one here too.',
+  unsupported: 'This kind of link does not work here. Please ask for a new one.',
+  other_link: 'Another password link was opened in this browser after this one, so this page was closed. This password was not changed. To change it, please ask for a new link.',
+  busy: 'We could not check your link just now. Your link is still good. Please try again in a moment.',
+}
+type Why = keyof typeof WHY
+
+/** Whose password it is, from the link and never from who is signed in here, and which reset. */
+interface Opened {
+  email: string
+  id: string
+}
+
+async function checkLink(): Promise<Opened | { why: Why }> {
+  const { link, problem, fresh } = recoveryLink()
+  if (problem) return { why: problem }
+  try {
+    if (!link) {
+      const res = await fetch(LINK, { cache: 'no-store' })
+      const answer = await res.json()
+      return res.ok ? answer : { why: answer.error === 'expired' ? 'none' : 'busy' }
+    }
+    // Loaded again before the first answer came: the link is spent, and what it
+    // gave is on its way. `keepalive` lets that first request finish.
+    const waits = fresh ? [0] : [0, 1000, 2500]
+    beginReset()
+    let why: Why = 'busy'
+    for (const wait of waits) {
+      await new Promise((resolve) => setTimeout(resolve, wait))
+      const res = await fetch(LINK, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(link),
+      })
+      const answer = await res.json()
+      if (res.ok) {
+        forgetRecoveryLink()
+        return answer
+      }
+      why = answer.error in WHY ? answer.error : 'busy'
+      if (why !== 'expired') break
+    }
+    // Still good when nobody could be asked; kept for another try.
+    if (why !== 'busy') forgetRecoveryLink()
+    return { why }
+  } catch {
+    return { why: 'busy' }
+  }
+}
+
+const forgetLink = () => fetch(LINK, { method: 'DELETE', keepalive: true }).catch(() => undefined)
+
+/** A link works once, so it is sent once, however often the page is drawn. */
+let checking: ReturnType<typeof checkLink> | null = null
+
+export default function ResetPasswordPage() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -19,167 +81,81 @@ function ResetPasswordForm() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
-  const [hasSession, setHasSession] = useState(false)
-  const [checkingSession, setCheckingSession] = useState(true)
+  const [opened, setOpened] = useState<Opened | null>(null)
+  const [why, setWhy] = useState<Why | null>(null)
 
-  // Simple session check - no token verification here
+  const check = useCallback(async () => {
+    setWhy(null)
+    const answer = await (checking ??= checkLink())
+    if ('why' in answer) setWhy(answer.why)
+    else setOpened(answer)
+  }, [])
+
   useEffect(() => {
-    let mounted = true
+    // Next keeps its own copy of the address; this takes the link out of that too.
+    window.history.replaceState(null, '', RESET_PAGE)
+    void check()
+  }, [check])
 
-    const checkSession = async () => {
-      try {
-        console.log('[RESET] Checking for active session...')
-        console.log('[RESET] Current hash:', window.location.hash)
-
-        // If hash contains session tokens, manually set the session
-        if (window.location.hash.includes('access_token')) {
-          console.log('[RESET] Hash tokens detected, manually setting session...')
-
-          const hashParams = new URLSearchParams(window.location.hash.substring(1))
-          const access_token = hashParams.get('access_token')
-          const refresh_token = hashParams.get('refresh_token')
-
-          if (access_token && refresh_token) {
-            try {
-              const { data, error } = await supabase.auth.setSession({
-                access_token,
-                refresh_token
-              })
-
-              if (error) {
-                console.error('[RESET] Failed to set session from hash:', error)
-              } else {
-                console.log('[RESET] Session set from hash for:', data.session?.user?.email)
-
-                // Clear the hash from URL for security
-                window.history.replaceState(null, '', window.location.pathname + window.location.search)
-
-                if (mounted) {
-                  setHasSession(true)
-                  setCheckingSession(false)
-                }
-                return
-              }
-            } catch (err) {
-              console.error('[RESET] Error setting session from hash:', err)
-            }
-          }
-        }
-
-        // Otherwise check for existing session
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession()
-
-        if (sessionError) {
-          console.error('[RESET] Session error:', sessionError)
-        }
-
-        if (mounted) {
-          if (session?.user) {
-            console.log('[RESET] Active session found for:', session.user.email)
-            setHasSession(true)
-            setCheckingSession(false)
-          } else {
-            console.log('[RESET] No active session')
-            setHasSession(false)
-
-            // Check for error messages from confirm route
-            const message = searchParams.get('message')
-            if (message === 'invalid-or-expired-link') {
-              setError('This reset link is invalid or has expired. Please request a new one.')
-            } else if (message) {
-              setError('Unable to verify reset link. Please request a new one.')
-            } else {
-              setError('No active reset session. Please request a password reset link.')
-            }
-            setCheckingSession(false)
-          }
-        }
-      } catch (err) {
-        console.error('[RESET] Unexpected error checking session:', err)
-        if (mounted) {
-          setHasSession(false)
-          setError('An error occurred. Please try again.')
-          setCheckingSession(false)
-        }
-      }
-    }
-
-    checkSession()
-
-    // Listen for auth state changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      console.log('[RESET] Auth event:', event)
-      if (mounted) {
-        if (session?.user) {
-          console.log('[RESET] Session established via auth event')
-          setHasSession(true)
-          setCheckingSession(false)
-        } else if (event === 'SIGNED_OUT') {
-          setHasSession(false)
-        }
-      }
-    })
-
-    return () => {
-      mounted = false
-      subscription.unsubscribe()
-    }
-  }, [searchParams])
+  const tryAgain = () => {
+    checking = null
+    void check()
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
 
     if (password !== confirmPassword) {
-      setError('Passwords do not match')
+      setError('The two passwords are not the same.')
       return
     }
 
     if (password.length < 6) {
-      setError('Password must be at least 6 characters')
+      setError('Use at least 6 letters or numbers.')
       return
     }
 
     setLoading(true)
 
     try {
-      console.log('[RESET] Updating password...')
-
-      const { error: updateError } = await supabase.auth.updateUser({
-        password: password
+      const res = await fetch(LINK, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password, id: opened?.id }),
       })
-
-      if (updateError) {
-        console.error('[RESET] Password update failed:', updateError)
-        setError(updateError.message)
+      if (!res.ok) {
+        const { error: problem } = await res.json()
+        if (problem === 'expired' || problem === 'other_link') {
+          setOpened(null)
+          setPassword('')
+          setConfirmPassword('')
+          setWhy(problem)
+        } else if (problem === 'weak') setError('That password is too easy to guess. Please choose a longer one.')
+        else setError('Your password was not changed. Please try again.')
         setLoading(false)
         return
       }
 
-      console.log('[RESET] Password updated successfully')
       setSuccess(true)
-      setLoading(false)
-
-      // Redirect to login after 2 seconds
-      setTimeout(() => {
-        router.push('/auth/login?message=password-updated')
-      }, 2000)
-    } catch (err: any) {
-      console.error('[RESET] Unexpected error:', err)
-      setError('An error occurred. Please try again.')
+      // Signed out everywhere by the change itself. This is for this computer,
+      // where somebody else may still have been signed in.
+      await leave(() => supabase.auth.signOut({ scope: 'local' }))
+      setTimeout(() => enter('/auth/login'), 2000)
+    } catch {
+      setError('We could not reach Sabitek. Please check your internet and try again.')
       setLoading(false)
     }
   }
 
-  // Show loading state while checking session
-  if (checkingSession) {
+  if (!opened && !why) {
     return (
-      <SabiPageLoader text="Verifying session..." />
+      <SabiPageLoader text="Checking your link..." />
     )
   }
 
-  // Show error if no valid session
-  if (!hasSession) {
+  // No link that can be used
+  if (why) {
     return (
       <div className="min-h-screen flex">
         {/* Left Side - Hero */}
@@ -191,14 +167,14 @@ function ResetPasswordForm() {
             </Link>
 
             <h2 className="text-4xl xl:text-5xl font-medium text-white mb-6 leading-tight">
-              Link<br />
+              New<br />
               <span className="text-red-600">
-                Expired
+                Password
               </span>
             </h2>
 
             <p className="text-gray-400 text-lg max-w-md">
-              Password reset links are time-sensitive for your security. Request a new link to continue.
+              The link in your email works once, and only for a short time. That keeps your account safe.
             </p>
           </div>
         </div>
@@ -212,21 +188,27 @@ function ResetPasswordForm() {
                 <div className="mx-auto w-16 h-16 bg-red-100 rounded-xl flex items-center justify-center">
                   <AlertCircle className="w-8 h-8 text-red-600" />
                 </div>
-                <CardTitle className="text-2xl font-medium text-gray-900">Invalid Reset Link</CardTitle>
-                <CardDescription className="text-gray-600">
-                  {error || 'This password reset link is invalid or has expired.'}
+                <CardTitle className="text-2xl font-medium text-gray-900">{why === 'none' ? 'Choose a new password' : why === 'busy' ? 'Please try again' : why === 'other_link' ? 'This page was closed' : 'This link does not work'}</CardTitle>
+                <CardDescription role="alert" className="text-gray-600">
+                  {WHY[why]}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 px-6 pb-8">
-                <Link href="/auth/forgot-password" className="block">
-                  <Button className="w-full h-12 bg-red-600 hover:bg-red-700 text-white rounded-xl shadow-sm">
-                    Request New Reset Link
-                    <ArrowRight className="w-4 h-4 ml-2" />
+                {why === 'busy' ? (
+                  <Button onClick={tryAgain} className="w-full h-12 bg-red-600 hover:bg-red-700 text-white rounded-xl shadow-sm">
+                    Try again
                   </Button>
-                </Link>
+                ) : (
+                  <Link href="/auth/forgot-password" className="block">
+                    <Button className="w-full h-12 bg-red-600 hover:bg-red-700 text-white rounded-xl shadow-sm">
+                      Ask for a new link
+                      <ArrowRight className="w-4 h-4 ml-2" />
+                    </Button>
+                  </Link>
+                )}
                 <Link href="/auth/login" className="block">
                   <Button variant="outline" className="w-full h-12 rounded-xl border-gray-200 hover:bg-gray-50">
-                    Back to Login
+                    Back to sign in
                   </Button>
                 </Link>
               </CardContent>
@@ -257,7 +239,7 @@ function ResetPasswordForm() {
             </h2>
 
             <p className="text-gray-400 text-lg max-w-md">
-              Your password has been successfully changed. You can now log in with your new credentials.
+              Your password has been successfully changed. Sign in with your new password.
             </p>
           </div>
         </div>
@@ -273,13 +255,12 @@ function ResetPasswordForm() {
                 </div>
                 <CardTitle className="text-2xl font-medium text-gray-900">Password Updated!</CardTitle>
                 <CardDescription className="text-gray-600">
-                  Your password has been successfully updated.<br />
-                  Redirecting to login...
+                  Sign in with it now. Every other computer and phone has been signed out.
                 </CardDescription>
               </CardHeader>
               <CardContent className="px-6 pb-8">
                 <div className="flex justify-center">
-                  <SabiLoader text="Redirecting..." size="md" />
+                  <SabiLoader text="Opening sign in..." size="md" />
                 </div>
               </CardContent>
             </Card>
@@ -355,13 +336,14 @@ function ResetPasswordForm() {
               </div>
               <CardTitle className="text-2xl font-medium text-gray-900">Reset Your Password</CardTitle>
               <CardDescription className="text-gray-600">
-                Enter your new password below
+                You are changing the password for<br />
+                <strong className="font-medium text-gray-900 break-all">{opened?.email}</strong>
               </CardDescription>
             </CardHeader>
             <CardContent className="px-6 pb-8">
               <form onSubmit={handleSubmit} className="space-y-5">
                 {error && (
-                  <div className="bg-red-50 border border-red-100 text-red-600 px-4 py-3 rounded-xl text-sm flex items-center gap-2">
+                  <div role="alert" className="bg-red-50 border border-red-100 text-red-600 px-4 py-3 rounded-xl text-sm flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 flex-shrink-0" />
                     {error}
                   </div>
@@ -375,6 +357,7 @@ function ResetPasswordForm() {
                     <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                     <Input
                       id="password"
+                      autoComplete="new-password"
                       type={showPassword ? 'text' : 'password'}
                       placeholder="Enter new password"
                       value={password}
@@ -387,6 +370,7 @@ function ResetPasswordForm() {
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                     >
                       {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
@@ -402,6 +386,7 @@ function ResetPasswordForm() {
                     <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                     <Input
                       id="confirmPassword"
+                      autoComplete="new-password"
                       type={showConfirmPassword ? 'text' : 'password'}
                       placeholder="Confirm new password"
                       value={confirmPassword}
@@ -414,6 +399,7 @@ function ResetPasswordForm() {
                     <button
                       type="button"
                       onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                      aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                     >
                       {showConfirmPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
@@ -435,21 +421,25 @@ function ResetPasswordForm() {
                     'Update Password'
                   )}
                 </Button>
+
+                <p className="text-center text-sm text-gray-600">
+                  Not your account?{' '}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await forgetLink()
+                      enter('/auth/login')
+                    }}
+                    className="text-red-600 hover:text-red-700 cursor-pointer"
+                  >
+                    Go to sign in
+                  </button>
+                </p>
               </form>
             </CardContent>
           </Card>
         </div>
       </div>
     </div>
-  )
-}
-
-export default function ResetPasswordPage() {
-  return (
-    <Suspense fallback={
-      <SabiPageLoader text="Loading..." />
-    }>
-      <ResetPasswordForm />
-    </Suspense>
   )
 }

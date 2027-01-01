@@ -6,6 +6,8 @@ import { DashboardCrumb } from '@/components/auth/StaffRole'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import { answerOf, askServer } from '@/lib/ask-server'
 import { toast } from '@/components/ui/toast'
 import {
   Building2,
@@ -17,7 +19,6 @@ import {
   UsersRound,
   BarChart3,
   AlertCircle,
-  RefreshCw,
   Download,
   type LucideIcon,
 } from 'lucide-react'
@@ -72,39 +73,30 @@ export default function InstitutionReportsPage() {
   const [totals, setTotals] = useState<Totals | null>(null)
   const [cohorts, setCohorts] = useState<CohortReport[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [problem, setProblem] = useState<'connection' | 'no-school' | 'not-allowed' | null>(null)
 
-  const load = async () => {
-    try {
-      setLoading(true)
-      setError(null)
-
+  // `again`: somebody pressed Try again, so nothing that is on hand will do.
+  const load = async (again = false) => {
+    setLoading(true)
+    setProblem(null)
+    const membership = await answerOf<{ institution_id: string }>(async () => {
       const { data: { session } } = await supabase.auth.getSession()
-      if (!session) return
-
-      const h = { Authorization: `Bearer ${session.access_token}` }
-      const m = await fetchMyMembership(session.access_token)
-      if (!m.ok) return
-
-      const mJson = await m.json()
-      const membership = mJson.data || mJson
-      const instId = membership.institution_id as string
-
-      const res = await fetch(`/api/institutions/${instId}/reports`, { headers: h })
-      if (!res.ok) {
-        setError('We could not load your reports. Please try again.')
-        return
-      }
-
-      const json = await res.json()
-      const payload = json.data || json
-      setTotals(payload.totals || null)
-      setCohorts(payload.cohorts || [])
-    } catch {
-      setError('Something went wrong loading your reports.')
-    } finally {
-      setLoading(false)
+      return session && fetchMyMembership(session.access_token, { fresh: again })
+    })
+    if (membership.kind !== 'ok') {
+      setProblem(membership.kind === 'not-found' ? 'no-school' : 'connection')
+      return setLoading(false)
     }
+    const report = await askServer<{ totals: Totals; cohorts: CohortReport[] }>(
+      `/api/institutions/${membership.data.institution_id}/reports`
+    )
+    if (report.kind === 'ok') {
+      setTotals(report.data.totals || null)
+      setCohorts(report.data.cohorts || [])
+    } else {
+      setProblem(report.kind === 'failed' && report.status === 403 ? 'not-allowed' : 'connection')
+    }
+    setLoading(false)
   }
 
   useEffect(() => {
@@ -116,7 +108,7 @@ export default function InstitutionReportsPage() {
     [cohorts]
   )
 
-  const canExport = !loading && !error && !!totals && cohorts.length > 0
+  const canExport = !loading && !problem && !!totals && cohorts.length > 0
 
   const handleExport = () => {
     if (!canExport || !totals) return
@@ -247,24 +239,19 @@ export default function InstitutionReportsPage() {
       </div>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {error ? (
+        {problem === 'connection' ? (
+          <ConnectionProblem inPage title="We could not load your reports." onRetry={() => load(true)} />
+        ) : problem ? (
           <div className={`${cardClass} p-8 text-center max-w-md mx-auto`}>
             <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
             <div className="w-14 h-14 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center mx-auto mb-4">
               <AlertCircle className="w-7 h-7 text-red-500" />
             </div>
-            <h2 className="text-lg font-medium tracking-tight text-gray-900 mb-1">
-              Couldn&apos;t load <span className="font-serif italic text-red-600">reports</span>
-            </h2>
-            <p className="text-sm text-gray-600 mb-5">{error}</p>
-            <button
-              type="button"
-              onClick={load}
-              className="relative overflow-hidden inline-flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white font-medium text-sm rounded-full px-5 py-3 ring-1 ring-red-600/50 transition-all cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Try again
-            </button>
+            <p className="text-base text-gray-600">
+              {problem === 'no-school'
+                ? "You are not on a school's team. Ask your school to invite you."
+                : 'Your role at this school does not include reports. Ask your school admin if you need them.'}
+            </p>
           </div>
         ) : (
           <>

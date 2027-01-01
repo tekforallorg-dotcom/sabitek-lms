@@ -1,0 +1,165 @@
+import { NextRequest } from 'next/server'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HISTORY_CHARS, recentMessages } from '@/lib/ai/history'
+import { initialsOf, publicCertificate } from '@/lib/public-certificate'
+import { fake, fakeClient, resetFake } from './fake-supabase'
+
+vi.stubEnv('RESEND_API_KEY', 'made-up')
+afterAll(() => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
+
+/* ── SabiBot ── */
+
+const asked = vi.hoisted(() => [] as { system: string; messages: { role: string; content: string }[] }[])
+const answerIs = vi.hoisted(() => ({ text: 'Light makes sugar.' }))
+const written = vi.hoisted(() => [] as Record<string, string>[])
+vi.mock('@/lib/supabase-admin', () => ({
+  supabaseAdmin: {
+    ...fakeClient,
+    from: (table: string) =>
+      Object.assign(fakeClient.from(table), {
+        update: () => ({ eq: async () => ({ error: null }) }),
+        upsert: async (row: Record<string, string>) => (written.push(row), { error: null }),
+      }),
+  },
+}))
+vi.mock('@/lib/api-auth', () => ({ getRequestUser: async () => ({ id: fake.userId }) }))
+vi.mock('@/lib/access/course-tenancy', () => ({ canAccessCourseContent: async () => true }))
+vi.mock('@/lib/access/course-entitlement', () => ({ canDoCourseWork: async () => true }))
+vi.mock('@/lib/access/lesson-open', () => ({ isLessonLocked: async () => false }))
+vi.mock('@/lib/access/catalogue.server', () => ({
+  catalogueFor: async () => ({ courses: [{ title: 'Only at our school', slug: 'ours' }] }),
+}))
+vi.mock('@/lib/ai', async (original) => ({
+  ...(await original<object>()),
+  checkAIQuota: async () => ({ ok: true }),
+  recordAIUsage: async () => {},
+  openChatStream: async (input: (typeof asked)[number]) => {
+    asked.push(input)
+    return { model: 'm', response: new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answerIs.text } }] })}\n\ndata: [DONE]\n\n`) }
+  },
+}))
+
+const PERSONAL = { insights: [{ insight_type: 'topic_struggle', insight_content: 'fractions' }], uncelebrated_milestones: [] }
+const ask = async (messages: unknown[], lessonId: string | null = 'light') => {
+  const { POST } = await import('@/app/api/sabibot/route')
+  const answer = await POST(new NextRequest('http://sabitek.test/api/sabibot', { method: 'POST', headers: { authorization: 'Bearer t' }, body: JSON.stringify({ messages, lessonId }) }))
+  return answer.text()
+}
+const user = (content: string) => ({ role: 'user', content })
+
+describe('SabiBot: nothing is kept for the next pupil', () => {
+  const touched: string[] = []
+  beforeEach(() => {
+    resetFake()
+    asked.length = written.length = touched.length = 0
+    fake.userId = 'ada'
+    fake.afterRead = (table) => void touched.push(table)
+    fake.tables = {
+      users: [{ id: 'ada', full_name: 'Adaeze Obi', role: 'learner' }],
+      lessons: [{ id: 'light', title: 'Light', content: 'Plants eat light.', course_id: 'bio' }],
+      qa_cache: [{ id: 1, lesson_id: 'light', lang: 'english', question_hash: 'any', answer: 'FROM ANOTHER PUPIL' }],
+    }
+    vi.stubGlobal('fetch', async (url: string) => Response.json(String(url).endsWith('/memory') ? PERSONAL : {}))
+  })
+
+  it('a question on a lesson is asked afresh every time, and neither it nor the answer is stored', async () => {
+    const question = 'My friend Chidi has sickle cell, can he do this lesson?'
+    for (let i = 0; i < 2; i++) expect(await ask([user(question)])).toContain('Light makes sugar.')
+    expect(asked).toHaveLength(2)
+    expect(asked[0].system).toContain('Plants eat light.')
+    expect(asked[0].system).toContain('Adaeze')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(written).toEqual([])
+    expect(touched).not.toContain('qa_cache')
+  })
+})
+
+describe('SabiBot: how much of a talk is sent on', () => {
+  it('never more than the limit, newest kept', () => {
+    const long = Array.from({ length: 30 }, (_, i) => user(`${i} ${'x'.repeat(5000)}`))
+    const sent = recentMessages(long)
+    expect(sent.reduce((sum, m) => sum + m.content.length, 0)).toBeLessThanOrEqual(HISTORY_CHARS)
+    expect(sent.at(-1)!.content.startsWith('29 ')).toBe(true)
+    expect(recentMessages([user('a'), user('y'.repeat(1_000_000))])).toEqual([user('y'.repeat(HISTORY_CHARS))])
+    expect(recentMessages(Array.from({ length: 30 }, () => user('hi')))).toHaveLength(8)
+  })
+  it('odd messages do not break it', () => {
+    expect(recentMessages([null, { role: 'system', content: { a: 1 } }, 'text'])).toHaveLength(3)
+    expect(recentMessages([])).toEqual([])
+  })
+})
+
+/* ── Certificates ── */
+
+describe('a public certificate', () => {
+  it('initials, whatever the name looks like', () => {
+    expect(initialsOf('Ada Obi')).toBe('A. O.')
+    expect(initialsOf('  ọlámidé  Adéyẹmí-Ọkáfọ̀r ')).toBe('Ọ. A. Ọ.')
+    expect([initialsOf(''), initialsOf(null), initialsOf('123')]).toEqual(['', '', ''])
+  })
+  it('a programme one names the school that ran it', () => {
+    const row = { certificate_number: 'P', kind: 'program', issued_at: 'then', verify_token: 's', user: [{ full_name: 'Ada Obi' }], program: [{ name: 'AI', institution: [{ name: 'FGC' }] }], course: null }
+    expect(publicCertificate(row, null)).toMatchObject({ title: 'AI', issued_by: 'FGC', holder: 'A. O.', named: false })
+    expect(publicCertificate(row, 's')).toMatchObject({ holder: 'Ada Obi', instructor: null })
+  })
+  it('previews in chat apps never have the full name', async () => {
+    resetFake()
+    fake.tables.certificates = [{ certificate_number: 'B', kind: 'course', issued_at: 'then', verify_token: 's', user_id: 'ada', grade_percentage: 91, course: { title: 'Biology' } }]
+    fake.tables.users = [{ id: 'ada', full_name: 'Ada Obi' }]
+    const { generateMetadata } = await import('@/app/verify/[certificateNumber]/layout')
+    const said = await generateMetadata({ params: Promise.resolve({ certificateNumber: 'B' }) })
+    expect(said.title).toBe('Biology certificate | Verified on Sabitek')
+    expect(JSON.stringify(said)).not.toMatch(/Ada|Obi|91/)
+    expect(said.robots).toEqual({ index: false })
+  })
+})
+
+/* ── The contact form ── */
+
+describe('the contact form', () => {
+  const LETTER = { name: 'Mrs Obi', email: 'obi@home.test', subject: 'School support', message: 'My daughter Ada is being bullied.' }
+  const send = async (body: unknown, provider: () => Promise<Response>) => {
+    const mailed: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+      mailed.push(JSON.parse(String(init.body)))
+      return provider()
+    })
+    const said = (['log', 'error', 'warn', 'info'] as const).map((how) => vi.spyOn(console, how).mockImplementation(() => {}))
+    const { POST } = await import('@/app/api/contact/route')
+    const answer = await POST(new NextRequest('http://sabitek.test/api/contact', { method: 'POST', body: JSON.stringify(body) }))
+    const logs = JSON.stringify(said.flatMap((spy) => spy.mock.calls))
+    said.forEach((spy) => spy.mockRestore())
+    return { status: answer.status, mailed, logs }
+  }
+
+  it('"sent" only when the mail provider took it', async () => {
+    const good = await send(LETTER, async () => Response.json({ id: '1' }))
+    expect(good.status).toBe(200)
+    expect(good.mailed[0]).toMatchObject({ to: 'impact@tekforall.org', reply_to: 'obi@home.test', text: expect.stringContaining(LETTER.message) })
+    for (const provider of [
+      async () => Response.json({ name: 'validation_error', message: `bad address obi@home.test` }, { status: 422 }),
+      async () => { throw new Error('offline') },
+    ]) {
+      const bad = await send(LETTER, provider)
+      expect(bad.status).toBe(502)
+      expect(bad.logs).not.toMatch(/Obi|obi@|daughter/)
+    }
+    expect(good.logs).toBe('[]')
+  })
+
+  it('without a mail key nothing is said to be sent', async () => {
+    vi.stubEnv('RESEND_API_KEY', '')
+    expect((await send(LETTER, async () => Response.json({ id: '1' }))).status).toBe(502)
+    vi.stubEnv('RESEND_API_KEY', 'made-up')
+  })
+
+  it('asks for an address that can be answered, and for every field', async () => {
+    for (const wrong of [{ ...LETTER, email: 'obi' }, { ...LETTER, email: 'a@b.c, d@e.f' }, { ...LETTER, message: ' ' }, { ...LETTER, name: 7 }, null]) {
+      const answer = await send(wrong, async () => Response.json({ id: '1' }))
+      expect([answer.status, answer.mailed.length]).toEqual([400, 0])
+    }
+  })
+})

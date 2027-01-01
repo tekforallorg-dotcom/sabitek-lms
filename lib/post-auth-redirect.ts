@@ -11,7 +11,7 @@
  * gone by then. It expires after a day and is used once.
  */
 
-const KEY = 'sabitek:return-to'
+export const RETURN_KEY = 'sabitek:return-to'
 const MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 /**
@@ -39,7 +39,7 @@ export function rememberReturnPath(value: string | null | undefined): void {
   const path = safeReturnPath(value)
   if (!path) return
   try {
-    window.localStorage.setItem(KEY, JSON.stringify({ path, at: Date.now() }))
+    window.localStorage.setItem(RETURN_KEY, JSON.stringify({ path, at: Date.now() }))
   } catch {
     // Storage can be unavailable (private mode); the person lands on their home page.
   }
@@ -48,9 +48,9 @@ export function rememberReturnPath(value: string | null | undefined): void {
 /** The remembered path, if there is a fresh one. Reading it clears it. */
 export function takeReturnPath(now: number = Date.now()): string | null {
   try {
-    const raw = window.localStorage.getItem(KEY)
+    const raw = window.localStorage.getItem(RETURN_KEY)
     if (!raw) return null
-    window.localStorage.removeItem(KEY)
+    window.localStorage.removeItem(RETURN_KEY)
     const saved = JSON.parse(raw) as { path?: unknown; at?: unknown }
     if (typeof saved.path !== 'string' || typeof saved.at !== 'number') return null
     if (now - saved.at > MAX_AGE_MS) return null

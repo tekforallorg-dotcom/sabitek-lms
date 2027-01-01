@@ -1,11 +1,12 @@
 /// <reference types="vite/client" />
 import { NextRequest } from 'next/server'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { createAccountGate, REMEMBER_FOR_MS } from '@/lib/account-gate'
 import { matchSignIn } from '@/lib/account-sign-in'
 import { catalogueScope, type CataloguePerson } from '@/lib/access/catalogue'
+import { initialsOf } from '@/lib/public-certificate'
 import { STAFF_HOME, STAFF_ROLES, staffMayOpen } from '@/lib/permissions'
 
 /**
@@ -14,7 +15,7 @@ import { STAFF_HOME, STAFF_ROLES, staffMayOpen } from '@/lib/permissions'
  * as the owner would say it, so a slip in lib/permissions.ts shows.
  */
 type Row = Record<string, unknown> & { id: string }
-const { db, people } = buildWorld() as unknown as { db: Record<string, Row[]>; people: Record<string, { id: string }> }
+const { db, people } = buildWorld() as unknown as { db: Record<string, Row[]>; people: Record<string, { id: string; full_name: string }> }
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://made-up.test')
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'made-up')
 vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'made-up')
@@ -108,6 +109,46 @@ describe("a school's people", () => {
     expect(await list('facilitator')).toEqual(['SS 1A', 'SS 1B'])
     await ask(PUT, 'manager', { ...other, method: 'PUT', body: { user_id, runs: false } })
     expect(await list('facilitator')).toEqual(['SS 1A'])
+  })
+
+  it("today's lesson: chosen by whoever runs the class, seen by who is in it", async () => {
+    const { GET, PUT } = await route('cohorts/[id]/today')
+    const here = { params: { id: COHORT } }
+    expect(await allowed(GET, here)).toEqual(['principal', 'manager', 'facilitator'])
+    const before = (await ask(GET, 'facilitator', here)).body
+    // Only what the class can open: the course still being written is not offered.
+    expect(before.courses.map((c: { title: string }) => c.title).sort()).toEqual(['Basic science', 'Our own biology'])
+    expect(before).toMatchObject({ today: null, pupils: 1, opened: 0, finished: 0 })
+
+    const lesson = before.courses.find((c: { title: string }) => c.title === 'Our own biology').lessons[0]
+    const put = (who: string, lesson_id: string | null) => ask(PUT, who, { ...here, method: 'PUT', body: { lesson_id } })
+    expect((await put('viewer', lesson.id)).status).toBe(403)
+    expect((await put('facilitator', '00000000-0000-4000-8000-00000000dead')).status).toBe(400)
+    expect((await put('facilitator', lesson.id)).body.today).toMatchObject({ lesson_id: lesson.id, course_title: 'Our own biology' })
+
+    const mine = async (who: string) => (await ask((await route('learner/today')).GET, who)).body.lessons
+    expect(await mine('classmate')).toMatchObject([{ cohort_name: 'SS 1A', lesson_title: lesson.title, course_title: 'Our own biology' }])
+    expect([await mine('leaver'), await mine('oldsolo')]).toEqual([[], []])
+
+    // A new class has not enrolled yet: the card does it, for who is in the class.
+    const { POST } = await route('learner/today')
+    const start = (who: string) => ask(POST, who, { method: 'POST', body: { cohort_id: COHORT } })
+    const at = (who: string) => db.course_enrollments.filter((row) => row.user_id === people[who].id && row.course_id === own.id).length
+    db.course_enrollments = db.course_enrollments.filter((row) => row.user_id !== people.classmate.id)
+    expect((await start('classmate')).body.href).toMatch(/^\/courses\/.+\/lessons\/.+/)
+    expect((await start('classmate')).status).toBe(200)
+    expect(at('classmate')).toBe(1)
+    expect((await start('oldsolo')).status).toBe(409)
+    expect(at('oldsolo')).toBe(0)
+    expect((await ask(GET, 'facilitator', here)).body.opened).toBe(1)
+
+    // Taken off the programme meanwhile: nobody's lesson any more.
+    const kept = db.program_courses
+    db.program_courses = kept.filter((row) => row.course_id !== own.id)
+    expect([await mine('classmate'), (await start('classmate')).status, (await ask(GET, 'facilitator', here)).body.today]).toEqual([[], 409, null])
+    db.program_courses = kept
+    expect((await put('facilitator', null)).body.today).toBeNull()
+    expect(await mine('classmate')).toEqual([])
   })
 
   it('a cohort: whoever runs it, and who is in it, and not who was taken off', async () => {
@@ -274,16 +315,52 @@ describe('what the review found', () => {
   })
 })
 
-it('a public certificate says who taught it when it was earned, and nothing more than the page shows', async () => {
-  db.certificates = [{ id: 'cert', certificate_number: 'BIO-1', user_id: people.classmate.id, course_id: own.id, kind: 'course', grade_percentage: 80, issued_at: 'then', revoked_at: null, program_id: null, instructor_name: 'The First Teacher' }]
-  const { GET } = await route('verify/[certificateNumber]')
-  const read = async () => (await ask(GET, null, { params: { certificateNumber: 'BIO-1' } })).body.data
-  expect((await read()).course).toEqual({ title: own.title, instructor: { full_name: 'The First Teacher' } })
-  expect(await read()).not.toHaveProperty('user_id')
-  // Before the column is there, as until now.
-  delete db.certificates[0].instructor_name
-  expect((await read()).course.instructor.full_name).toBe('Writer Ade')
-  db.certificates = []
+describe('a public certificate', () => {
+  const SECRET = '11111111-2222-4333-8444-555555555555'
+  const read = async (query = '') => {
+    const { GET } = await route('verify/[certificateNumber]')
+    return (await ask(GET, null, { path: `/${query}`, params: { certificateNumber: 'BIO-1' } })).body.data
+  }
+  const school = db.institutions.find(({ id }) => id === own.institution_id)!.name
+  const PUBLIC = { certificate_number: 'BIO-1', kind: 'course', title: own.title, issued_at: 'then', revoked_at: null, issued_by: school }
+  beforeEach(() => {
+    db.certificates = [{ id: 'cert', certificate_number: 'BIO-1', user_id: people.classmate.id, course_id: own.id, kind: 'course', grade_percentage: 80, issued_at: 'then', revoked_at: null, program_id: null, instructor_name: 'The First Teacher', verify_token: SECRET }]
+  })
+  afterEach(() => {
+    db.certificates = []
+  })
+
+  it('by its number alone: that it is real, and the initials', async () => {
+    const answer = await read()
+    expect(answer).toEqual({ ...PUBLIC, holder: initialsOf(people.classmate.full_name), named: false, instructor: null })
+    expect(JSON.stringify(answer)).not.toMatch(new RegExp(`${people.classmate.full_name.split(' ')[0]}|80|First Teacher|${SECRET}`))
+    expect(await read('?t=wrong')).toEqual(answer)
+    expect(await read('?t=')).toEqual(answer)
+  })
+
+  it('by its own link: the name and who taught it when it was earned, never the grade', async () => {
+    const answer = await read(`?t=${SECRET}`)
+    expect(answer).toMatchObject({ holder: people.classmate.full_name, named: true, instructor: 'The First Teacher' })
+    expect(JSON.stringify(answer)).not.toMatch(/80|user_id|verify_token/)
+  })
+
+  it('is never kept on the way to anybody, with a name or without', async () => {
+    const { GET } = await route('verify/[certificateNumber]')
+    for (const query of ['', `?t=${SECRET}`]) {
+      const answer = await GET(new NextRequest(`http://made-up.test/${query}`), { params: Promise.resolve({ certificateNumber: 'BIO-1' }) })
+      expect(answer.headers.get('cache-control')).toBe('private, no-store')
+    }
+  })
+
+  it('before the new columns are there: initials, whatever is asked', async () => {
+    delete db.certificates[0].verify_token
+    delete db.certificates[0].instructor_name
+    for (const query of ['', '?t=', '?t=undefined', '?t=null', `?t=${SECRET}`]) {
+      const answer = await read(query)
+      expect([answer.named, answer.holder]).toEqual([false, initialsOf(people.classmate.full_name)])
+      expect(JSON.stringify(answer)).not.toMatch(/80|grade/)
+    }
+  })
 })
 
 describe('pages', () => {
@@ -392,12 +469,21 @@ describe('a closed account', () => {
     now *= 3
     expect(await isClosed('a')).toBe(false)
   })
+  it('for lessons and grades only a record that says "active" will do', async () => {
+    const states: Record<string, string | null> = { open: 'active', shut: 'suspended', nobody: null }
+    const isClosed = createAccountGate(async (who) => states[who])
+    expect([await isClosed.active('open'), await isClosed.active('shut'), await isClosed.active('nobody')]).toEqual([true, false, false])
+    // A sign-up that has not finished can still open the ordinary pages.
+    expect(await isClosed('nobody')).toBe(false)
+  })
   it('a status that cannot be read shuts nobody out, and is asked for again', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const read = vi.fn(async (): Promise<string | null> => { throw new Error('down') })
     const isClosed = createAccountGate(read)
     expect([await isClosed('a'), await isClosed('a')]).toEqual([false, false])
     expect(read).toHaveBeenCalledTimes(2)
+    // Who has to be sure is told that it is not known.
+    expect(await isClosed.active('a')).toBeNull()
     quiet.mockRestore()
   })
 })

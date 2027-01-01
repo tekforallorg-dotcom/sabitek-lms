@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireSuperAdmin } from '@/lib/api-auth'
 import { createAuditLog } from '@/lib/audit-logger'
+import { publishRefusal } from '@/lib/lessons/publish-check'
 import type { TablesUpdate } from '@/types/supabase'
 
 export async function PATCH(
@@ -65,6 +66,8 @@ export async function PATCH(
 
     if (updateError) {
       console.error('Error updating course:', updateError)
+      const refusal = publishRefusal(updateError.message)
+      if (refusal) return NextResponse.json({ error: refusal }, { status: 409 })
       return NextResponse.json({ error: 'Failed to update course' }, { status: 500 })
     }
 

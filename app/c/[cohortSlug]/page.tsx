@@ -1,8 +1,10 @@
 'use client'
-import { useState, useEffect, use } from 'react'
+import { useState, useEffect, useCallback, use } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { askServer } from '@/lib/ask-server'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import Image from 'next/image'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
@@ -52,24 +54,22 @@ export default function CohortLandingPage({
   const { user, loading: authLoading } = useAuth()
   const [data, setData] = useState<CohortLanding | null>(null)
   const [notFound, setNotFound] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [accessCode, setAccessCode] = useState('')
   const [joining, setJoining] = useState(false)
   const [joined, setJoined] = useState(false)
 
-  useEffect(() => {
-    ;(async () => {
-      try {
-        const res = await fetch(`/api/cohorts/by-slug/${cohortSlug}`)
-        if (!res.ok) {
-          setNotFound(true)
-          return
-        }
-        setData(await res.json())
-      } catch {
-        setNotFound(true)
-      }
-    })()
+  const load = useCallback(async () => {
+    setFailed(false)
+    const answer = await askServer<CohortLanding>(`/api/cohorts/by-slug/${encodeURIComponent(cohortSlug)}`, 'no')
+    if (answer.kind === 'ok') setData(answer.data)
+    else if (answer.kind === 'not-found') setNotFound(true)
+    else setFailed(true)
   }, [cohortSlug])
+
+  useEffect(() => {
+    load()
+  }, [load])
 
   const handleJoin = async () => {
     if (!user) {
@@ -134,6 +134,14 @@ export default function CohortLandingPage({
             This link may have expired or the cohort may have been closed. Check with your organization.
           </p>
         </div>
+      </div>
+    )
+  }
+
+  if (failed && !data) {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <ConnectionProblem title="We could not open your class link." onRetry={load} />
       </div>
     )
   }

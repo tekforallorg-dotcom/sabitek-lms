@@ -6,6 +6,7 @@ import Link from 'next/link'
 import QrStudio from '@/components/qr/QrStudio'
 import ClassListPanel from '@/components/institution/ClassListPanel'
 import ClassFacilitators from '@/components/institution/ClassFacilitators'
+import TodaysLesson from '@/components/institution/TodaysLesson'
 import { csvCell, displaySignInName } from '@/lib/class-accounts'
 import { useAuth } from '@/hooks/useAuth'
 import { DashboardCrumb, useStaffMay } from '@/components/auth/StaffRole'
@@ -936,6 +937,7 @@ function CohortDetailPageContent() {
         {activeTab === 'overview' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-6">
+              {cohort.status === 'active' && <TodaysLesson cohortId={cohort.id} />}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 {[
                   { icon: Users, value: memberCounts?.all ?? '—', label: 'Members' },

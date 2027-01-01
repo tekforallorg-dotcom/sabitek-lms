@@ -53,6 +53,16 @@ export async function insertWithFreshNumber<R extends { error: InsertError | nul
 }
 
 /**
+ * The certificate's own link, for its owner to share: with the secret that lets
+ * whoever has it see the full name (lib/public-certificate.ts). One issued
+ * before secrets existed has the number alone.
+ */
+export function certificatePath(certificate: { certificate_number: string; verify_token?: string | null }): string {
+  const path = `/verify/${encodeURIComponent(certificate.certificate_number)}`
+  return certificate.verify_token ? `${path}?t=${encodeURIComponent(certificate.verify_token)}` : path
+}
+
+/**
  * The certificate number from a page's address. Pages receive the address
  * segment still percent-encoded, so an older number with a letter outside
  * ASCII has to be decoded once before it is looked up or encoded again.

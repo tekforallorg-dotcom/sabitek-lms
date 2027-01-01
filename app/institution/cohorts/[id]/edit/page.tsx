@@ -5,6 +5,9 @@ import { useRouter, useParams } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { askServer } from '@/lib/ask-server'
+import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -40,7 +43,10 @@ interface Cohort {
     id: string
     name: string
     slug: string
+    institution_id: string
   }
+  /** `completed_count` is null when the members could not be read. */
+  stats: { member_count: number; completed_count: number | null }
 }
 
 /* ── Constants ── */
@@ -68,6 +74,10 @@ export default function EditCohortPage() {
   const cohortId = params.id as string
 
   const [cohort, setCohort] = useState<Cohort | null>(null)
+  const [failed, setFailed] = useState(false)
+  /** The programs this cohort may be moved to. Null: it may not, or they are not known. */
+  const [programs, setPrograms] = useState<{ id: string; name: string }[] | null>(null)
+  const [programId, setProgramId] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -102,21 +112,22 @@ export default function EditCohortPage() {
 
   const fetchCohort = async () => {
     try {
-      const session = await getSession()
-      if (!session) return
-
-      const res = await fetch(`/api/cohorts/${cohortId}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-
-      if (!res.ok) {
+      setFailed(false)
+      const answer = await askServer<any>(`/api/cohorts/${cohortId}`)
+      if (answer.kind === 'not-found' || (answer.kind === 'failed' && answer.status === 403)) {
         router.push('/institution/cohorts')
         return
       }
-
-      const json = await res.json()
-      const data = json.data || json
+      if (answer.kind === 'failed') {
+        setFailed(true)
+        return
+      }
+      const data = answer.data
       setCohort(data)
+      setProgramId(data.program_id)
+      if (data.status === 'draft' && data.stats?.completed_count !== null && data.stats?.member_count === 0) {
+        fetchPrograms(data.program.institution_id)
+      }
 
       // Populate form
       setName(data.name || '')
@@ -129,10 +140,22 @@ export default function EditCohortPage() {
       setSeatLimit(data.seat_limit?.toString() || '')
     } catch (err) {
       console.error('Error fetching cohort:', err)
-      setError('Failed to load cohort')
+      setFailed(true)
     } finally {
       setLoading(false)
     }
+  }
+
+  // Without the list the program is shown as it is, and everything else can be changed.
+  const fetchPrograms = async (institutionId: string) => {
+    const all = await everyPage<{ id: string; name: string; status: string }>(async (page) => {
+      const answer = await askServer<{ programs: { id: string; name: string; status: string }[]; total: number }>(
+        `/api/programs?institution_id=${institutionId}&limit=${MOST_PER_PAGE}&page=${page}`
+      )
+      if (answer.kind !== 'ok') throw new Error('The programs could not be read')
+      return { rows: answer.data.programs, total: answer.data.total }
+    }).catch(() => null)
+    setPrograms(all && all.filter((program) => program.status !== 'archived'))
   }
 
   const generateAccessCode = () => {
@@ -177,6 +200,7 @@ export default function EditCohortPage() {
         name: name.trim(),
         description: description.trim() || null,
         status,
+        ...(programId !== cohort?.program.id && { program_id: programId }),
         enrollment_mode: enrollmentMode,
         access_code: enrollmentMode === 'access_code' ? accessCode.trim() : null,
         start_date: startDate || null,
@@ -214,6 +238,10 @@ export default function EditCohortPage() {
   // ── Loading ──
   if (authLoading || loading) {
     return <SabiPageLoader text="Loading cohort..." />
+  }
+
+  if (failed && !cohort) {
+    return <ConnectionProblem title="We could not open this cohort." onRetry={fetchCohort} />
   }
 
   // ── Not found ──
@@ -331,13 +359,33 @@ export default function EditCohortPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
+                <label htmlFor="cohort-program" className="block text-sm font-medium text-gray-700 mb-1">
                   Program
                 </label>
-                <div className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-600">
-                  {cohort.program?.name || 'No program assigned'}
-                </div>
-                <p className="text-xs text-gray-500 mt-1">Program cannot be changed after creation</p>
+                {programs ? (
+                  <select
+                    id="cohort-program"
+                    value={programId}
+                    onChange={(e) => setProgramId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white/70 border border-gray-200 text-sm focus:border-red-400 focus:ring-red-400"
+                  >
+                    {!programs.some((program) => program.id === cohort.program.id) && (
+                      <option value={cohort.program.id}>{cohort.program.name}</option>
+                    )}
+                    {programs.map((program) => (
+                      <option key={program.id} value={program.id}>
+                        {program.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div id="cohort-program" className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-600">
+                    {cohort.program?.name || 'No program assigned'}
+                  </div>
+                )}
+                <p className="text-xs text-gray-500 mt-1">
+                  The program can be changed while the cohort is a draft and nobody has joined it.
+                </p>
               </div>
             </div>
           </div>

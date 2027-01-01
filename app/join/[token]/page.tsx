@@ -4,6 +4,9 @@ import { useEffect, useState, useCallback } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { SignedInAs } from '@/components/auth/SignedInAs'
+import { enter } from '@/lib/enter'
+import { signInPath } from '@/lib/post-auth-redirect'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
@@ -78,9 +81,14 @@ export default function JoinByTokenPage() {
 
   const token = typeof params.token === 'string' ? params.token : ''
 
+  const here = `/join/${encodeURIComponent(token)}`
+  const signIn = signInPath(here)
+
   const [preview, setPreview] = useState<InvitePreview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** The link itself is no good, so trying again would not help. */
+  const [gone, setGone] = useState(false)
 
   const [accepting, setAccepting] = useState(false)
   const [acceptResult, setAcceptResult] = useState<AcceptResult | null>(null)
@@ -96,11 +104,12 @@ export default function JoinByTokenPage() {
 
       if (!res.ok) {
         if (res.status === 404) {
+          setGone(true)
           setError('This invite link is invalid or has been removed.')
         } else if (res.status === 429) {
           setError('Too many attempts. Please try again in a moment.')
         } else {
-          setError('Unable to load invite. Please try again.')
+          setError('We could not open your invite just now. Your link is still good. Please try again.')
         }
         return
       }
@@ -123,7 +132,7 @@ export default function JoinByTokenPage() {
   /* Accept — requires auth */
   const handleAccept = async () => {
     if (!user) {
-      router.push(`/auth/login?redirect=/join/${encodeURIComponent(token)}`)
+      router.push(signIn)
       return
     }
 
@@ -133,7 +142,12 @@ export default function JoinByTokenPage() {
 
       const { data: { session } } = await supabase.auth.getSession()
       if (!session) {
-        router.push(`/auth/login?redirect=/join/${encodeURIComponent(token)}`)
+        router.push(signIn)
+        return
+      }
+      // Somebody else signed in meanwhile, in another tab: show their name first.
+      if (session.user.id !== user.id) {
+        enter(here)
         return
       }
 
@@ -173,13 +187,21 @@ export default function JoinByTokenPage() {
           <div className="w-14 h-14 mx-auto bg-red-50 rounded-full flex items-center justify-center mb-4">
             <AlertCircle className="w-7 h-7 text-red-500" />
           </div>
-          <h1 className="text-lg font-medium text-gray-900 mb-2">Invite Unavailable</h1>
-          <p className="text-sm text-gray-600 mb-6">{error}</p>
-          <Link href="/">
-            <Button className="w-full bg-red-600 hover:bg-red-700 rounded-xl">
-              Go to Homepage
+          <h1 className="text-lg font-medium text-gray-900 mb-2">
+            {gone ? 'Invite Unavailable' : 'Please try again'}
+          </h1>
+          <p role="alert" className="text-sm text-gray-600 mb-6">{error}</p>
+          {gone ? (
+            <Link href="/">
+              <Button className="w-full bg-red-600 hover:bg-red-700 rounded-xl">
+                Go to Homepage
+              </Button>
+            </Link>
+          ) : (
+            <Button onClick={fetchPreview} className="w-full bg-red-600 hover:bg-red-700 rounded-xl">
+              Try again
             </Button>
-          </Link>
+          )}
         </div>
       </div>
     )
@@ -370,7 +392,7 @@ export default function JoinByTokenPage() {
 
             {/* Accept error */}
             {acceptError && usable && (
-              <div className="mt-4 bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2">
+              <div role="alert" className="mt-4 bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0 mt-1" />
                 <p className="text-sm text-red-700">{acceptError}</p>
               </div>
@@ -378,6 +400,7 @@ export default function JoinByTokenPage() {
 
             {/* CTAs */}
             <div className="mt-5 space-y-2">
+              {usable && <SignedInAs />}
               {usable && user && (
                 <Button
                   onClick={handleAccept}
@@ -403,7 +426,7 @@ export default function JoinByTokenPage() {
 
               {usable && !user && (
                 <>
-                  <Link href={`/auth/login?redirect=/join/${encodeURIComponent(token)}`}>
+                  <Link href={signIn}>
                     <Button
                       className="w-full rounded-xl shadow-sm"
                       style={{ backgroundColor: accentColor }}
@@ -413,7 +436,7 @@ export default function JoinByTokenPage() {
                     </Button>
                   </Link>
                   <Link
-                    href={`/auth/register?invite=${encodeURIComponent(token)}&redirect=/join/${encodeURIComponent(token)}`}
+                    href={`/auth/register?invite=${encodeURIComponent(token)}&redirect=${encodeURIComponent(here)}`}
                     className="block"
                   >
                     <Button variant="outline" className="w-full rounded-xl">
@@ -431,13 +454,6 @@ export default function JoinByTokenPage() {
                 </Link>
               )}
             </div>
-
-            {/* Low-data-friendly help text */}
-            {user && usable && (
-              <p className="text-xs text-gray-500 text-center mt-3">
-                You&apos;re signed in as <span className="font-medium">{user.email}</span>
-              </p>
-            )}
           </div>
         </div>
 

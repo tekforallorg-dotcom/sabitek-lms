@@ -106,6 +106,8 @@ export function createHomeStore({ request, storage }: Deps) {
    */
   let asked = 0
   let listFrom = 0
+  /** When the list that is held arrived. */
+  let listAt = -Infinity
   const list = { latest: 0, asking: false }
   /** `about`: the course the latest request named, or null when the server is to choose. */
   const register = { latest: 0, asking: false, about: null as string | null }
@@ -146,6 +148,7 @@ export function createHomeStore({ request, storage }: Deps) {
   /** Nothing on its way may be used, and nothing is held. */
   function empty() {
     listFrom = list.latest = register.latest = ++asked
+    listAt = -Infinity
     list.asking = register.asking = false
     byCourse.clear()
     doubts.forEach((wait) => clearTimeout(wait))
@@ -193,6 +196,7 @@ export function createHomeStore({ request, storage }: Deps) {
   /** The newest list says which courses are theirs. Nothing is kept about any other. */
   function takeList(answer: CourseList, number: number) {
     listFrom = number
+    listAt = Date.now()
     const theirs = new Set(answer.courses.map((course) => course.id))
     for (const id of byCourse.keys()) if (!theirs.has(id)) byCourse.delete(id)
     const last = remembered()
@@ -350,9 +354,13 @@ export function createHomeStore({ request, storage }: Deps) {
       set({ ...EMPTY, person, refusals: snapshot.refusals })
     },
     reload,
-    /** The list and the figures once more, behind what is on screen. Not in place of one that is waited for. */
-    refresh() {
-      if (person && snapshot.courses && !list.asking) loadList(true)
+    /**
+     * The list and the figures once more, behind what is on screen. Not in place
+     * of one that is waited for, and not when what is held came less than
+     * `olderThan` ago.
+     */
+    refresh(olderThan = 0) {
+      if (person && snapshot.courses && !list.asking && Date.now() - listAt >= olderThan) loadList(true)
     },
     /** Show another course: at once if it was open before, and fresh either way. */
     choose(courseId: string) {
@@ -407,23 +415,27 @@ export const homeStore = createHomeStore({
 // For the life of the tab, whichever page is open: nothing outlives a sign-out.
 if (typeof window !== 'undefined') watchPerson(homeStore.start)
 
-export const FRESH_FOR = 60_000
+export const FRESH_FOR = 5 * 60_000
+/** Coming back to the page sooner than this after the last answer asks for nothing. */
+export const RECENT = 60_000
 
 /**
  * For as long as a page that shows the figures is open: they are read again
- * every minute it is on screen, and when somebody comes back to it. Whatever
- * changed them (an answer from another tab, one saved after the connection
- * dropped, a new question), no figure stays wrong for longer than that.
+ * every five minutes it is on screen, and when somebody comes back to it after a
+ * minute or more. Whatever changed them (an answer from another tab, one saved
+ * after the connection dropped, a new question), no figure stays wrong for
+ * longer than that. Not more often: a school shares one connection.
  */
-export function keepFresh(refresh: () => void = homeStore.refresh, page: Document = document): () => void {
-  const look = () => {
-    if (page.visibilityState === 'visible') refresh()
+export function keepFresh(refresh: (olderThan?: number) => void = homeStore.refresh, page: Document = document): () => void {
+  const look = (olderThan?: number) => {
+    if (page.visibilityState === 'visible') refresh(olderThan)
   }
-  const every = setInterval(look, FRESH_FOR)
-  page.addEventListener('visibilitychange', look)
+  const back = () => look(RECENT)
+  const every = setInterval(() => look(), FRESH_FOR)
+  page.addEventListener('visibilitychange', back)
   return () => {
     clearInterval(every)
-    page.removeEventListener('visibilitychange', look)
+    page.removeEventListener('visibilitychange', back)
   }
 }
 

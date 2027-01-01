@@ -80,22 +80,16 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     // Program sequencing: a cohort-sponsored course stays locked until the
     // previous required course in the program is complete.
-    if ((result as any)?.accessType === 'cohort_sponsored' && token) {
-      try {
-        const { data: userData } = await supabaseAdmin.auth.getUser(token)
-        if (userData?.user) {
-          const lock = await getProgramLockForCourse(userData.user.id, courseId)
-          if (lock.locked) {
-            return apiSuccess({
-              ...result,
-              hasAccess: false,
-              accessType: 'sequence_locked',
-              blocking: lock.blocking,
-            })
-          }
-        }
-      } catch {
-        // Fail open: never lock learners out on transient errors
+    // When that cannot be read the request fails: neither answer would be true.
+    if (result.accessType === 'cohort_sponsored') {
+      const lock = await getProgramLockForCourse(user.id, courseId)
+      if (lock.locked) {
+        return apiSuccess({
+          ...result,
+          hasAccess: false,
+          accessType: 'sequence_locked',
+          blocking: lock.blocking,
+        })
       }
     }
 

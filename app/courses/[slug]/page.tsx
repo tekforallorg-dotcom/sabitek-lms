@@ -1,12 +1,15 @@
 'use client'
-import { useState, useEffect } from 'react'
-import { useParams, useRouter } from 'next/navigation'
+import { useState, useEffect, useRef } from 'react'
+import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase'
 import Image from 'next/image'
 import { useAuth } from '@/hooks/useAuth'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
-import { buildLessonSequence, computeLockMap, type LockInfo } from '@/lib/lesson-gating'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import PreviewBanner from '@/components/courses/PreviewBanner'
+import { askServer } from '@/lib/ask-server'
+import { buildLessonSequence, computeLockMap, lessonToContinue, type LockInfo } from '@/lib/lesson-gating'
 import { toast } from '@/components/ui/toast'
 import {
   BookOpen,
@@ -227,14 +230,19 @@ function LessonRow({ lesson, totalLessonsIndex, isCompleted, locked, onClick }: 
 
 /* ── Page ── */
 
+const NONE: ReadonlySet<string> = new Set()
+
 export default function CourseDetailPage() {
   const params = useParams()
   const router = useRouter()
+  const wantsPreview = useSearchParams().get('preview') === '1'
   const { user, loading: authLoading } = useAuth()
+  const [failed, setFailed] = useState(false)
+  const [nextLesson, setNextLesson] = useState<Lesson | null>(null)
   const [course, setCourse] = useState<Course | null>(null)
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [modules, setModules] = useState<Module[]>([])
-  const [completedLessons, setCompletedLessons] = useState<Set<string>>(new Set())
+  const [doneLessons, setCompletedLessons] = useState<Set<string>>(new Set())
   const [lockMap, setLockMap] = useState<Map<string, LockInfo>>(new Map())
   const [expandedModules, setExpandedModules] = useState<Set<string>>(new Set())
   const [isEnrolled, setIsEnrolled] = useState(false)
@@ -277,28 +285,29 @@ export default function CourseDetailPage() {
     }
   }, [authLoading, params.slug])
 
+  // Only the latest request counts: an older one may be about another course.
+  const latest = useRef(0)
   const fetchCourseData = async () => {
+    const mine = ++latest.current
     try {
       setLoading(true)
+      setFailed(false)
 
       // Single consolidated loader: course + lessons + modules + enrollment
-      // + access + progress + quiz-gating in parallel server-side. Token is
-      // optional because this page is reachable anonymously.
-      const { data: { session } } = await supabase.auth.getSession()
-      const accessToken = session?.access_token
-
-      const res = await fetch(
+      // + access + progress + quiz-gating in parallel server-side. Strangers
+      // may ask too: this page is reachable anonymously.
+      const answer = await askServer<any>(
         `/api/learner/course-data?courseSlug=${encodeURIComponent(String(params.slug))}`,
-        accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined
+        user ? 'needed' : 'if-any'
       )
-
-      if (!res.ok) {
-        // Course not found / hidden: leave course null so the not-found UI shows.
+      if (mine !== latest.current) return
+      if (answer.kind !== 'ok') {
+        // Not found / hidden: no course, so the not-found UI shows.
+        setCourse(null)
+        setFailed(answer.kind === 'failed')
         return
       }
-
-      const json = await res.json()
-      const data = json.data || json
+      const data = answer.data
 
       const courseData = data.course
       setCourse(courseData)
@@ -321,17 +330,25 @@ export default function CourseDetailPage() {
       }))
       setModules(enrichedModules)
 
-      // Default: expand first module (if any)
-      if (enrichedModules.length > 0) {
-        setExpandedModules(new Set([enrichedModules[0].id]))
-      }
+      // The lesson they go on with, in the order and by the locks of the lesson
+      // page. Its module is the one that is open.
+      const next = lessonToContinue<Lesson>(
+        buildLessonSequence(lessonsData, modulesData),
+        new Set<string>(data.completedLessonIds || []),
+        new Set<string>(data.quizLessonIds || []),
+        new Set<string>(data.passedLessonIds || [])
+      )
+      setNextLesson(next)
+      const open = next?.module_id || enrichedModules[0]?.id
+      if (open) setExpandedModules(new Set([open]))
 
       setIsEnrolled(!!data.isEnrolled)
       if (data.accessResult) {
         setAccessResult(data.accessResult as CourseAccessResult)
       }
 
-      if (user && data.isEnrolled) {
+      // Also before they enrol, so the locks are there the moment they do.
+      if (user) {
         const completed = new Set<string>(data.completedLessonIds || [])
         setCompletedLessons(completed)
 
@@ -360,8 +377,9 @@ export default function CourseDetailPage() {
       }
     } catch (error: unknown) {
       console.error('Error fetching course:', error)
+      setFailed(true)
     } finally {
-      setLoading(false)
+      if (mine === latest.current) setLoading(false)
     }
   }
 
@@ -500,11 +518,18 @@ export default function CourseDetailPage() {
     }
   }
 
+  // A teacher looking at their own course as their class will see it: as a pupil
+  // who has just started, whatever the teacher has done in it themselves.
+  const preview = wantsPreview && !!course && !!user && course.instructor_id === user.id
+  const showLessons = isEnrolled || preview
+  const completedLessons = preview ? NONE : doneLessons
+
   const totalDuration = lessons.reduce((sum, lesson) => sum + (lesson.duration_minutes || 0), 0)
   const progressPercentage = lessons.length > 0 ? Math.round((completedLessons.size / lessons.length) * 100) : 0
 
   const isCohortSponsored = accessResult?.accessType === 'cohort_sponsored'
-  const isSequenceLocked = accessResult?.accessType === 'sequence_locked'
+  const isSequenceLocked = !preview && accessResult?.accessType === 'sequence_locked'
+  const continueWith = isSequenceLocked ? null : preview ? buildLessonSequence(lessons, modules)[0] : nextLesson
 
   // Program sequencing: while the course is locked behind an earlier course,
   // every lesson stays locked and clicking one points the learner onward.
@@ -521,7 +546,7 @@ export default function CourseDetailPage() {
       toast.warning('Complete the previous lesson (and pass its quiz) to unlock this one.')
       return
     }
-    router.push(`/courses/${params.slug}/lessons/${lesson.slug}`)
+    router.push(`/courses/${params.slug}/${preview ? 'preview' : 'lessons'}/${lesson.slug}`)
   }
 
   // Group lessons by module, preserve global lesson numbering
@@ -555,6 +580,14 @@ export default function CourseDetailPage() {
     )
   }
 
+  if (failed) {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <ConnectionProblem title="We could not open this course." onRetry={fetchCourseData} />
+      </div>
+    )
+  }
+
   if (!course) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
@@ -576,6 +609,7 @@ export default function CourseDetailPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
+      {preview && <PreviewBanner slug={String(params.slug)} />}
       {/* Custom Modal */}
       <Modal
         isOpen={modal.isOpen}
@@ -672,7 +706,7 @@ export default function CourseDetailPage() {
               <h1 className="text-xl sm:text-2xl lg:text-3xl font-medium tracking-tight text-gray-900 mb-2">{course.title}</h1>
             </div>
 
-            {!isEnrolled && isCohortSponsored && (
+            {!showLessons && isCohortSponsored && (
               <div className="flex-shrink-0">
                 <span className="inline-flex items-center px-4 py-2 rounded-xl text-sm font-medium bg-gray-900 text-white shadow-sm">
                   <GraduationCap className="w-4 h-4 mr-2" />
@@ -709,7 +743,7 @@ export default function CourseDetailPage() {
 
           {course.description && <p className="text-sm text-gray-600 max-w-3xl mb-4">{course.description}</p>}
 
-          {isCohortSponsored && accessResult?.cohort && !isEnrolled && (
+          {isCohortSponsored && accessResult?.cohort && !showLessons && (
             <div className="bg-white border border-gray-100 ring-1 ring-gray-100 rounded-xl p-4 mb-4 shadow-sm">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 bg-gray-50 border border-gray-100 rounded-xl flex items-center justify-center flex-shrink-0">
@@ -727,7 +761,7 @@ export default function CourseDetailPage() {
             </div>
           )}
 
-          {isEnrolled && (
+          {showLessons && (
             <div className="bg-white rounded-xl p-4 border border-gray-200 mb-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-medium text-gray-700">Your Progress</span>
@@ -743,6 +777,20 @@ export default function CourseDetailPage() {
                   style={{ width: `${progressPercentage}%` }}
                 />
               </div>
+              {continueWith && (
+                <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+                  <Button
+                    onClick={() => openLesson(continueWith, false)}
+                    className="min-h-11 px-6 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full"
+                  >
+                    {completedLessons.size > 0 ? 'Continue lesson' : 'Start lesson'}
+                    <ArrowRight className="w-4 h-4 ml-2" />
+                  </Button>
+                  <p className="min-w-0 flex-1 text-sm text-gray-600">
+                    {completedLessons.has(continueWith.id) ? `Next: the quiz in ${continueWith.title}` : `Next: ${continueWith.title}`}
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -773,7 +821,7 @@ export default function CourseDetailPage() {
             </div>
           )}
 
-          {!isEnrolled && !isSequenceLocked && (
+          {!showLessons && !isSequenceLocked && (
             <div className="flex flex-wrap gap-3">
               <Button
                 onClick={handleEnroll}
@@ -816,7 +864,7 @@ export default function CourseDetailPage() {
                   Course <span className="font-serif italic text-red-600">Curriculum</span>
                 </h2>
               </div>
-              {isEnrolled && (
+              {showLessons && (
                 <div className="flex items-center gap-2">
                   {modules.length > 0 && (
                     <span className="text-xs font-medium text-red-600 bg-red-50 px-3 py-1 rounded-full border border-gray-200">
@@ -837,7 +885,7 @@ export default function CourseDetailPage() {
           </div>
 
           <div className="p-4 sm:p-6">
-            {!isEnrolled ? (
+            {!showLessons ? (
               <div className="text-center py-8">
                 <div className="w-16 h-16 mx-auto bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center mb-4">
                   <BookOpen className="w-8 h-8 text-red-500" />

@@ -1,5 +1,6 @@
 'use client'
 import { authFetch } from '@/lib/auth-fetch'
+import { cleanLessonHtml } from '@/lib/lessons/clean-html'
 import { useState, useEffect } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -88,7 +89,7 @@ export default function LessonSummary({ lessonId, lessonContent, contentType }: 
         {summary && (
           <div className={`transition-all duration-300 ${isExpanded ? 'max-h-full' : 'max-h-32 overflow-hidden'}`}>
             <div className="prose prose-sm max-w-none">
-              <div dangerouslySetInnerHTML={{ __html: summary.replace(/\n/g, '<br />') }} />
+              <div dangerouslySetInnerHTML={{ __html: cleanLessonHtml(summary.replace(/\n/g, '<br />')) }} />
             </div>
             {summary.length > 200 && (
               <Button

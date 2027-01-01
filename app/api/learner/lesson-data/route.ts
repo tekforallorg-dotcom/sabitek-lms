@@ -1,12 +1,14 @@
+import { noteLessonOpened } from '@/lib/cohorts/today.server'
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { mayGoOnLearning, maySeeCourse } from '@/lib/access/course-open.server'
+import { mayGoOnLearning, maySeeCourse, must } from '@/lib/access/course-open.server'
+import { accessTypeOf, needsCover, programsInPlay, readCourseCover } from '@/lib/access/course-cover.server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
-import { getSanitizedLessonQuiz } from '@/lib/quizzes/sanitize'
-import { checkCourseAccess } from '@/lib/course-access'
+import { classworkPupil } from '@/lib/classwork.server'
+import { getLessonQuiz, getQuizLessonIds } from '@/lib/quizzes/sanitize'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
-import { stripLessonBody } from '@/lib/access/lesson-payload'
+import { LESSON_BODY_COLUMNS, LESSON_OUTLINE_COLUMNS, stripLessonBody } from '@/lib/access/lesson-payload'
 import { buildLessonSequence, computeLockMap } from '@/lib/lesson-gating'
 
 /**
@@ -17,8 +19,16 @@ import { buildLessonSequence, computeLockMap } from '@/lib/lesson-gating'
  * session] -> access -> quiz) with token-verified, parallel service-role
  * reads returning one payload.
  *
+ * Only the opened lesson's body and quiz are read. A class opening a lesson
+ * together used to read the whole course, every text and every question bank,
+ * once for each pupil.
+ *
+ * A read that fails is an error, which the page answers with "Try again". It is
+ * never taken for "no such lesson" or "nothing completed yet", which would send
+ * a pupil out of a lesson they may open.
+ *
  * Identity comes from the token only. The sanitized quiz is produced by the
- * shared getSanitizedLessonQuiz helper, so correct answers/explanations
+ * shared getLessonQuiz helper, so correct answers/explanations
  * never enter this payload. Grading still happens in /api/quizzes/grade.
  */
 export async function GET(request: NextRequest) {
@@ -26,9 +36,9 @@ export async function GET(request: NextRequest) {
     const token = extractBearerToken(request.headers.get('authorization'))
     if (!token) return ApiErrors.unauthorized()
 
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !user) return ApiErrors.unauthorized()
-    const userId = user.id
+    const pupil = await classworkPupil(request, token)
+    if ('refusal' in pupil) return pupil.refusal
+    const { userId } = pupil
 
     const { searchParams } = new URL(request.url)
     const courseSlug = searchParams.get('courseSlug')
@@ -38,28 +48,28 @@ export async function GET(request: NextRequest) {
     }
 
     // Stage 1: resolve the course by slug.
-    const { data: course, error: courseError } = await supabaseAdmin
+    const course = must(await supabaseAdmin
       .from('courses')
       .select('id, title, slug, status, instructor_id, institution_id, is_free, price, instructor:users!courses_instructor_id_fkey(full_name)')
       .eq('slug', courseSlug)
-      .single()
+      .maybeSingle())
 
-    if (courseError || !course) {
+    if (!course) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
     const isInstructor = course.instructor_id === userId
 
     // Stage 2: everything that only needs the course id, in parallel.
-    const [lessonsRes, modulesRes, enrollmentRes, progressRes, access] = await Promise.all([
-      supabaseAdmin.from('lessons').select('*').eq('course_id', course.id).order('lesson_order'),
+    const [lessonsRes, modulesRes, enrollmentRes, progressRes, cover] = await Promise.all([
+      supabaseAdmin.from('lessons').select(LESSON_OUTLINE_COLUMNS).eq('course_id', course.id).order('lesson_order'),
       supabaseAdmin
         .from('modules')
         .select('id, course_id, title, description, order_index')
         .eq('course_id', course.id)
         .order('order_index', { ascending: true }),
       isInstructor
-        ? Promise.resolve({ data: { id: 'instructor' } })
+        ? Promise.resolve({ data: { id: 'instructor' }, error: null })
         : supabaseAdmin
             .from('course_enrollments')
             .select('id')
@@ -72,15 +82,16 @@ export async function GET(request: NextRequest) {
         .eq('user_id', userId)
         .eq('course_id', course.id)
         .not('completed_at', 'is', null),
-      isInstructor ? Promise.resolve(null) : checkCourseAccess(supabaseAdmin, userId, course.id),
+      needsCover(userId, course) ? readCourseCover(userId, course.id) : null,
     ])
 
     // Teaching material goes only to the people the lesson page will show it
     // to: the instructor and enrolled learners. Enrolling is gated by the
     // database, so anyone else gets the outline and the page's "Enrollment
     // Required" screen, never the lesson bodies or the quiz.
-    const canView = isInstructor || (!!enrollmentRes.data && (await mayGoOnLearning(userId, course)))
-    if (!canView && !(await maySeeCourse(userId, course))) {
+    const enrolled = !!must(enrollmentRes)
+    const canView = isInstructor || (enrolled && (await mayGoOnLearning(userId, course, cover ?? undefined)))
+    if (!canView && !(await maySeeCourse(userId, course, cover ?? undefined))) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
@@ -93,37 +104,42 @@ export async function GET(request: NextRequest) {
     // the one the page picks. It is matched by id from here on: slugs are not
     // unique within a course, and a second lesson sharing the slug must not
     // ride along with its body.
-    const opened = (lessonsRes.data || []).find((l) => l.slug === lessonSlug)
+    const outline = must(lessonsRes) ?? []
+    const modules = must(modulesRes) ?? []
+    const completedLessonIds = (must(progressRes) ?? []).map((p) => p.lesson_id)
+    const opened = outline.find((l) => l.slug === lessonSlug)
     if (!opened) {
       return NextResponse.json({ error: 'Lesson not found', code: 'lesson_not_found' }, { status: 404 })
     }
-    let lessons = (lessonsRes.data || []).map((l) =>
-      canView && l.id === opened.id ? l : stripLessonBody(l)
-    )
-    const currentLesson = opened
 
-    const lessonIds = lessons.map((l) => l.id)
+    const lessonIds = outline.map((l) => l.id)
 
     // Stage 3: reads that need the current lesson / full lesson id set.
-    const [notesRes, attemptsRes, quizData, programLock] = await Promise.all([
+    const [bodyRes, notesRes, attemptsRes, quiz, quizLessonIds, programLock] = await Promise.all([
+      canView
+        ? supabaseAdmin.from('lessons').select(LESSON_BODY_COLUMNS).eq('id', opened.id).maybeSingle()
+        : { data: null, error: null },
       supabaseAdmin
         .from('lesson_notes')
         .select('*')
-        .eq('lesson_id', currentLesson.id)
+        .eq('lesson_id', opened.id)
         .eq('user_id', userId)
         .maybeSingle(),
       supabaseAdmin
         .from('quiz_attempts')
         .select('lesson_id, passed')
         .eq('user_id', userId)
-        .in('lesson_id', lessonIds.length > 0 ? lessonIds : ['00000000-0000-0000-0000-000000000000']),
-      getSanitizedLessonQuiz(course.id, currentLesson.id),
+        .in('lesson_id', lessonIds),
+      canView ? getLessonQuiz(opened.id) : null,
+      getQuizLessonIds(lessonIds),
       // Program sequencing: mirror /api/courses/[id]/access - only a
       // cohort-sponsored course can be sequence-locked. Instructors bypass.
-      !isInstructor && (access as any)?.accessType === 'cohort_sponsored'
-        ? getProgramLockForCourse(userId, course.id)
-        : Promise.resolve({ locked: false, blocking: null } as Awaited<ReturnType<typeof getProgramLockForCourse>>),
+      !isInstructor && accessTypeOf(course, cover) === 'cohort_sponsored'
+        ? getProgramLockForCourse(userId, course.id, programsInPlay(cover))
+        : { locked: false, blocking: null },
     ])
+    const attempts = must(attemptsRes) ?? []
+    const body = must(bodyRes)
 
     // The locks the lesson page draws are enforced here as well. The page
     // works them out from this payload and sends a learner away from a locked
@@ -133,24 +149,21 @@ export async function GET(request: NextRequest) {
     // lesson before it is completed and its quiz passed. A course still locked
     // behind an earlier course in the learner's program counts as locked too.
     // Instructors are never locked.
-    const completedIds = new Set((progressRes.data || []).map((p) => p.lesson_id))
-    const passedQuizIds = new Set(
-      (attemptsRes.data || []).filter((a) => a.passed).map((a) => a.lesson_id)
-    )
     const lockMap = computeLockMap(
-      buildLessonSequence(lessons, modulesRes.data || []),
-      completedIds,
-      new Set(quizData.quizLessonIds),
-      passedQuizIds
+      buildLessonSequence(outline, modules),
+      new Set(completedLessonIds),
+      new Set(quizLessonIds),
+      new Set(attempts.filter((a) => a.passed).map((a) => a.lesson_id))
     )
-    const lessonLocked =
-      !isInstructor && (programLock.locked || !!lockMap.get(currentLesson.id)?.locked)
-    if (lessonLocked) {
-      const lockedId = currentLesson.id
-      lessons = lessons.map((l) => (l.id === lockedId ? stripLessonBody(l) : l))
-    }
+    const lessonLocked = !isInstructor && (programLock.locked || !!lockMap.get(opened.id)?.locked)
+    const lessons = outline.map((l) =>
+      l.id === opened.id && body && !lessonLocked ? { ...l, ...body } : stripLessonBody(l)
+    )
 
-    const notesData = notesRes.data
+    // The class's teacher sees how many have today's lesson open.
+    if (!isInstructor && !lessonLocked && body) noteLessonOpened(userId, opened.id)
+
+    const notesData = must(notesRes)
     const noteText = notesData
       ? notesData.notes || notesData.content || ''
       : ''
@@ -164,14 +177,14 @@ export async function GET(request: NextRequest) {
         instructor: course.instructor,
       },
       isInstructor,
-      enrollment: !!enrollmentRes.data,
+      enrollment: enrolled,
       lessons,
-      modules: modulesRes.data || [],
-      completedLessonIds: (progressRes.data || []).map((p) => p.lesson_id),
+      modules,
+      completedLessonIds,
       notes: notesData ? { id: notesData.id, content: noteText } : null,
-      quiz: canView && !lessonLocked ? quizData.quiz : null,
-      quizLessonIds: quizData.quizLessonIds,
-      attempts: attemptsRes.data || [],
+      quiz: canView && !lessonLocked ? quiz : null,
+      quizLessonIds,
+      attempts,
       programLock: programLock.locked
         ? { title: programLock.blocking?.title || '', slug: programLock.blocking?.slug || '' }
         : null,

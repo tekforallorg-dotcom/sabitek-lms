@@ -887,6 +887,22 @@ export type Database = {
           },
         ]
       }
+      cohort_today: {
+        Row: { cohort_id: string; course_id: string; day: string; lesson_id: string; set_at: string; set_by: string | null }
+        Insert: { cohort_id: string; course_id: string; day?: string; lesson_id: string; set_at?: string; set_by?: string | null }
+        Update: { cohort_id?: string; course_id?: string; day?: string; lesson_id?: string; set_at?: string; set_by?: string | null }
+        Relationships: [
+          { foreignKeyName: "cohort_today_cohort_id_fkey"; columns: ["cohort_id"]; isOneToOne: true; referencedRelation: "cohorts"; referencedColumns: ["id"] },
+          { foreignKeyName: "cohort_today_lesson_id_fkey"; columns: ["lesson_id"]; isOneToOne: false; referencedRelation: "lessons"; referencedColumns: ["id"] },
+          { foreignKeyName: "cohort_today_course_id_fkey"; columns: ["course_id"]; isOneToOne: false; referencedRelation: "courses"; referencedColumns: ["id"] },
+        ]
+      }
+      cohort_today_opens: {
+        Row: { cohort_id: string; day: string; id: string; lesson_id: string; opened_at: string; user_id: string }
+        Insert: { cohort_id: string; day: string; id?: string; lesson_id: string; opened_at?: string; user_id: string }
+        Update: { cohort_id?: string; day?: string; lesson_id?: string; opened_at?: string; user_id?: string }
+        Relationships: []
+      }
       cohorts: {
         Row: {
           access_code: string | null
@@ -3469,6 +3485,7 @@ export type Database = {
           lesson_id: string
           passed: boolean
           score_percentage: number
+          submission_id: string | null
           time_taken_seconds: number | null
           updated_at: string
           user_id: string
@@ -3482,6 +3499,7 @@ export type Database = {
           lesson_id: string
           passed: boolean
           score_percentage: number
+          submission_id?: string | null
           time_taken_seconds?: number | null
           updated_at?: string
           user_id: string
@@ -3495,6 +3513,7 @@ export type Database = {
           lesson_id?: string
           passed?: boolean
           score_percentage?: number
+          submission_id?: string | null
           time_taken_seconds?: number | null
           updated_at?: string
           user_id?: string
@@ -5681,6 +5700,7 @@ export type Database = {
       instructor_can_view_user: { Args: { p_user: string }; Returns: boolean }
       is_blocked: { Args: { user_a: string; user_b: string }; Returns: boolean }
       is_class_email: { Args: { p_email: string }; Returns: boolean }
+      note_lesson_opened: { Args: { p_lesson_id: string; p_user_id: string }; Returns: undefined }
       is_cohort_member: {
         Args: { p_cohort_id: string; p_user_id: string }
         Returns: boolean
@@ -5705,6 +5725,10 @@ export type Database = {
       remove_unenrolled_class_account: {
         Args: { p_user_id: string }
         Returns: string
+      }
+      reorder_modules: {
+        Args: { p_course: string; p_modules: string[] }
+        Returns: number
       }
       update_study_streak: { Args: { p_user_id: string }; Returns: undefined }
       wallet_apply: {

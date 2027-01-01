@@ -1,13 +1,15 @@
 'use client'
-import { useState } from 'react'
-import { useRouter, usePathname } from 'next/navigation'
+import { displaySignInName } from '@/lib/class-accounts'
+import { useEffect, useState } from 'react'
+import { usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { isPlatformAdmin } from '@/lib/route-access'
 import NotificationBell from '@/components/layout/NotificationBell'
 // Wallet feature hidden (routes remain; nav entry removed)
-import { User, Settings, LogOut, ChevronDown, Sparkles } from 'lucide-react'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { User, Settings, LogOut, ChevronDown, Sparkles, MonitorCheck } from 'lucide-react'
 
 /* Nav link with animated gradient underline */
 function NavLink({
@@ -41,23 +43,37 @@ function NavLink({
 }
 
 export default function Header() {
-  const router = useRouter()
   const pathname = usePathname()
   const { user, userProfile, signOut, displayRole, homeRoute } = useAuth()
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
+  const [isFinishing, setIsFinishing] = useState(false)
+  const [leaving, setLeaving] = useState(false)
 
+  useEffect(() => {
+    if (!isUserMenuOpen && !isFinishing) return
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setIsUserMenuOpen(false)
+      setIsFinishing(false)
+    }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [isUserMenuOpen, isFinishing])
 
   // As the route guard has it: a school's instructor can have another platform role.
   const isInstructor = userProfile?.role === 'instructor' || isPlatformAdmin(userProfile) || homeRoute === '/instructor'
 
-  const handleLogout = async () => {
-    try {
-      await signOut()
-      setIsUserMenuOpen(false)
-    } catch (error) {
-      console.error('Error logging out:', error)
-    }
+  // The ones who share the school's computers.
+  const isPupil = homeRoute === '/dashboard' && !isInstructor
+
+  const name = userProfile?.full_name || displaySignInName(user?.email ?? '')
+
+  const handleLogout = async (next?: string) => {
+    if (leaving) return
+    setLeaving(true)
+    await signOut(next)
+    setLeaving(false)
   }
 
   // Use the server-resolved home route so institution admins land on
@@ -74,6 +90,7 @@ export default function Header() {
   }
 
   return (
+    <>
     <header className="sticky top-0 z-50 bg-white border-b border-gray-200">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
@@ -111,6 +128,9 @@ export default function Header() {
                 <div className="relative">
                   <button
                     onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
+                    aria-label={`Account menu, ${name}`}
+                    aria-expanded={isUserMenuOpen}
+                    aria-controls="account-menu"
                     className="flex items-center space-x-2 pl-2 pr-3 py-2 rounded-full border border-transparent hover:border-gray-200 hover:bg-gray-50 transition-all cursor-pointer"
                   >
                     {userProfile?.avatar_url ? (
@@ -127,9 +147,11 @@ export default function Header() {
                       </div>
                     )}
 
+                    <span className="hidden min-[360px]:block md:hidden max-w-16 truncate text-xs text-gray-900">{name.split(/[\s@]/)[0]}</span>
+
                     <div className="hidden md:block text-left">
                       <p className="text-sm font-medium text-gray-900">
-                        {userProfile?.full_name || user.email}
+                        {userProfile?.full_name || displaySignInName(user.email ?? '')}
                       </p>
                       {displayRole && (
                         <p className="text-xs text-gray-500 capitalize">
@@ -138,7 +160,7 @@ export default function Header() {
                       )}
                     </div>
 
-                    <ChevronDown className={`w-4 h-4 text-gray-500 transition-transform duration-200 ${isUserMenuOpen ? 'rotate-180' : ''}`} />
+                    <ChevronDown className={`hidden md:block w-4 h-4 text-gray-500 transition-transform duration-200 ${isUserMenuOpen ? 'rotate-180' : ''}`} />
                   </button>
 
                   {isUserMenuOpen && (
@@ -148,7 +170,7 @@ export default function Header() {
                         onClick={() => setIsUserMenuOpen(false)}
                       />
 
-                      <div className="absolute right-0 mt-2 w-60 bg-white rounded-xl border border-gray-200 py-2 z-20 overflow-hidden">
+                      <div id="account-menu" className="absolute right-0 mt-2 w-60 bg-white rounded-xl border border-gray-200 py-2 z-20 overflow-hidden">
                         <span className="absolute top-0 inset-x-8 h-px bg-gray-200" aria-hidden="true" />
 
                         <div className="px-4 py-3 border-b border-gray-200">
@@ -156,7 +178,7 @@ export default function Header() {
                             {userProfile?.full_name || 'User'}
                           </p>
                           <p className="text-xs text-gray-500 mt-1">
-                            {user.email}
+                            {displaySignInName(user.email ?? '')}
                           </p>
                         </div>
 
@@ -184,12 +206,28 @@ export default function Header() {
                         <hr className="my-2 border-gray-200" />
 
                         <div className="px-2 pb-1">
+                          {isPupil && (
+                            <button
+                              onClick={() => {
+                                setIsUserMenuOpen(false)
+                                setIsFinishing(true)
+                              }}
+                              className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-gray-50 hover:text-red-600 transition-colors w-full text-left cursor-pointer"
+                            >
+                              <MonitorCheck className="w-4 h-4 flex-shrink-0" />
+                              <span>
+                                End of period
+                                <span className="block text-xs text-gray-500">Get ready for the next pupil</span>
+                              </span>
+                            </button>
+                          )}
                           <button
-                            onClick={handleLogout}
+                            onClick={() => handleLogout()}
+                            disabled={leaving}
                             className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-red-600 hover:bg-red-50 transition-colors w-full text-left cursor-pointer"
                           >
                             <LogOut className="w-4 h-4" />
-                            <span>Logout</span>
+                            <span>{leaving ? 'Signing out...' : 'Sign out'}</span>
                           </button>
                         </div>
                       </div>
@@ -220,6 +258,7 @@ export default function Header() {
               className="md:hidden p-2 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
               onClick={() => setIsMenuOpen(!isMenuOpen)}
               aria-label={isMenuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={isMenuOpen}
             >
               <svg className="h-6 w-6 text-gray-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 {isMenuOpen ? (
@@ -254,7 +293,7 @@ export default function Header() {
                     )}
                     <div>
                       <p className="text-sm font-medium text-gray-900">
-                        {userProfile?.full_name || user.email}
+                        {userProfile?.full_name || displaySignInName(user.email ?? '')}
                       </p>
                       {displayRole && (
                         <p className="text-xs text-gray-500 capitalize">
@@ -304,10 +343,33 @@ export default function Header() {
                   Questions
                 </Link>
               )}
+
+              {user && (
+                <button
+                  onClick={() => handleLogout()}
+                  disabled={leaving}
+                  className="flex items-center gap-3 px-3 py-3 text-left text-sm font-medium text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  {leaving ? 'Signing out...' : 'Sign out'}
+                </button>
+              )}
             </div>
           </div>
         )}
       </div>
     </header>
+    <ConfirmDialog
+      isOpen={isFinishing && !!user}
+      onClose={() => setIsFinishing(false)}
+      title="End of period"
+      type="info"
+      message={`You are signed in as ${name}.\n\nAre you finished? This signs you out, so the next pupil can sign in.`}
+      actions={[
+        { label: 'Not yet', onClick: () => setIsFinishing(false), variant: 'secondary' },
+        { label: leaving ? 'Signing out...' : 'Yes, sign me out', onClick: () => handleLogout('/auth/login'), variant: 'primary' },
+      ]}
+    />
+    </>
   )
 }

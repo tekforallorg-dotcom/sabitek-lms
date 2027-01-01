@@ -34,6 +34,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import { askServer } from '@/lib/ask-server'
 
 /* ── Types ── */
 interface Course {
@@ -293,7 +295,7 @@ export default function ProgramDetailPage() {
 
   const [program, setProgram] = useState<Program | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [problem, setProblem] = useState<'not-found' | 'not-allowed' | 'connection' | null>(null)
   const [showAddCourseModal, setShowAddCourseModal] = useState(false)
   const [openCourseMenu, setOpenCourseMenu] = useState<string | null>(null)
   const [removingCourse, setRemovingCourse] = useState<string | null>(null)
@@ -303,97 +305,15 @@ export default function ProgramDetailPage() {
   const [detailsError, setDetailsError] = useState('')
 
   const fetchProgram = useCallback(async (signal?: AbortSignal) => {
-    try {
-      setLoading(true)
-      setError(null)
-
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session) {
-        if (!signal?.aborted) router.push('/auth/login')
-        return
-      }
-
-      if (signal?.aborted) return
-
-      const res = await fetch(`/api/programs/${programId}`, {
-        headers: { 'Authorization': `Bearer ${session.access_token}` },
-        signal,
-      })
-
-      if (signal?.aborted) return
-
-      if (!res.ok) {
-        const errorText = res.status === 404
-          ? 'Program not found'
-          : res.status === 403
-            ? 'You do not have access to this program'
-            : 'Failed to load program'
-        setError(errorText)
-        setLoading(false)
-        return
-      }
-
-      const result = await res.json()
-      if (signal?.aborted) return
-
-      // Handle both { data: program } and { id, name, ... } response formats
-      let programData = result.data || result
-      
-      if (programData?.id) {
-        // Enrich program_courses with course details if any exist
-        if (programData.program_courses?.length > 0) {
-          console.log('Enriching program courses...', programData.program_courses.length)
-          try {
-            const coursesRes = await fetch(`/api/programs/${programId}/courses`, {
-              headers: { Authorization: `Bearer ${session.access_token}` },
-              signal,
-            })
-            if (signal?.aborted) return
-            if (coursesRes.ok) {
-              const coursesData = await coursesRes.json()
-              console.log('Courses API response:', coursesData)
-              // Handle both { data: { courses: [...] } } and { courses: [...] } formats
-              const courses = coursesData.data?.courses || coursesData.courses
-              if (courses) {
-                programData = { ...programData, program_courses: courses }
-                console.log('Enriched program_courses:', programData.program_courses)
-              }
-            } else {
-              console.log('Courses API failed:', coursesRes.status)
-            }
-          } catch (enrichErr) {
-            console.error('Error enriching courses:', enrichErr)
-          }
-        }
-        setProgram(programData)
-        setError(null)
-      } else {
-        setError('Invalid response format')
-      }
-    } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      console.error('Error fetching program:', err)
-      if (!signal?.aborted) setError('Failed to load program')
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [programId, router])
-
-  const enrichProgramCourses = async (programData: Program, token: string) => {
-    try {
-      const res = await fetch(`/api/programs/${programId}/courses`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      if (res.ok) {
-        const { data } = await res.json()
-        if (data?.courses) {
-          programData.program_courses = data.courses
-        }
-      }
-    } catch (err) {
-      console.error('Error fetching program courses:', err)
-    }
-  }
+    setLoading(true)
+    setProblem(null)
+    const answer = await askServer<Program>(`/api/programs/${programId}`)
+    if (signal?.aborted) return
+    if (answer.kind === 'ok') setProgram(answer.data)
+    else if (answer.kind === 'not-found') setProblem('not-found')
+    else setProblem(answer.status === 403 ? 'not-allowed' : 'connection')
+    setLoading(false)
+  }, [programId])
 
   const startEditing = () => {
     if (!program) return
@@ -495,7 +415,15 @@ export default function ProgramDetailPage() {
     return <SabiPageLoader text="Loading program..." />
   }
 
-  if (error || !program) {
+  if (problem === 'connection') {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <ConnectionProblem title="We could not open this program." onRetry={() => fetchProgram()} />
+      </div>
+    )
+  }
+
+  if (problem || !program) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
         <div className="text-center max-w-sm">
@@ -503,9 +431,11 @@ export default function ProgramDetailPage() {
             <AlertCircle className="w-8 h-8 text-red-400" />
           </div>
           <h2 className="text-xl font-medium text-gray-900 mb-2">
-            {error === 'Program not found' ? 'Program Not Found' : 'Something Went Wrong'}
+            {problem === 'not-allowed' ? 'This program is not open to you' : 'Program not found'}
           </h2>
-          <p className="text-gray-500 mb-6 text-sm">{error || 'Program not found'}</p>
+          <p className="text-gray-500 mb-6 text-sm">
+            {problem === 'not-allowed' ? 'Ask your school admin if you need it.' : 'It may have been deleted.'}
+          </p>
           <Link href="/institution/programs">
             <Button variant="outline" className="gap-2">
               <ArrowRight className="w-4 h-4 rotate-180" />
@@ -685,7 +615,7 @@ export default function ProgramDetailPage() {
               ) : (
                 <div className="divide-y divide-gray-100">
                   {program.program_courses.map((pc, index) => {
-                    const courseTitle = pc.course?.title || `Course ${index + 1}`
+                    const courseTitle = pc.course?.title || 'A course that is not published'
                     const isRemoving = removingCourse === pc.course_id
                     return (
                       <div key={pc.id} className={`flex items-center gap-4 p-4 hover:bg-gray-50 transition-colors ${isRemoving ? 'opacity-50' : ''}`}>

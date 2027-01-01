@@ -90,6 +90,7 @@ beforeEach(() => {
       const from = (Number(url.searchParams.get('page')) - 1) * 100
       return Response.json({ invites: invites.slice(from, from + 100), total: invites.length })
     }
+    if (url.pathname.endsWith('/today')) return Response.json({ courses: [], today: null, pupils: 0, opened: 0, finished: 0 })
     return cohort(request, params)
   })
 })

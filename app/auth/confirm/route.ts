@@ -4,30 +4,26 @@ import { createClient } from '@supabase/supabase-js'
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
 
+/** Opened from an email: a new account to confirm, or a password to choose. */
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
   const token_hash = searchParams.get('token_hash')
   const type = searchParams.get('type')
+  const to = (path: string) => NextResponse.redirect(new URL(path, request.url))
 
-  console.log('[CONFIRM] Token verification request:', { hasToken: !!token_hash, type })
-
-  // Validate parameters
-  if (!token_hash || !type) {
-    console.error('[CONFIRM] Missing token_hash or type')
-    return NextResponse.redirect(
-      new URL('/auth/login?message=invalid-link', request.url)
-    )
+  // A password link is not used up here: the reset page sends it on, and can do
+  // so again if it is loaded again before it has heard back. It also says what
+  // to do about one that does not work. (And a mail program that opens every
+  // link to check it uses nothing up.)
+  if (type === 'recovery') {
+    return to(`/auth/reset-password?${token_hash ? `token_hash=${encodeURIComponent(token_hash)}` : 'error=link'}`)
   }
 
-  // Only handle recovery and signup types
-  if (type !== 'recovery' && type !== 'signup') {
-    console.error('[CONFIRM] Invalid type:', type)
-    return NextResponse.redirect(
-      new URL('/auth/login?message=invalid-link', request.url)
-    )
-  }
+  const failed = (message: string) => to(`/auth/login?message=${message}`)
+  if (!token_hash || type !== 'signup') return failed('invalid-link')
 
-  // Create admin client for verification
+  // verifyOtp() attaches the person's session to the client it is called on,
+  // so it is never the shared one (see lib/supabase-admin.ts).
   const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
     auth: {
       autoRefreshToken: false,
@@ -36,45 +32,20 @@ export async function GET(request: NextRequest) {
   })
 
   try {
-    console.log(`[CONFIRM] Verifying ${type} token...`)
-
-    // Verify the OTP token
-    const { data, error } = await supabaseAdmin.auth.verifyOtp({
-      token_hash,
-      type: type as 'recovery' | 'signup',
-    })
+    const { data, error } = await supabaseAdmin.auth.verifyOtp({ token_hash, type })
 
     if (error) {
-      console.error('[CONFIRM] Verification failed:', error.message)
-      return NextResponse.redirect(
-        new URL('/auth/login?message=invalid-or-expired-link', request.url)
-      )
+      console.error('[CONFIRM] Link refused:', error.code ?? error.status)
+      return failed('invalid-or-expired-link')
     }
+    if (!data.session || !data.user) return failed('verification-failed')
 
-    if (!data.session || !data.user) {
-      console.error('[CONFIRM] No session returned from verification')
-      return NextResponse.redirect(
-        new URL('/auth/login?message=verification-failed', request.url)
-      )
-    }
-
-    console.log('[CONFIRM] Token verified for user:', data.user.email)
-
-    // Build redirect URL with session tokens in hash fragment
-    // This allows the client-side Supabase to pick up the session
-    const redirectPath = type === 'recovery' ? '/auth/reset-password' : '/auth/confirmed'
-    const redirectUrl = new URL(redirectPath, request.url)
-
-    // Add session to URL hash (Supabase client will auto-detect this)
+    // The browser's own Supabase client picks the session up from the fragment.
+    const redirectUrl = new URL('/auth/confirmed', request.url)
     redirectUrl.hash = `access_token=${data.session.access_token}&refresh_token=${data.session.refresh_token}&expires_in=${data.session.expires_in}&token_type=bearer&type=${type}`
-
-    console.log('[CONFIRM] Redirecting to:', redirectPath, 'with session in hash')
-
     return NextResponse.redirect(redirectUrl)
-  } catch (err: any) {
-    console.error('[CONFIRM] Unexpected error:', err)
-    return NextResponse.redirect(
-      new URL('/auth/login?message=verification-error', request.url)
-    )
+  } catch {
+    console.error('[CONFIRM] Link could not be checked')
+    return failed('verification-error')
   }
 }
