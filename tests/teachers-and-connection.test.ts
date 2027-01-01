@@ -794,10 +794,10 @@ describe('the course builder', () => {
   })
 
   it('a module saved by another tab at the same moment is not overwritten, and both texts are kept', async () => {
-    const module = modulesOf()[0]
-    Object.assign(module, { updated_at: LOADED, description: null })
+    const theModule = modulesOf()[0]
+    Object.assign(theModule, { updated_at: LOADED, description: null })
     await edit()
-    page!.all().find((n) => n.props['aria-label'] === `Edit module “${module.title}”`)!.props.onClick!()
+    page!.all().find((n) => n.props['aria-label'] === `Edit module “${theModule.title}”`)!.props.onClick!()
     await see('A module groups lessons')
     page!.type('For example: Week 1', 'Mine')
     await see('not in the course yet')
@@ -807,38 +807,38 @@ describe('the course builder', () => {
     vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
       if (first && init.method === 'PATCH' && String(input).includes('/rest/v1/modules')) {
         first = false
-        Object.assign(module, { title: 'Theirs', updated_at: '2027-01-01T09:00:00+00:00' })
+        Object.assign(theModule, { title: 'Theirs', updated_at: '2027-01-01T09:00:00+00:00' })
       }
       return real(input, init)
     })
     page!.press('Save module')
     await see('This module was changed somewhere else')
-    expect(module.title).toBe('Theirs')
+    expect(theModule.title).toBe('Theirs')
     page!.press('Save mine instead')
     await see('Another version of this module')
-    expect(module.title).toBe('Mine')
+    expect(theModule.title).toBe('Mine')
   })
 
   it('a module whose place alone was changed is saved without a question', async () => {
-    const module = modulesOf()[0]
-    Object.assign(module, { updated_at: LOADED, description: null })
+    const theModule = modulesOf()[0]
+    Object.assign(theModule, { updated_at: LOADED, description: null })
     await edit()
-    page!.all().find((n) => n.props['aria-label'] === `Edit module “${module.title}”`)!.props.onClick!()
+    page!.all().find((n) => n.props['aria-label'] === `Edit module “${theModule.title}”`)!.props.onClick!()
     await see('A module groups lessons')
-    Object.assign(module, { order_index: 7, updated_at: '2027-01-01T09:00:00+00:00' })
+    Object.assign(theModule, { order_index: 7, updated_at: '2027-01-01T09:00:00+00:00' })
     page!.type('For example: Week 1', 'Mine')
     await see('not in the course yet')
     page!.press('Save module')
     await see('Saved.')
-    expect(module).toMatchObject({ title: 'Mine', order_index: 7 })
+    expect(theModule).toMatchObject({ title: 'Mine', order_index: 7 })
   })
 
   it('no two things on the page have the same id, also when a module and its quiz share one', async () => {
-    const module = modulesOf()[0]
-    db.lessons.push({ id: module.id, course_id: course().id, title: 'Its quiz', slug: 'its-quiz', content_type: 'quiz', lesson_order: 98, module_id: module.id })
+    const theModule = modulesOf()[0]
+    db.lessons.push({ id: theModule.id, course_id: course().id, title: 'Its quiz', slug: 'its-quiz', content_type: 'quiz', lesson_order: 98, module_id: theModule.id })
     await edit()
     const ids = page!.all().flatMap((n) => (n.props.id ? [String(n.props.id)] : []))
-    expect(ids).toEqual(expect.arrayContaining([`outline-module-${module.id}`, `outline-quiz-${module.id}`]))
+    expect(ids).toEqual(expect.arrayContaining([`outline-module-${theModule.id}`, `outline-quiz-${theModule.id}`]))
     expect(new Set(ids).size).toBe(ids.length)
   })
 
@@ -1172,30 +1172,30 @@ describe('a module with an id of the page', () => {
 
 describe('changing a module over the version the page knew', () => {
   const VERSION = '2027-01-01T08:00:00.123456+00:00'
-  const module = () => db.modules.find((one) => one.course_id === courseCalled('Our own biology').id)!
-  const save = (body: object) => ask(`/api/modules/${module().id}`, { method: 'PATCH', body: JSON.stringify(body) })
+  const theModule = () => db.modules.find((one) => one.course_id === courseCalled('Our own biology').id)!
+  const save = (body: object) => ask(`/api/modules/${theModule().id}`, { method: 'PATCH', body: JSON.stringify(body) })
   beforeEach(() => {
     as('writer')
-    module().updated_at = VERSION
+    theModule().updated_at = VERSION
   })
   it('is done when it is still that one', async () => {
     expect((await save({ title: 'Week 1', version: VERSION })).status).toBe(200)
-    expect(module().title).toBe('Week 1')
-    expect(module().updated_at).not.toBe(VERSION)
+    expect(theModule().title).toBe('Week 1')
+    expect(theModule().updated_at).not.toBe(VERSION)
   })
   it('is refused when it is not, and nothing is changed', async () => {
-    const before = module().title
-    module().updated_at = '2027-01-01T09:00:00+00:00'
+    const before = theModule().title
+    theModule().updated_at = '2027-01-01T09:00:00+00:00'
     expect((await save({ title: 'Week 1', version: VERSION })).status).toBe(409)
-    expect(module().title).toBe(before)
+    expect(theModule().title).toBe(before)
     expect(db.audit_logs).toEqual([])
   })
   it('asks nothing of a call without a version, and is for the owner only', async () => {
-    module().updated_at = '2027-01-01T09:00:00+00:00'
+    theModule().updated_at = '2027-01-01T09:00:00+00:00'
     expect((await save({ title: 'Week 1' })).status).toBe(200)
     expect((await save({ title: 'Week 1', version: 'yesterday' })).status).toBe(400)
     as('principal')
-    expect((await save({ title: 'Week 2', version: module().updated_at })).status).toBe(403)
+    expect((await save({ title: 'Week 2', version: theModule().updated_at })).status).toBe(403)
   })
   it('two at the same moment: one is saved and one is told', async () => {
     const answers = await Promise.all([save({ title: 'One', version: VERSION }), save({ title: 'Two', version: VERSION })])
