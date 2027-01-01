@@ -1,5 +1,7 @@
 'use client'
 
+import { coverAddress } from '@/lib/course-covers'
+
 /**
  * How next/image turns a stored address into the address the browser loads.
  *
@@ -7,7 +9,8 @@
  * resizer has a monthly allowance on this plan; once it was used up it
  * answered 402 and course covers showed as broken (seen on production on
  * 2026-12-17). An image that always loads beats a smaller one that sometimes
- * does not.
+ * does not. A course cover has its small copy stored with it instead
+ * (lib/course-covers.ts), which is loaded wherever it is large enough.
  *
  * The resizer also did a second job: it refused any address outside the
  * allowed hosts, so a browser was never sent to a host someone had typed into
@@ -63,6 +66,7 @@ export function isAllowedImage(src: string): boolean {
   return resolveImage(src) !== null
 }
 
-export default function imageLoader({ src }: { src: string; width: number; quality?: number }): string {
-  return resolveImage(src) ?? BLANK_IMAGE
+export default function imageLoader({ src, width }: { src: string; width: number; quality?: number }): string {
+  const address = resolveImage(src)
+  return address ? coverAddress(address, width) : BLANK_IMAGE
 }

@@ -34,6 +34,8 @@ interface Application {
   reviewed_at: string | null
   created_at: string
   institution_id: string | null
+  /** Somebody can run the school. */
+  ready: boolean
 }
 
 const REASON_MAX_LENGTH = 1000
@@ -41,6 +43,7 @@ const REASON_MAX_LENGTH = 1000
 const statusStyles: Record<string, { bg: string; text: string; dot: string }> = {
   pending: { bg: 'bg-red-50 ring-1 ring-gray-200', text: 'text-red-700', dot: 'bg-red-400' },
   approved: { bg: 'bg-green-50 ring-1 ring-green-100', text: 'text-green-700', dot: 'bg-green-400' },
+  unfinished: { bg: 'bg-amber-50 ring-1 ring-amber-100', text: 'text-amber-700', dot: 'bg-amber-400' },
   rejected: { bg: 'bg-gray-100 ring-1 ring-gray-200', text: 'text-gray-600', dot: 'bg-gray-400' },
 }
 
@@ -109,7 +112,7 @@ export default function ApplicationsPage() {
     fetchApplications()
   }, [statusFilter])
 
-  const handleReview = async (appId: string, action: 'approve' | 'reject', reason?: string) => {
+  const handleReview = async (appId: string, action: 'approve' | 'reject' | 'finish_setup' | 'send_welcome', reason?: string) => {
     setActionLoading(appId)
     try {
       const session = await getSession()
@@ -132,13 +135,13 @@ export default function ApplicationsPage() {
 
       if (!res.ok) {
         console.error('Review failed:', json.error)
-        toast.error(json.error || 'The review was not saved. Please try again.')
+        toast.error(json.error || 'That was not saved. Please try again.')
         return
       }
 
       // Approval can succeed while the workspace or the welcome email fails.
       // The API says so in its message; show it instead of refreshing silently.
-      if (action === 'approve' && (json.provisioned === false || json.email_sent === false)) {
+      if (action !== 'reject' && (json.provisioned === false || json.email_sent === false)) {
         toast.warning(json.message || 'Approved, but setting up the workspace did not finish.', 20000)
       } else if (json.message) {
         toast.success(json.message)
@@ -157,7 +160,7 @@ export default function ApplicationsPage() {
     setConfirmDialog({
       isOpen: true,
       title: 'Approve Application',
-      message: `Approve ${app.organisation_name} (${app.email})? This will create their institution workspace.`,
+      message: `Approve ${app.organisation_name} (${app.email})? This will set up their workspace and email them.`,
       onConfirm: async () => {
         setConfirmDialog(prev => ({ ...prev, isOpen: false }))
         await handleReview(app.id, 'approve')
@@ -341,7 +344,8 @@ export default function ApplicationsPage() {
       ) : (
         <div className="space-y-3">
           {applications.map((app) => {
-            const style = statusStyles[app.status] || statusStyles.pending
+            const unfinished = app.status === 'approved' && !app.ready
+            const style = statusStyles[unfinished ? 'unfinished' : app.status] || statusStyles.pending
             const isExpanded = expandedId === app.id
             const isLoading = actionLoading === app.id
 
@@ -371,7 +375,7 @@ export default function ApplicationsPage() {
                   <div className="flex flex-col items-end gap-1 flex-shrink-0">
                     <span className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium capitalize ${style.bg} ${style.text}`}>
                       <span className={`w-1.5 h-1.5 rounded-full ${style.dot}`} />
-                      {app.status}
+                      {unfinished ? 'Not ready' : app.status}
                     </span>
                     <span className="text-xs text-gray-400">{formatDate(app.created_at)}</span>
                   </div>
@@ -439,12 +443,26 @@ export default function ApplicationsPage() {
                       </div>
                     )}
 
-                    {app.status === 'approved' && app.institution_id && (
-                      <div className="flex items-center gap-2 pt-2">
-                        <span className="text-xs font-medium text-green-700 bg-green-50 ring-1 ring-green-100 px-3 py-1 rounded-full flex items-center gap-1">
-                          <CheckCircle className="w-3 h-3" />
-                          Workspace provisioned
-                        </span>
+                    {app.status === 'approved' && (
+                      <div className="flex flex-wrap items-center gap-3 pt-2">
+                        {app.ready ? (
+                          <span className="text-xs font-medium text-green-700 bg-green-50 ring-1 ring-green-100 px-3 py-1 rounded-full flex items-center gap-1">
+                            <CheckCircle className="w-3 h-3" />
+                            Ready
+                          </span>
+                        ) : (
+                          <p className="text-sm text-amber-700">This school has no admin who can sign in yet.</p>
+                        )}
+                        <Button
+                          onClick={() => handleReview(app.id, app.ready ? 'send_welcome' : 'finish_setup')}
+                          disabled={isLoading}
+                          variant={app.ready ? 'outline' : undefined}
+                          className={app.ready ? 'bg-white border-gray-200 rounded-full' : 'bg-red-600 hover:bg-red-700 text-white font-medium rounded-full'}
+                          size="sm"
+                        >
+                          {isLoading && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+                          {app.ready ? 'Send the welcome email again' : 'Finish setting up'}
+                        </Button>
                       </div>
                     )}
                   </div>

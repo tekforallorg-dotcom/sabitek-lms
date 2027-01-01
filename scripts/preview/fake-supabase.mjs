@@ -40,6 +40,16 @@ db.cohort_invites = [{
   id: '00000022-0000-4000-8000-000000000001', token: 'made-up-class-invite', cohort_id: '00000014-0000-4000-8000-000000000002', type: 'LINK',
   status: 'ACTIVE', expires_at: null, max_uses: null, use_count: 0, created_at: '2026-12-01T09:00:00Z',
 }]
+// For "boss": a school that asks for a workspace, one that is ready, and one whose setup stopped halfway.
+const applied = (n, organisation_name, more) => ({
+  id: `00000023-0000-4000-8000-00000000000${n}`, organisation_name, full_name: 'Ngozi Head', email: `head${n}@preview.test`, org_type: 'school', role_title: 'Principal',
+  country: 'Nigeria', learner_count: '200', description: 'Computer lessons for JSS 1.', status: 'approved', institution_id: null, created_at: `2026-12-1${n}T09:00:00Z`, ...more,
+})
+db.institution_applications = [
+  applied(1, 'Valley College', { status: 'pending' }),
+  applied(2, 'Hilltop School', { institution_id: db.institution_members.find((m) => m.role === 'institution_admin' && m.status === 'active').institution_id }),
+  applied(3, 'Riverside School'),
+]
 
 createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${PORT}`)

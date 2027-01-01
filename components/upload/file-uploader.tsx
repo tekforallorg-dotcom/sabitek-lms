@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase'
 import { Upload, X, File } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
+import { COVERS, MAX_COVER_MB, SIZED_COVERS, SMALL_ENDING, makeSmallCover } from '@/lib/course-covers'
 import { unguessableName } from '@/lib/upload-name'
 
 const EXTENSION_FOR_TYPE: Record<string, string> = {
@@ -14,6 +15,9 @@ const EXTENSION_FOR_TYPE: Record<string, string> = {
   'image/webp': 'webp',
   'application/pdf': 'pdf',
 }
+
+/** A stored picture never changes (a new one gets a new name), so a browser may keep it for a year. */
+const FOR_GOOD = { cacheControl: '31536000' }
 
 interface FileUploaderProps {
   label: string
@@ -49,9 +53,13 @@ export default function FileUploader({
       console.log('File selected:', file.name, file.type, file.size)
       setFileName(file.name)
 
-      if (file.size > 50 * 1024 * 1024) {
+      const isCover = folder === COVERS
+      const maxMb = isCover ? MAX_COVER_MB : 50
+      if (file.size > maxMb * 1024 * 1024) {
         console.log('File too large')
-        throw new Error('File size must be less than 50MB.')
+        throw new Error(
+          isCover ? `Choose a picture smaller than ${maxMb} MB.` : `File size must be less than ${maxMb}MB.`
+        )
       }
 
       // The bucket serves a file to anyone who has its exact address, so the
@@ -62,13 +70,23 @@ export default function FileUploader({
       const nameExt = file.name.includes('.') ? (file.name.split('.').pop() || '').toLowerCase() : ''
       const fileExt = EXTENSION_FOR_TYPE[file.type] || nameExt || 'bin'
       const uniqueFileName = `${unguessableName()}.${fileExt}`
-      const filePath = `${folder}/${uniqueFileName}`
+      let filePath = `${folder}/${uniqueFileName}`
+
+      // A cover goes with a small copy for the cards. The copy is stored first:
+      // an address in that folder promises there is one.
+      const small = isCover ? await makeSmallCover(file) : null
+      if (small) {
+        const { error: smallError } = await supabase.storage
+          .from('course-materials')
+          .upload(`${SIZED_COVERS}/${uniqueFileName}${SMALL_ENDING}`, small, FOR_GOOD)
+        if (!smallError) filePath = `${SIZED_COVERS}/${uniqueFileName}`
+      }
       
       console.log('Uploading to:', filePath)
 
       const { error: uploadError } = await supabase.storage
         .from('course-materials')
-        .upload(filePath, file)
+        .upload(filePath, file, isCover ? FOR_GOOD : undefined)
 
       console.log('Upload response, error:', uploadError)
 

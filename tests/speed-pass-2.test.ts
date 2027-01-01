@@ -7,6 +7,7 @@ import {
   fetchMyMembership,
   forgetMyMembership,
 } from '@/lib/my-membership'
+import { makeSmallCover, smallSize } from '@/lib/course-covers'
 import imageLoader, { BLANK_IMAGE, IMAGE_HOSTS, isAllowedImage } from '@/lib/image-loader'
 
 const ROOT = process.cwd()
@@ -349,6 +350,28 @@ describe('course covers do not depend on the image resizing allowance', () => {
     expect(imageLoader({ src: 'https://lh3.googleusercontent.com/a/photo', width: 40 })).toBe(
       'https://lh3.googleusercontent.com/a/photo'
     )
+  })
+
+  it('a cover stored with a small copy is loaded small, except where it is shown wide', () => {
+    const sized = cover.replace('course-covers/', 'course-covers/sized/')
+    expect(imageLoader({ src: sized, width: 128 })).toBe(`${sized}.small.webp`)
+    // A card on a phone with three pixels to the point.
+    expect(imageLoader({ src: sized, width: 1200 })).toBe(`${sized}.small.webp`)
+    expect(imageLoader({ src: sized, width: 1920 })).toBe(sized)
+    // Only the folder that promises a copy, and never a copy of a copy.
+    for (const other of [`${sized}.small.webp`, `${sized}?v=1`, '/course-covers/sized/a.jpg', sized.replace('course-materials', 'avatars')]) {
+      expect(imageLoader({ src: other, width: 128 }), other).toBe(other)
+    }
+    const outside = 'https://evil.example/course-materials/course-covers/sized/a.jpg'
+    expect(imageLoader({ src: outside, width: 128 })).toBe(BLANK_IMAGE)
+  })
+
+  it('the small copy fits 960 by 960, keeps its shape and is never enlarged', async () => {
+    expect([smallSize(4000, 3000), smallSize(3000, 4000), smallSize(300, 200), smallSize(5000, 1)]).toEqual([
+      { width: 960, height: 720 }, { width: 720, height: 960 }, { width: 300, height: 200 }, { width: 960, height: 1 },
+    ])
+    // A browser that cannot make one: the original is used.
+    expect(await makeSmallCover(new Blob(['x']))).toBeNull()
   })
 
   it('an address outside the allowed hosts never reaches the browser', () => {

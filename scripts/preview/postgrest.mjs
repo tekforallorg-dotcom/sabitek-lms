@@ -176,6 +176,8 @@ export function answer(db, { method, url, headers, body }) {
     }
     return { status: 204 }
   }
+  // Any other is not there, as before its migration has been run.
+  if (url.pathname.startsWith('/rest/v1/rpc/')) return { status: 404, body: { code: 'PGRST202', message: `The preview has no ${url.pathname}` } }
   const table = url.pathname.match(/^\/rest\/v1\/(\w+)$/)?.[1]
   if (!table || !db[table]) return { status: 404, body: { message: `The preview has no ${url.pathname}` } }
   const params = url.searchParams
