@@ -1,7 +1,7 @@
 'use client'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
-import { here } from '@/adaptive/ask'
+import { askHome } from '@/adaptive/head-start'
 import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
 import { plainLink } from '@/adaptive/ui/parts'
@@ -9,7 +9,6 @@ import { useWhichPage } from '@/adaptive/which-page'
 import OldDashboard from '@/components/institution/OldDashboard'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
-import { askServer } from '@/lib/ask-server'
 import HomePage from './HomePage'
 import OldPageNote from './OldPageNote'
 
@@ -30,7 +29,7 @@ export default function OrganisationHome() {
     if (!userId || wentBack || home || which === 'waiting') return
     if (which === 'old') return setHome({ look: 'old' })
     let gone = false
-    askServer<Home>(here(), 'needed', userId).then((answer) => {
+    askHome(userId).then((answer) => {
       if (!gone) setHome(answer.kind === 'ok' ? answer.data : { look: 'old' })
     })
     return () => { gone = true }

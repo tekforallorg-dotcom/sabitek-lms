@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { getAs, here } from '@/adaptive/ask'
+import { askHome } from '@/adaptive/head-start'
 import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
 import { useWhichPage } from '@/adaptive/which-page'
@@ -36,7 +36,7 @@ export default function LearnerHome() {
     if (!userId || wentBack || home || which === 'waiting') return
     if (which === 'old') return setState({ of: userId, home: { look: 'old' } })
     let gone = false
-    getAs<Home>(userId, here()).then((answer) => {
+    askHome(userId).then((answer) => {
       if (gone) return
       setState({ of: userId, home: answer.kind === 'ok' ? answer.data : answer.kind === 'failed' && answer.status === null ? 'offline' : { look: 'old' } })
     })

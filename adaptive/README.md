@@ -72,6 +72,7 @@ adaptive/
   reading.server.ts        which figures an organisation's page and a learner's page are made of
   learner.server.ts        who a learner is here: their cohorts, and the organisation they give the page its words from
   ask.ts                   asking from the browser, as the person the page is about or not at all
+  head-start.ts            the page's figures asked for while the guard still finds out who it is
   engine/                  the rules. No React, no database, no AI
   ai/
     instructions/          what DeepSeek is told, in numbered files (its own README)

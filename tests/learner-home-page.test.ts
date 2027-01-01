@@ -9,6 +9,7 @@ import type { NewHome } from '@/adaptive/home'
 const here = vi.hoisted(() => ({
   auth: {} as Record<string, any>,
   session: 'ada' as string | null,
+  path: '/dashboard',
   asked: [] as string[],
   sent: [] as [string, unknown][],
   went: [] as string[],
@@ -16,13 +17,14 @@ const here = vi.hoisted(() => ({
   reply: null as unknown as () => Response | Promise<Response>,
 }))
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => here.auth }))
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: (to: string) => void here.went.push(to) }) }))
+vi.mock('next/navigation', () => ({ usePathname: () => here.path, useRouter: () => ({ push: (to: string) => void here.went.push(to) }) }))
 vi.mock('next/link', () => ({ default: 'a' }))
 vi.mock('next/image', () => ({ default: 'img' }))
 vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: here.session ? { access_token: here.session, user: { id: here.session } } : null }, error: null }) } } }))
 vi.mock('@/components/dashboard/OldDashboard', () => ({ default: () => 'THE OLD PAGE' }))
 vi.mock('@/components/ui/SabiLoader', () => ({ SabiPageLoader: () => 'LOADING' }))
 
+import HomeHeadStart from '@/adaptive/head-start'
 import LearnerHome from '@/adaptive/screens/LearnerHome'
 
 const MENU = [{ label: 'Home', href: '/dashboard' }]
@@ -53,7 +55,7 @@ beforeEach(() => {
   vi.stubGlobal('window', { innerWidth: 1200, scrollTo: () => {}, addEventListener: () => {}, removeEventListener: () => {} })
   vi.stubGlobal('navigator', {})
   vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: (_: string, tell: () => void) => void listeners.push(tell), removeEventListener: (_: string, tell: () => void) => void (listeners = listeners.filter((one) => one !== tell)) })
-  Object.assign(here, { session: 'ada', asked: [], sent: [], went: [] })
+  Object.assign(here, { session: 'ada', path: '/dashboard', asked: [], sent: [], went: [] })
   vi.stubGlobal('fetch', async (path: string, init: RequestInit = {}) => {
     if (init.method === 'POST') here.sent.push([path, JSON.parse(String(init.body))])
     else here.asked.push(`${path} as ${new Headers(init.headers).get('Authorization')?.slice(7)}`)
@@ -197,5 +199,47 @@ describe('looking again', () => {
     await settle()
     expect(drawn.text()).toContain('Start first lesson')
     expect(drawn.text()).not.toContain('Nothing new yet.')
+  })
+})
+
+describe('the head start', () => {
+  const begin = async (auth: object) => {
+    here.auth = auth
+    renderPage(createElement(HomeHeadStart))
+    await settle()
+  }
+  it('asks once for both, before the guard has let them in', async () => {
+    here.reply = () => ok(page({ kind: 'browse' }))
+    await begin(person('ada', 'Ada Obi', { confirmedMenu: undefined }))
+    expect(here.asked).toHaveLength(1)
+    expect((await open(person('ada', 'Ada Obi'))).text()).toContain('Find your first course')
+    expect(here.asked).toHaveLength(1)
+  })
+  it('asks nothing where the new page is off or not known of, nor on another page', async () => {
+    for (const menu of [null, undefined]) await begin(person('ada', 'Ada Obi', { menu, confirmedMenu: undefined }))
+    here.path = '/institution/cohorts'
+    await begin(person('ada', 'Ada Obi'))
+    expect(here.asked).toEqual([])
+  })
+  it('is for the one it was asked for: the next person gets their own', async () => {
+    here.reply = () => ok(page({ kind: 'browse' }, {}, 'Ada’s centre'))
+    await begin(person('ada', 'Ada Obi'))
+    here.session = 'bola'
+    here.reply = () => ok(page({ kind: 'browse' }, {}, 'Bola’s centre'))
+    const drawn = await open(person('bola', 'Bola Ade'))
+    expect(drawn.text()).toContain('Bola’s centre')
+    expect(here.asked.map((one) => one.split(' as ')[1])).toEqual(['ada', 'bola'])
+  })
+  it('is not drawn when the switch was turned off meanwhile, and is asked again when it was lost or is old', async () => {
+    here.reply = () => ok(page({ kind: 'browse' }))
+    await begin(person('ada', 'Ada Obi'))
+    expect((await open(person('ada', 'Ada Obi', { confirmedMenu: null }))).text()).toBe('THE OLD PAGE')
+    await vi.advanceTimersByTimeAsync(20_000)
+    await open(person('ada', 'Ada Obi'))
+    expect(here.asked).toHaveLength(2)
+    here.reply = () => { throw new TypeError('Failed to fetch') }
+    await begin(person('ada', 'Ada Obi'))
+    here.reply = () => ok(page({ kind: 'browse' }))
+    expect((await open(person('ada', 'Ada Obi'))).text()).toContain('Find your first course')
   })
 })
