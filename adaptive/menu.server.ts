@@ -1,4 +1,4 @@
-import { newPageOf, readLearner } from '@/adaptive/learner.server'
+import { newPageOf, readPlaces } from '@/adaptive/learner.server'
 import { MENUS, type MenuItem } from '@/adaptive/packs/menus'
 import { say, wordsOf, type Words } from '@/adaptive/packs/words'
 import { newHomeFor, READY, someLearnersHaveIt } from '@/adaptive/switch.server'
@@ -19,13 +19,12 @@ export async function menuFor(role: string, school: School): Promise<MenuItem[] 
   return inWords(role as keyof typeof MENUS, wordsOf(school.type as InstitutionVerticalType, school.terminology_pack as Record<string, string> | null))
 }
 
-/** The same for a learner, by the rule of their page (askedBy). Where the switch is off nothing is read. Any doubt is the usual one. */
-export async function menuForLearner(userId: string): Promise<MenuItem[] | null> {
+/** The same for a learner, and the organisation their page is of, by the rule of that page (askedBy). Where the switch is off nothing is read. Any doubt is the usual one. */
+export async function menuForLearner(userId: string): Promise<{ menu: MenuItem[]; organisation: string | null } | null> {
   try {
     if (!(await someLearnersHaveIt())) return null
-    const learner = await readLearner(userId)
-    const setting = learner && (await newPageOf(learner))
-    return setting && inWords('learner', setting.words)
+    const setting = await newPageOf(await readPlaces(userId))
+    return setting && { menu: inWords('learner', setting.words), organisation: setting.school?.id ?? null }
   } catch (error) {
     console.error("[adaptive] a learner's menu could not be read:", error)
     return null

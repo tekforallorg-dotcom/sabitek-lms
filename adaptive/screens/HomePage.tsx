@@ -1,6 +1,7 @@
 'use client'
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAs, here, postAs, type Ask } from '@/adaptive/ask'
+import { onlyTheirs, placeOf, samePlace, type Heard, type HomePath } from '@/adaptive/belongs'
 import { viewOf, type PageTools } from '@/adaptive/blocks/views'
 import type { Preference } from '@/adaptive/contract/types'
 import type { Changed, Home, HomeBlock, NewHome } from '@/adaptive/home'
@@ -10,6 +11,8 @@ import ChangePage from './ChangePage'
 
 interface Props {
   userId: string
+  /** Where this page is. */
+  at: HomePath
   first: NewHome
   /** As they are greeted. null: no name to greet them by. */
   name: string | null
@@ -18,10 +21,12 @@ interface Props {
   /** Further links, between "Change this page" and the way back. */
   links?: ReactNode
   onOld: () => void
+  /** Their page is another one now: another role or organisation, the old page, or somewhere else. */
+  onOther: (heard: Heard) => void
 }
 
 /** The page put together for somebody, whoever they are: a greeting, its blocks, and what can be changed about it. */
-export default function HomePage({ userId, first, name, beside, links, onOld }: Props) {
+export default function HomePage({ userId, at, first, name, beside, links, onOld, onOther }: Props) {
   const [home, setHome] = useState(first)
   const [done, setDone] = useState<{ told: string; before: Preference | null; undoable: boolean } | null>(null)
   const [open, setOpen] = useState(false)
@@ -31,29 +36,36 @@ export default function HomePage({ userId, first, name, beside, links, onOld }: 
   /** Goes up with every change of theirs: figures asked for before one do not undo it. */
   const turn = useRef(0)
 
+  /** What the server said, if it is still this page's. False: nothing could be shown, and what is there stays. */
+  const take = useCallback((heard: Heard): boolean => {
+    if (heard.kind === 'failed') return false
+    if (heard.kind === 'home' && heard.home.look === 'new' && samePlace(placeOf(heard.home), placeOf(first))) setHome(heard.home)
+    else onOther(heard)
+    return true
+  }, [first, onOther])
+
   const ask = useCallback(async (body: Ask): Promise<'done' | 'cannot' | 'unclear' | 'failed'> => {
     turn.current += 1
     const answer = await postAs<Changed>(userId, here(), body)
     if (answer.kind !== 'ok') return 'failed'
     if (!answer.data.understood) return answer.data.why
-    changed.current = true
     turn.current += 1
-    setHome(answer.data.home)
+    if (!take(await onlyTheirs(userId, at, { kind: 'ok', data: answer.data.home }))) return 'failed'
+    changed.current = true
     setDone({ told: answer.data.told, before: answer.data.before, undoable: !('undo' in body) })
     return 'done'
-  }, [userId])
+  }, [userId, at, take])
 
   const page = useMemo((): PageTools => ({
     get: (path) => getAs(userId, path),
     post: (path, body) => postAs(userId, path, body),
     reload: async () => {
       const mine = ++turn.current
-      const answer = await getAs<Home>(userId, here())
-      if (answer.kind !== 'ok' || answer.data.look !== 'new') return false
-      if (mine === turn.current) setHome(answer.data)
-      return true
+      const heard = await onlyTheirs(userId, at, getAs<Home>(userId, here()))
+      // Something newer is on the page by now.
+      return mine === turn.current ? take(heard) : heard.kind !== 'failed'
     },
-  }), [userId])
+  }), [userId, at, take])
 
   const undo = async () => {
     if (!done || undoing) return

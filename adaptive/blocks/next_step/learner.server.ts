@@ -1,5 +1,5 @@
 import type { LearnerCourse, LearnerFacts } from '@/adaptive/blocks/learner-facts.server'
-import type { Learner } from '@/adaptive/learner.server'
+import { isRunning, type Learner } from '@/adaptive/learner.server'
 import { catalogueScope } from '@/lib/access/catalogue'
 import type { PupilToday } from '@/lib/cohorts/today'
 
@@ -29,8 +29,12 @@ export type LearnerStep =
   | ({ kind: 'today'; cohort: string; over: boolean; then: { lesson: string; go: Go } | null } & Lesson)
   /** An earlier lesson comes before today's. `last`: when that one is done, today's opens. */
   | ({ kind: 'before_today'; today: string; last: boolean } & Lesson)
-  /** Today's lesson is locked, and nothing they could do about it was found. */
-  | { kind: 'today_waits'; lesson: string; course: string; cover: string | null; next: boolean; go: Go }
+  /**
+   * Today's lesson is locked, and not by anything they could do. `behind`: the
+   * course that comes first and is not ready. `go`: something else they can go
+   * on with; null: there is nothing but to look again.
+   */
+  | { kind: 'today_waits'; lesson: string; course: string; cover: string | null; behind: string | null; go: Go | null }
   | ({ kind: 'continue' } & Lesson)
   | ({ kind: 'start' } & Lesson)
   /** `one`: the page of the only course they finished. */
@@ -39,6 +43,8 @@ export type LearnerStep =
   | { kind: 'up_to_date'; waits: string; one: string | null }
   | { kind: 'no_courses'; cohort: string }
   | { kind: 'no_lessons'; name: string; cohort: boolean }
+  /** In no cohort that is running, and nothing of theirs left to go on with. `soon`: theirs has not begun. */
+  | { kind: 'not_running'; cohort: string; soon: boolean }
   | { kind: 'browse' }
   | { kind: 'asked'; cohort: string }
   | { kind: 'join' }
@@ -54,7 +60,8 @@ export interface LearnerNext {
   unsure: boolean
 }
 
-const mayLearn = (course: LearnerCourse) => course.open && !course.behind && course.next !== null
+/** What the lead may offer: never what the server would refuse to start. */
+const mayLearn = (course: LearnerCourse) => course.open && course.startable && !course.behind && course.next !== null
 
 /** As resumeFor: the course they worked in last, then others they are in the middle of, then new ones in the order they were given. */
 const inOrder = (courses: LearnerCourse[]): LearnerCourse[] => {
@@ -104,7 +111,7 @@ async function stepToday(facts: LearnerFacts, courses: LearnerCourse[], today: P
     course: today.course_title,
     done: course?.done ?? 0,
     lessons: course?.lessons ?? 0,
-    minutes: (await facts.lessonOf(today.lesson_id))?.duration_minutes || null,
+    minutes: (await facts.lessonOf(today.course_id, today.lesson_id))?.duration_minutes || null,
     cover: course?.cover ?? null,
     quiz: false,
     go: { today: today.cohort_id },
@@ -120,7 +127,7 @@ async function stepToday(facts: LearnerFacts, courses: LearnerCourse[], today: P
   }
   const earlier = course?.behind && courses.find((one) => one.id === course.behind!.id && mayLearn(one))
   if (earlier) return { kind: 'before_today', today: today.lesson_title, last: false, ...lessonOf(earlier) }
-  return { kind: 'today_waits', lesson: today.lesson_title, course: today.course_title, cover: course?.cover ?? null, next: !!next, go: next ? goTo(next) : { to: today.href } }
+  return { kind: 'today_waits', lesson: today.lesson_title, course: today.course_title, cover: course?.cover ?? null, behind: course?.behind && !course.behind.ready ? course.behind.title : null, go: next ? goTo(next) : null }
 }
 
 function stepOtherwise(courses: LearnerCourse[], learner: Learner): LearnerStep {
@@ -133,8 +140,11 @@ function stepOtherwise(courses: LearnerCourse[], learner: Learner): LearnerStep 
   const one = finished.length === 1 ? finished[0].href : null
   if (finished.length > 0) return waits ? { kind: 'up_to_date', waits: waits.title, one } : { kind: 'finished', one }
 
-  const cohort = learner.places.find((place) => place.status === 'active')?.cohort ?? learner.places[0]?.cohort
-  if (cohort) return theirs.length > 0 ? { kind: 'no_lessons', name: cohort, cohort: true } : { kind: 'no_courses', cohort }
+  const place = learner.places[0]
+  if (place) {
+    if (!isRunning(place)) return { kind: 'not_running', cohort: place.cohort, soon: place.status === 'active' && place.cohortStatus === 'draft' }
+    return theirs.length > 0 ? { kind: 'no_lessons', name: place.cohort, cohort: true } : { kind: 'no_courses', cohort: place.cohort }
+  }
   if (learner.asked) return { kind: 'asked', cohort: learner.asked }
   if (theirs.length > 0) return { kind: 'no_lessons', name: theirs[0].title, cohort: false }
   // The library is empty for somebody who waits for a cohort (lib/access/catalogue.ts): they are not sent there.

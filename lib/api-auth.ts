@@ -46,6 +46,15 @@ export async function requireInstitutionAdmin(
   return { userId: user.id }
 }
 
+/** Who is asking, as their account says it now. */
+export interface ActiveUser {
+  userId: string
+  isSuperAdmin: boolean
+  /** users.role, not what they do at an organisation. */
+  role: string | null
+  createdAt: string | null
+}
+
 /**
  * Guard for routes that answer with other people's records: the caller must be
  * signed in to an ACTIVE account. A session outlives a suspension, a
@@ -61,13 +70,13 @@ export async function requireInstitutionAdmin(
  */
 export async function requireActiveUser(
   request: Request
-): Promise<{ error: ReturnType<typeof ApiErrors.unauthorized> } | { userId: string; isSuperAdmin: boolean }> {
+): Promise<{ error: ReturnType<typeof ApiErrors.unauthorized> } | ActiveUser> {
   const user = await getRequestUser(request)
   if (!user) return { error: ApiErrors.unauthorized('Sign in required') }
 
   const { data: account, error } = await supabaseAdmin
     .from('users')
-    .select('is_super_admin, status')
+    .select('is_super_admin, status, role, created_at')
     .eq('id', user.id)
     .maybeSingle()
 
@@ -79,7 +88,7 @@ export async function requireActiveUser(
     // The code tells the browser this is about the person, not about one course.
     return { error: NextResponse.json({ error: 'This account is not active', code: ACCOUNT_CLOSED }, { status: 403 }) }
   }
-  return { userId: user.id, isSuperAdmin: account.is_super_admin === true }
+  return { userId: user.id, isSuperAdmin: account.is_super_admin === true, role: account.role, createdAt: account.created_at }
 }
 
 /**

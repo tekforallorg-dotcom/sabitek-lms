@@ -15,7 +15,8 @@ export function Title({ children, id, as: Tag = 'h2', size = 'text-2xl sm:text-3
   return (
     <Tag id={id} className={`font-medium tracking-tight text-gray-900 ${size}`}>
       {children.slice(0, at)}
-      <span className="font-serif italic text-red-600">{children.slice(at)}</span>
+      {/* A whole name stays together: on a phone it goes to a line of its own. */}
+      <span className={`font-serif italic text-red-600 ${words > 1 ? 'inline-block' : ''}`}>{children.slice(at)}</span>
     </Tag>
   )
 }

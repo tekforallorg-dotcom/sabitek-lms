@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
   try {
     const auth = await requireActiveUser(request)
     if ('error' in auth) return auth.error
-    const asked = await askedBy(auth.userId)
+    const asked = await askedBy(auth)
     return apiSuccess<Home>(asked ? await homeOf(asked, deviceOf(request)) : { look: 'old' })
   } catch (error) {
     console.error('Home GET error:', error)
@@ -50,7 +50,7 @@ export async function POST(request: NextRequest) {
     if (!limit.success) return tooManyRequests(limit.limit, limit.resetAt)
     const parsed = bodySchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) return ApiErrors.badRequest('That change is not one we know')
-    const asked = await askedBy(auth.userId)
+    const asked = await askedBy(auth)
     if (!asked) return ApiErrors.notFound('This page cannot be changed')
 
     const { visit } = asked

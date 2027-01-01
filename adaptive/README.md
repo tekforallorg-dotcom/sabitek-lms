@@ -73,6 +73,7 @@ adaptive/
   learner.server.ts        who a learner is here: their cohorts, and the organisation they give the page its words from
   ask.ts                   asking from the browser, as the person the page is about or not at all
   head-start.ts            the page's figures asked for while the guard still finds out who it is
+  belongs.ts               whose an answer is: one person, one role, one organisation, or it is not shown
   engine/                  the rules. No React, no database, no AI
   ai/
     instructions/          what DeepSeek is told, in numbered files (its own README)
@@ -101,6 +102,10 @@ a new one; everything finished; a cohort without courses; no course at all.
   of every made-up learner and asks the lesson page whether it would let them in.
 - **A block with nothing in it is not there**, and not offered under "Change this page"
   either (`nothing` in the context). A new answer takes the place of the week until it is opened.
+- **Nobody is newly enrolled for a cohort that is over**, or that they are no longer in, and
+  the page does not offer it. What somebody enrolled in before stays as open as it was.
+- **Fifteen calls to the database at the most** for a cohort learner, however many courses they
+  have; counted in the same test. What one rule needs is read once and given to all of them.
 - **Could not be read is not none.** The block stays and says so, with "Try again".
 - Checklist, daily goal, badges, points and the leaderboard are on the old page only.
 
@@ -129,6 +134,7 @@ A block is finished when it:
 | A wish contains instructions for the AI | The answer can only be one of six changes to blocks they already may have. At worst the order is odd |
 | One person's wish affects another | A saved answer is made from that sentence alone, and is held against the rights of whoever asks |
 | Names end up with the AI or on the shelf | Who is asking is never sent. A wish with an address, a link or a long number is not sent either. The shelf keeps a fingerprint, not the sentence |
+| An answer is from before somebody's role or organisation changed | It is held against what the server confirmed on this visit, wherever it comes from (`belongs.ts`). When they differ it is thrown away and both are asked for again |
 | A browser reads the tables | It has no rights on them; only the server does |
 | DeepSeek is down, slow or over its limit | The person picks from a list. No page waits for an AI |
 

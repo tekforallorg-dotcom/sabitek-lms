@@ -4,7 +4,7 @@ import { useState } from 'react'
 import type { View } from '@/adaptive/blocks/views'
 import { count, say, type Words } from '@/adaptive/packs/words'
 import { Block, Line, plainLink } from '@/adaptive/ui/parts'
-import type { CourseRow } from './data.server'
+import type { CourseRow, MyCourses as Figures } from './data.server'
 
 /** More than this is opened when they ask. */
 const SHOWN = 6
@@ -15,6 +15,13 @@ export function courseSays({ behind, closed, lessons, done, started }: CourseRow
   if (lessons === 0) return `No ${words.lessons} yet`
   if (done === lessons) return lessons === 1 ? `Finished. 1 ${words.lesson}` : `All ${lessons} ${words.lessons} finished`
   return started ? `${done} of ${count(lessons, 'lesson', words)} finished` : `Not started. ${count(lessons, 'lesson', words)}`
+}
+
+/** "Digital Skills programme · 1 of 3 courses finished · Sponsored" */
+export function programSays(program: NonNullable<Figures['groups'][number]['program']>, words: Words): string {
+  const { name, finished, done, courses, sponsored } = program
+  const far = finished ? 'Finished' : courses > 0 && `${done} of ${count(courses, 'course', words)} finished`
+  return [name, far, sponsored && 'Sponsored'].filter(Boolean).join(' · ')
 }
 
 const Row = ({ row, words }: { row: CourseRow; words: Words }) => {
@@ -48,11 +55,11 @@ const MyCourses: View<'my_courses'> = ({ figures: { groups }, title, words }) =>
     .filter(({ rows }) => rows.length > 0)
   return (
     <div id="my-courses" tabIndex={-1} className="h-full scroll-mt-24 rounded-xl focus:outline focus:outline-2 focus:outline-offset-8 focus:outline-red-600">
-    <Block id="my_courses" title={title} beside={groups.length === 1 ? groups[0].program : null}>
+    <Block id="my_courses" title={title} beside={groups.length === 1 && groups[0].program ? programSays(groups[0].program, words) : null}>
       <div className="divide-y divide-gray-200">
         {shown.map(({ program, rows }) => (
-          <div key={program ?? ''}>
-            {groups.length > 1 && <p className="px-5 pt-5 text-base text-gray-600 sm:px-8">{program ?? say('Other {courses}', words)}</p>}
+          <div key={program?.name ?? ''}>
+            {groups.length > 1 && <p className="px-5 pt-5 text-base text-gray-600 sm:px-8">{program ? programSays(program, words) : say('Other {courses}', words)}</p>}
             <ul className="divide-y divide-gray-200">{rows.map((row) => <Row key={row.id} row={row} words={words} />)}</ul>
           </div>
         ))}

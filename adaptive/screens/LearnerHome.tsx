@@ -1,5 +1,6 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { placeOf, type Heard } from '@/adaptive/belongs'
 import { askHome } from '@/adaptive/head-start'
 import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
@@ -12,8 +13,8 @@ import { isClassEmail } from '@/lib/class-accounts'
 import HomePage from './HomePage'
 import OldPageNote from './OldPageNote'
 
-/** `offline`: the server was not heard at all. The old page would fare no better. */
-type State = { of: string; home: Home | 'offline' }
+/** `offline`: the server was not heard, or not to be made sense of. `sent`: on the way to another page. */
+type State = { of: string; home: Home | 'offline' | 'sent' }
 
 /**
  * The learner's home: the one from before, or the one put together for them.
@@ -31,17 +32,22 @@ export default function LearnerHome() {
   // What was read for one person is never drawn for the next.
   const home = state && state.of === userId ? state.home : null
 
+  const accept = useCallback((heard: Heard) => {
+    if (!userId) return
+    const old = { look: 'old' } as const
+    setState({ of: userId, home: heard.kind === 'home' ? heard.home : heard.kind === 'sent' ? 'sent' : heard.status === null ? 'offline' : old })
+  }, [userId])
+
   useEffect(() => {
     // Decided once: a page does not turn into another under somebody's finger.
     if (!userId || wentBack || home || which === 'waiting') return
     if (which === 'old') return setState({ of: userId, home: { look: 'old' } })
     let gone = false
-    askHome(userId).then((answer) => {
-      if (gone) return
-      setState({ of: userId, home: answer.kind === 'ok' ? answer.data : answer.kind === 'failed' && answer.status === null ? 'offline' : { look: 'old' } })
+    askHome(userId, '/dashboard').then((heard) => {
+      if (!gone) accept(heard)
     })
     return () => { gone = true }
-  }, [userId, wentBack, which, home])
+  }, [userId, wentBack, which, home, accept])
 
   const choose = (old: boolean) => {
     setState(null)
@@ -57,9 +63,10 @@ export default function LearnerHome() {
       </>
     )
   }
+  if (home === 'sent') return <SabiPageLoader text="Opening your home page..." />
   if (!home) return which === 'old' ? <OldDashboard /> : <SabiPageLoader text="Opening your home page..." />
   if (home === 'offline') return <ConnectionProblem title="We could not open your page." onRetry={() => setState(null)} />
-  if (home.look === 'old' || home.role !== 'learner') return <OldDashboard />
+  if (home.look === 'old') return <OldDashboard />
 
   // Who signs in with a name their organisation made is often on a computer others use.
   const shared = isClassEmail(user?.email)
@@ -67,8 +74,9 @@ export default function LearnerHome() {
   const name = !full || full.includes('@') ? null : shared ? full : full.split(' ')[0]
   return (
     <HomePage
-      key={userId}
+      key={`${userId} ${placeOf(home)!.organisation}`}
       userId={userId!}
+      at="/dashboard"
       first={home}
       name={name}
       beside={shared && (
@@ -85,6 +93,7 @@ export default function LearnerHome() {
         </p>
       )}
       onOld={() => choose(true)}
+      onOther={accept}
     />
   )
 }

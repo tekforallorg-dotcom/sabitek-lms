@@ -62,8 +62,7 @@ export function learnerReading(learner: Learner): Reading {
           empty('my_courses', async () => (await facts.courses()).length === 0),
           empty('this_week', async () => (await facts.week()) === null),
           empty('newest_certificate', async () => (await facts.certificate()) === null),
-          // Not news that it could not be read: the bell has it as well.
-          facts.reply().then((reply) => (reply ? [] : ['latest_reply']), () => ['latest_reply']),
+          empty('latest_reply', async () => (await facts.reply()) === null),
         ]),
         facts.certificate().catch(() => null),
       ])
@@ -72,7 +71,8 @@ export function learnerReading(learner: Learner): Reading {
     },
     async aside(chosen) {
       const asked = chosen?.changes.some((change) => 'block' in change && change.block === 'this_week' && change.do !== 'hide')
-      return !asked && (await facts.reply().catch(() => null)) ? ['this_week'] : []
+      // An answer that could not be read takes the same place: what is there has to be seen to be missing.
+      return !asked && (await facts.reply().then((reply) => reply !== null, () => true)) ? ['this_week'] : []
     },
     blocks: {
       next_step: () => learnerNextStep(facts, learner),

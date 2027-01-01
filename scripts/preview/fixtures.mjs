@@ -333,6 +333,7 @@ export function buildWorld() {
     // In a cohort with a lesson for today: open, done, and behind an earlier lesson or its quiz.
     const musa = person('musa', 'Musa Bello', { email: 'musa.bello@lagos-skills.class.sabitek.app' })
     joins(musa, morning)
+    db.cohort_members.at(-1).sponsorship = 'institution_sponsored'
     learns(musa, owned[0], 2)
     const femi = person('femi', 'Femi Okoro')
     joins(femi, morning)

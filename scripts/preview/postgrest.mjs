@@ -61,8 +61,9 @@ function project(db, table, row, select) {
     const [, alias, name, hints, inner] = embed
     // "users!courses_instructor_id_fkey": the column the link goes by.
     const column = hints.match(new RegExp(`!${table}_(\\w+)_fkey`))?.[1]
-    if (table === 'courses' && ['lessons', 'program_courses'].includes(name) && inner !== 'count') {
-      out[alias ?? name] = db[name].filter((other) => other.course_id === row.id).map((other) => project(db, name, other, inner))
+    const many = { courses: ['course_id', 'lessons', 'program_courses', 'modules'], programs: ['program_id', 'program_courses'] }[table]
+    if (many?.includes(name) && inner !== 'count') {
+      out[alias ?? name] = db[name].filter((other) => other[many[0]] === row.id).map((other) => project(db, name, other, inner))
     } else if (inner === 'count') {
       const key = `${table.replace(/s$/, '')}_id`
       out[alias ?? name] = [{ count: db[name].filter((other) => other[key] === row.id).length }]

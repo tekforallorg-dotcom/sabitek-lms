@@ -51,14 +51,20 @@ export async function GET(request: NextRequest) {
     // The same school as on the school's own pages.
     const school = facts.isSuperAdmin ? null : mostResponsible(places.data ?? [])
     const route = homeOf(facts)
+    // Their own menu, where the new pages are on. null: the menu everybody knows.
+    const atSchool = school ? await menuFor(school.role, school.institution) : null
+    const learning = !school && route === '/dashboard' ? await menuForLearner(user.id) : null
     return apiSuccess({
       route,
       display_role: facts.isSuperAdmin
         ? 'Platform Admin'
         : (school && ROLE_NAMES[school.role]) || (facts.role === 'instructor' ? 'Instructor' : 'Learner'),
       institution_name: school?.institution.name ?? null,
-      // Their own menu, where the new pages are on. null: the menu everybody knows.
-      menu: school ? await menuFor(school.role, school.institution) : route === '/dashboard' ? await menuForLearner(user.id) : null,
+      menu: atSchool ?? learning?.menu ?? null,
+      // Whose new page that is: what /api/home answers is held against it (adaptive/belongs.ts).
+      place: atSchool && school
+        ? { role: school.role, organisation: school.institution.id }
+        : learning && { role: 'learner', organisation: learning.organisation },
     })
   } catch (error) {
     console.error('GET /api/auth/resolve-route error:', error)

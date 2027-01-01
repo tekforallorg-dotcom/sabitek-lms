@@ -43,7 +43,12 @@ export function leadOfLearner(step: LearnerStep, words: Words): LearnerLeadWords
         step.go
       )
     case 'today_waits':
-      return told(step.lesson, `This is today’s ${words.lesson} in ${step.course}. It is not open to you yet.`, step.next ? 'Continue learning' : 'Open the {course}', step.go)
+      return told(
+        step.lesson,
+        `This is today’s ${words.lesson}. ${step.behind ? `“${step.behind}” comes before it, and is not ready yet.` : 'It is not open to you yet.'}`,
+        step.go ? 'Continue learning' : 'Check again',
+        step.go ?? 'again'
+      )
     case 'continue': {
       const far = step.done > 0 ? `You’ve finished ${step.done} of ${step.lessons} ${words.lessons} in ${step.course}.` : `This is in ${step.course}.`
       return told(step.lesson, step.quiz ? `Its quiz is still to be passed. ${far}` : `${far}${about(step.minutes)}`, 'Continue learning', step.go)
@@ -60,6 +65,10 @@ export function leadOfLearner(step: LearnerStep, words: Words): LearnerLeadWords
       return step.cohort
         ? told(`You’re in ${step.name}`, `Your ${words.lessons} will appear here when your ${guide(words)} adds them.`, 'Check for {lessons}', 'again')
         : told(`${step.name} has no ${words.lessons} yet`, 'They will appear here when they are ready.', 'Check for {lessons}', 'again')
+    case 'not_running':
+      return step.soon
+        ? told(`${step.cohort} has not started yet`, `Your ${words.courses} will open here when it does.`, 'Check again', 'again')
+        : told(`You have finished with ${step.cohort}`, `There is nothing new to start here. To go on learning, join another ${words.cohort}.`, 'Join a {cohort}', { to: '/cohorts/join' })
     case 'browse':
       return told('Find your first course', 'Choose something you’d like to learn from our course library.', 'Browse courses', { to: '/courses' })
     case 'asked':
@@ -92,7 +101,7 @@ export default function LearnerLead({ next, words, page }: { next: LearnerNext; 
     const look = async (back: boolean) => {
       if (document.visibilityState !== 'visible') return
       const { today, page, waits } = shown.current
-      if (waits) return void (back && page.reload())
+      if (waits && back) return void page.reload()
       if (!inCohort) return
       const answer = await page.get<{ lessons: PupilToday[] }>('/api/learner/today')
       // What is on the page stays when this look failed, and when nothing changed.

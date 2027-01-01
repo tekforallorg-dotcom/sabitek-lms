@@ -9,7 +9,7 @@ import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { leadOfLearner } from '@/adaptive/blocks/next_step/learner'
 import type { Go, LearnerNext } from '@/adaptive/blocks/next_step/learner.server'
-import { courseSays } from '@/adaptive/blocks/my_courses/view'
+import { courseSays, programSays } from '@/adaptive/blocks/my_courses/view'
 import { weekSays } from '@/adaptive/blocks/this_week/view'
 import type { Changed, Home, NewHome } from '@/adaptive/home'
 import { wordsOf } from '@/adaptive/packs/words'
@@ -159,6 +159,27 @@ describe('what comes next, and where its button leads', () => {
     expect(await opens('kola', await follow('kola', leadOf(page).does as Go))).toBe(true)
   })
 
+  it('today’s lesson behind a course that is not ready: says which, and offers to look again or something else', async () => {
+    const marketing = titled('Digital Marketing with AI', { price: 5000 })
+    Object.assign(db.cohort_today.find((one) => one.course_id === titled('AI for Beginners').id)!, { course_id: marketing.id, lesson_id: db.lessons.find((one) => one.course_id === marketing.id)!.id })
+    titled('AI for Beginners').status = 'unpublished'
+    expect(leadOf(await home('kola'))).toEqual({ title: 'What Marketing Is For', support: 'This is today’s lesson. “AI for Beginners” comes before it, and is not ready yet.', button: 'Check again', does: 'again' })
+    db.course_enrollments.push({ id: 'own', user_id: people.kola.id, course_id: titled('Google AI Essentials', { institution_id: null }).id, enrolled_at: '2026-12-01' })
+    const lead = leadOf(await home('kola'))
+    expect(lead.button).toBe('Continue learning')
+    expect(await opens('kola', await follow('kola', lead.does as Go))).toBe(true)
+  })
+
+  it('reads today’s lesson as the start action does', async () => {
+    const { loadPupilToday } = await import('@/lib/cohorts/today.server')
+    for (const who of ['musa', 'femi', 'kola', 'gozi', 'both', 'sade', 'classmate']) {
+      const { step, also, today } = nextOf(await home(who))
+      expect(step && also).toBeTruthy()
+      const sign = (list: { cohort_id: string }[]) => [...list].sort((a, b) => a.cohort_id.localeCompare(b.cohort_id))
+      expect(sign(today!), who).toEqual(sign(await loadPupilToday(people[who].id)))
+    }
+  })
+
   it('with two cohorts, neither lesson is lost', async () => {
     const { step, also } = nextOf(await home('both'))
     expect(step).toMatchObject({ kind: 'today', over: false })
@@ -174,6 +195,49 @@ describe('what comes next, and where its button leads', () => {
     expect(page.figures.my_courses!.groups[0].rows.map((row) => courseSays(row, page.words))).toContain('Not open to you any more.')
     db.cohort_members.find((one) => one.user_id === people.dayo.id)!.status = 'removed'
     expect(leadOf(await home('dayo')).button).toBe('Browse courses')
+  })
+})
+
+describe('a cohort that is over', () => {
+  const end = (who: string, change: { cohort?: string; place?: string }) => {
+    const place = db.cohort_members.find((one) => one.user_id === people[who].id)!
+    if (change.place) place.status = change.place
+    if (change.cohort) db.cohorts.find((one) => one.id === place.cohort_id)!.status = change.cohort
+  }
+  const enrolled = (who: string) => db.course_enrollments.filter((one) => one.user_id === people[who].id).length
+
+  it.each([{ cohort: 'closed' }, { cohort: 'archived' }, { place: 'completed' }, { place: 'withdrawn' }, { place: 'removed' }, { cohort: 'draft' }])('%j: nobody is newly enrolled, and the home does not offer it', async (change) => {
+    end('sade', change)
+    for (const title of ['AI for Beginners', 'Digital Marketing with AI']) expect((await start('sade', titled(title, { price: 5000 }).id)).status).toBe(409)
+    // Nor in a course that costs nothing: starting it is for a cohort that runs.
+    titled('AI for Beginners').price = null
+    expect((await start('sade', titled('AI for Beginners').id)).status).toBe(409)
+    expect(enrolled('sade')).toBe(0)
+    const { does } = leadOf(await home('sade'))
+    expect(typeof does === 'string' || ('to' in does && !does.to.includes('/lessons/'))).toBe(true)
+  })
+  it('says so, and what there is to do', async () => {
+    end('sade', { cohort: 'closed' })
+    const page = await home('sade')
+    expect(leadOf(page)).toMatchObject({ title: 'You have finished with Afternoon group', does: { to: '/cohorts/join' } })
+    expect(courseSays(page.figures.my_courses!.groups[0].rows[0], page.words)).toBe('Not open to you any more.')
+    end('sade', { cohort: 'draft' })
+    expect(leadOf(await home('sade'))).toMatchObject({ title: 'Afternoon group has not started yet', does: 'again' })
+  })
+  it('leaves those who enrolled before where they were', async () => {
+    end('dayo', { cohort: 'closed' })
+    const { does } = leadOf(await home('dayo'))
+    expect(await opens('dayo', await follow('dayo', does as Go))).toBe(true)
+    expect((await start('dayo', titled('AI for Beginners').id)).status).toBe(200)
+  })
+  it('today’s lesson has always asked for both', async () => {
+    const morning = db.cohorts.find((one) => one.name === 'Morning group')!
+    for (const change of [{ cohort: 'closed' }, { place: 'completed' }]) {
+      end('kola', change)
+      expect((await startToday('kola', morning.id)).status).toBe(409)
+      end('kola', { cohort: 'active', place: 'active' })
+    }
+    expect(enrolled('kola')).toBe(0)
   })
 })
 
@@ -221,7 +285,7 @@ describe('the rest of the page', () => {
     const page = await home('sade')
     expect(page.organisation?.name).toBe('Lagos Digital Skills Centre')
     const [{ program, rows }] = page.figures.my_courses!.groups
-    expect(program).toBe('Digital Skills programme')
+    expect(programSays(program!, page.words)).toBe('Digital Skills programme · 0 of 3 courses finished')
     expect(rows.map((row) => `${row.title}: ${courseSays(row, page.words)}`)).toEqual([
       'AI for Beginners: Not started. 13 lessons',
       'Digital Marketing with AI: Finish AI for Beginners first.',
@@ -231,6 +295,24 @@ describe('the rest of the page', () => {
     const waiting = await home('sade')
     expect(courseSays(waiting.figures.my_courses!.groups[0].rows[0], waiting.words)).toBe('Opens after AI for Beginners, which is not ready yet.')
     expect(leadOf(waiting)).toMatchObject({ title: 'You’re in Afternoon group', does: 'again' })
+  })
+
+  it('says how far the programme is, and who pays, by the rule of the organisation’s reports', async () => {
+    const { getMyCohortsForUser } = await import('@/lib/cohorts/my-cohorts')
+    const first = titled('AI for Beginners')
+    for (const lesson of db.lessons.filter((one) => one.course_id === first.id)) {
+      if (!db.user_progress.some((one) => one.user_id === people.dayo.id && one.lesson_id === lesson.id)) db.user_progress.push({ id: `d-${lesson.id}`, user_id: people.dayo.id, lesson_id: lesson.id, course_id: first.id, completed_at: new Date().toISOString() })
+    }
+    const said = async () => { const page = await home('dayo'); return programSays(page.figures.my_courses!.groups[0].program!, page.words) }
+    // A quiz is left in some of them.
+    expect(await said()).toBe('Digital Skills programme · 0 of 3 courses finished')
+    for (const quiz of db.quizzes.filter((one) => db.lessons.some((lesson) => lesson.id === one.lesson_id && lesson.course_id === first.id))) db.quiz_attempts.push({ id: `q-${quiz.id}`, user_id: people.dayo.id, lesson_id: quiz.lesson_id, passed: true, score_percentage: 100, created_at: new Date().toISOString(), answers: quiz.questions.map((one: Row) => ({ question_id: one.id })) })
+    const place = db.cohort_members.find((one) => one.user_id === people.dayo.id)!
+    place.sponsorship = 'institution_sponsored'
+    expect(await said()).toBe('Digital Skills programme · 1 of 3 courses finished · Sponsored')
+    expect((await getMyCohortsForUser(people.dayo.id))[0]).toMatchObject({ completed_courses: 1, total_courses: 3 })
+    place.completed_at = '2026-12-20'
+    expect(await said()).toBe('Digital Skills programme · Finished · Sponsored')
   })
 
   it('counts a lesson as finished when its quiz is passed, as the certificate does', async () => {
@@ -247,14 +329,40 @@ describe('the rest of the page', () => {
   })
 })
 
+describe('what a page costs the database', () => {
+  const calls = () => asked.filter((one) => one !== 'user')
+  it.each([
+    ['a cohort learner with a lesson today', 'musa', 14],
+    ['the same with a new answer', 'dayo', 15],
+    ['an independent learner part way', 'amina', 12],
+    ['a learner without a course', 'tunde', 10],
+  ])('%s: at most as many calls as now', async (_, who, most) => {
+    await home(who)
+    expect(calls().length, calls().join(' ')).toBeLessThanOrEqual(most)
+  })
+  it('does not grow with the courses somebody has', async () => {
+    for (const course of db.courses.filter((one) => one.status === 'published' && !one.institution_id).slice(0, 20)) db.course_enrollments.push({ id: `more-${course.id}`, user_id: people.musa.id, course_id: course.id, enrolled_at: '2026-12-01' })
+    asked = []
+    await home('musa')
+    expect(calls()).toHaveLength(14)
+  })
+})
+
 describe('what could not be read is never shown as none', () => {
   beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}))
-  it.each(['course_enrollments', 'lessons', 'quiz_attempts'])('%s', async (table) => {
+  it.each(['course_enrollments', 'courses', 'quiz_attempts'])('%s', async (table) => {
     down = [table]
     const page = await home('amina')
     expect(page.figures.next_step).toBeNull()
     expect(page.figures.my_courses).toBeNull()
     expect(blocks(page)).toContain('my_courses')
+  })
+  it('a new answer', async () => {
+    for (const table of ['lesson_questions', 'notifications']) {
+      down = [table]
+      const page = await home('dayo')
+      expect([blocks(page), page.figures.latest_reply]).toEqual([['next_step', 'my_courses', 'latest_reply'], null])
+    }
   })
   it('a certificate, and today’s lesson', async () => {
     down = ['certificates']

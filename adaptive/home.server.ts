@@ -1,12 +1,14 @@
 import type { Context, Role } from '@/adaptive/contract/types'
 import { allowedBlocks, compose } from '@/adaptive/engine/compose'
 import type { Figures, HomeBlock, NewHome } from '@/adaptive/home'
-import { newPageOf, readLearner } from '@/adaptive/learner.server'
+import { newPageOf, readPlaces } from '@/adaptive/learner.server'
 import { say, wordsOf, type Words } from '@/adaptive/packs/words'
 import { learnerReading, organisationReading, type Reading } from '@/adaptive/reading.server'
 import { choices, type Page } from '@/adaptive/store.server'
 import { newHomeFor, READY, someLearnersHaveIt } from '@/adaptive/switch.server'
+import type { ActiveUser } from '@/lib/api-auth'
 import { mostResponsible } from '@/lib/permissions'
+import { homeOf as routeOf } from '@/lib/route-access'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { InstitutionVerticalType } from '@/lib/vertical-packs'
 
@@ -24,9 +26,9 @@ export interface Asked {
 }
 
 /** null: their page is the old one. */
-export async function askedBy(userId: string): Promise<Asked | null> {
+export async function askedBy({ userId, role, createdAt, isSuperAdmin }: ActiveUser): Promise<Asked | null> {
   // Asked together: most people are learners. Of no matter, failure and all, for somebody on a team.
-  const reading = someLearnersHaveIt().then((some) => (some ? readLearner(userId) : null))
+  const reading = someLearnersHaveIt().then((some) => (some && routeOf({ isSuperAdmin, role, membershipRoles: [] }) === '/dashboard' ? readPlaces(userId) : null))
   reading.catch(() => {})
   const staff = await supabaseAdmin
     .from('institution_members')
@@ -37,13 +39,13 @@ export async function askedBy(userId: string): Promise<Asked | null> {
   if (staff.error) throw new Error(staff.error.message)
   const place = mostResponsible(staff.data)
   if (!place) {
-    const learner = await reading
-    const setting = learner && (await newPageOf(learner))
+    const where = await reading
+    const setting = where && (await newPageOf(where))
     if (!setting) return null
     const { school, type, words } = setting
     return {
       visit: { userId, role: 'learner', organisation: school && { id: school.id, name: school.name, type }, words },
-      reading: learnerReading(learner),
+      reading: learnerReading({ ...where, userId, role, createdAt }),
     }
   }
 

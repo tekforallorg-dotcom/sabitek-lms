@@ -6,7 +6,7 @@ import { UserProfile } from '@/types'
 import { RETURN_KEY, takeReturnPath } from '@/lib/post-auth-redirect'
 import { enter } from '@/lib/enter'
 import { arrive, hasLeft, leave } from '@/lib/leave'
-import { createAuthStore, DEFAULT_HOME_ROUTE, type MenuItem, type ResolvedRoute } from '@/lib/auth-store'
+import { createAuthStore, DEFAULT_HOME_ROUTE, type MenuItem, type PagePlace, type ResolvedRoute } from '@/lib/auth-store'
 
 interface AuthReturn {
   user: User | null
@@ -19,6 +19,8 @@ interface AuthReturn {
   menu: MenuItem[] | null | undefined
   /** The server's answer on this visit: choose a page by this one, not by menu. */
   confirmedMenu: MenuItem[] | null | undefined
+  /** When the server last said which menu is theirs. */
+  menuHeardAt: number | null
   /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
   /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
@@ -65,6 +67,7 @@ async function fetchRoute(accessToken: string): Promise<ResolvedRoute | null> {
       displayRole: payload.display_role ?? null,
       institutionName: payload.institution_name ?? null,
       menu: payload.menu ?? null,
+      place: payload.place ?? null,
     }
   } catch (err) {
     console.error('Error resolving post-login route:', err)
@@ -133,6 +136,15 @@ export const revalidateHomeRoute = () => authStore.revalidateRoute()
  * to null when the server could not answer: do not redirect in that case.
  */
 export const verifyHomeRoute = () => authStore.verifyRoute()
+
+/** Ask the server again who this person is now, because two of its answers do not agree. null: it could not say. */
+export const reconfirmHomeRoute = () => authStore.reconfirmRoute()
+
+/** What the server has confirmed by now about the person who is here. Read at the moment it is needed, not as a page was drawn. */
+export function confirmedNow(): { userId: string | null; route: string | null; place: PagePlace | null | undefined } {
+  const { user, confirmedHomeRoute, confirmedPlace } = authStore.getSnapshot()
+  return { userId: user?.id ?? null, route: confirmedHomeRoute, place: confirmedPlace }
+}
 
 export function useAuth(): AuthReturn {
   const auth = useSyncExternalStore(authStore.subscribe, authStore.getSnapshot, authStore.getServerSnapshot)
@@ -257,6 +269,7 @@ export function useAuth(): AuthReturn {
     institutionName: auth.institutionName,
     menu: auth.menu,
     confirmedMenu: auth.confirmedMenu,
+    menuHeardAt: auth.menuHeardAt,
     homeRoute: auth.homeRoute,
     confirmedHomeRoute: auth.confirmedHomeRoute,
     refresh: authStore.refresh,
