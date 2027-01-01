@@ -29,6 +29,7 @@ async function canManageCourse(userId: string, courseId: string): Promise<boolea
 /**
  * PATCH /api/modules/[id]
  * Update module title, description, or order_index.
+ * With `version`, only when the module is still that one: otherwise 409, and nothing is changed.
  */
 export async function PATCH(
   request: NextRequest,
@@ -67,16 +68,25 @@ export async function PATCH(
       updatePayload.order_index = validation.data.order_index
     }
 
-    const { data: updated, error: updateError } = await supabaseAdmin
+    // Asked in the update itself: a look beforehand lets two pages through at once.
+    const update = supabaseAdmin
       .from('modules')
       .update(updatePayload as TablesUpdate<'modules'>)
       .eq('id', id)
+    const { data: updated, error: updateError } = await (
+      validation.data.version === undefined ? update : update.eq('updated_at', validation.data.version)
+    )
       .select()
-      .single()
+      .maybeSingle()
 
     if (updateError) {
       console.error('Error updating module:', updateError)
       return ApiErrors.internal('Failed to update module')
+    }
+    if (!updated) {
+      return validation.data.version === undefined
+        ? ApiErrors.notFound('Module not found')
+        : ApiErrors.conflict('This module was changed meanwhile')
     }
 
     await supabaseAdmin.from('audit_logs').insert({

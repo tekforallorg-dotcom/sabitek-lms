@@ -32,6 +32,8 @@ export const updateModuleSchema = z.object({
     .nullable()
     .transform(v => v ?? undefined),
   order_index: z.number().int().min(1, 'Order index must be at least 1').optional(),
+  /** The `updated_at` of the module as the page knows it: it is changed only while that still holds. */
+  version: z.string().datetime({ offset: true, message: 'Invalid version' }).optional(),
 })
 
 export const reorderModulesSchema = z.object({

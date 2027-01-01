@@ -13,7 +13,7 @@ import ModulePane from '@/components/course-builder/ModulePane'
 import Outline, { rowId } from '@/components/course-builder/Outline'
 import { Details, missingIn, Publication, publicationState } from '@/components/course-builder/Overview'
 import { Dialog, Dot, type DialogAction } from '@/components/course-builder/parts'
-import { callApi, coursePlace, lessonPlace, modulePlace } from '@/components/course-builder/places'
+import { callApi, coursePlace, lessonPlace, modulePlace, quizOfModule } from '@/components/course-builder/places'
 import {
   EMPTY_COURSE, EMPTY_LESSON, EMPTY_MODULE, formOfLesson,
   type Course, type CourseForm, type Lesson, type LessonForm, type Module, type ModuleForm,
@@ -24,16 +24,11 @@ import { askServer, inTime } from '@/lib/ask-server'
 import { authFetch } from '@/lib/auth-fetch'
 import { buildLessonSequence } from '@/lib/lesson-gating'
 import {
-  MODULE_QUIZ_TYPE,
   findModuleQuiz,
   isModuleQuiz,
-  moduleQuizTitle,
-  orderAfterAll,
-  uniqueSlug,
 } from '@/lib/lessons/module-quiz'
 import { checkPublish, mayPublish, publishRefusal, type PublishCheck } from '@/lib/lessons/publish-check'
 import { supabase } from '@/lib/supabase'
-import { generateSlug } from '@/lib/utils'
 
 /** What is open beside the outline. */
 type Open =
@@ -254,10 +249,10 @@ export default function CourseBuilderPage() {
     }
   }
   const overview = () => {
-    const back = open.at === 'overview' ? null : open.work.id
+    const back = open.at === 'lesson' ? rowId(isModuleQuiz(open.work.row) ? 'quiz' : 'lesson', open.work.id) : open.at === 'module' ? rowId('module', open.work.id) : null
     show(OVERVIEW)
     // On a phone this is the way back to the list: to the row it was opened from.
-    if (back) setTimeout(() => document.getElementById?.(rowId(back))?.focus())
+    if (back) setTimeout(() => document.getElementById?.(back)?.focus())
   }
 
   // What was just opened is in sight, and is what a screen reader reads next.
@@ -447,38 +442,7 @@ export default function CourseBuilderPage() {
 
     setAddingQuizTo(module.id)
     try {
-      const title = moduleQuizTitle(module.title)
-      const add = (id?: string) =>
-        supabase
-          .from('lessons')
-          .insert({
-            ...(id ? { id } : {}),
-            course_id: course.id,
-            module_id: module.id,
-            title,
-            slug: uniqueSlug(
-              generateSlug(title),
-              lessons.map((l) => l.slug)
-            ),
-            content: '',
-            content_type: MODULE_QUIZ_TYPE,
-            lesson_order: orderAfterAll(lessons),
-          })
-          .select('id')
-          .single()
-      // It goes by the id of its module, so that a second press, a lost answer or
-      // another tab finds the same one and makes no second quiz.
-      let { data, error } = await inTime(add(module.id))
-      if (error?.code === '23505') {
-        const { data: there } = await inTime(supabase.from('lessons').select('id, module_id, content_type').eq('id', module.id).maybeSingle())
-        // It was moved to another module since: this one gets one of its own.
-        if (there && there.module_id === module.id && isModuleQuiz(there)) [data, error] = [there, null]
-        else ({ data, error } = await inTime(add()))
-      }
-
-      if (error || !data) throw error ?? new Error('No quiz was added')
-
-      router.push(`/instructor/lessons/${data.id}/quiz`)
+      router.push(`/instructor/lessons/${await quizOfModule(course, module)}/quiz`)
     } catch (error) {
       console.error('Error creating module quiz:', error)
       toast.error('The quiz was not added. Check your connection, then try again.')

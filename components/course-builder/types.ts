@@ -23,6 +23,8 @@ export interface Module {
   description: string | null
   order_index: number
   lesson_count: number
+  /** Changes at every change, also of its place in the course. */
+  updated_at?: string | null
 }
 
 export interface Course {
