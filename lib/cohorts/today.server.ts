@@ -127,6 +127,8 @@ async function pupilToday(userId: string) {
       const shown: PupilToday = {
         cohort_id: row.cohort_id,
         cohort_name: places.find((place) => place.cohort_id === row.cohort_id)!.cohorts.name,
+        course_id: row.course_id,
+        lesson_id: row.lesson_id,
         lesson_title: row.lessons.title,
         course_title: row.courses.title,
         state,

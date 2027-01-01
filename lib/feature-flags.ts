@@ -31,6 +31,7 @@ const FAIL_SAFE_DEFAULTS: Record<PlatformFlagKey, unknown> = {
   domain_allowlist_enforced:   true,  // fail toward stricter join
   require_instructor_approval: true,  // fail toward manual review
   adaptive_home:               false, // the page everybody knows
+  adaptive_home_learners:      false, // the same, for learners
   adaptive_ai:                 false, // nothing anybody types leaves the site
 }
 
