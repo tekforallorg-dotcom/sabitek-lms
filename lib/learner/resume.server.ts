@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { givenByCohort, mayGoOnLearning } from '@/lib/access/course-open.server'
+import { followsProgramOrder, needsCover, programsInPlay, readCourseCover } from '@/lib/access/course-cover.server'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
 import { buildLessonSequence, lessonToContinue } from '@/lib/lesson-gating'
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
@@ -127,8 +128,11 @@ async function nextIn(userId: string, courseId: string): Promise<Resume | null> 
     new Set(quizzes.filter((quiz) => parseQuizQuestions(quiz.questions).length > 0).map((quiz) => quiz.lesson_id ?? '')),
     new Set(passes.map((attempt) => attempt.lesson_id))
   )
-  if (!next || !(await mayGoOnLearning(userId, course))) return null
-  if ((await getProgramLockForCourse(userId, courseId)).locked) return null
+  if (!next) return null
+  // Read once, for whether they may go on and for whether another course comes first.
+  const cover = needsCover(userId, course) ? await readCourseCover(userId, courseId) : null
+  if (!(await mayGoOnLearning(userId, course, cover ?? undefined))) return null
+  if (followsProgramOrder(userId, course, cover) && (await getProgramLockForCourse(userId, courseId, programsInPlay(cover))).locked) return null
 
   return {
     course_id: course.id,

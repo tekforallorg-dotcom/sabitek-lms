@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { checkCourseAccess } from '@/lib/course-access'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
-import { accessTypeOf, programsInPlay, type CourseCover } from '@/lib/access/course-cover.server'
+import { followsProgramOrder, programsInPlay, type CourseCover } from '@/lib/access/course-cover.server'
 import type { CourseFacts } from '@/lib/access/course-open.server'
 
 /**
@@ -89,7 +89,7 @@ async function lockedByKnownProgram(
 ): Promise<boolean> {
   if (course.instructor_id === userId) return false
   const cover = await reading
-  if (accessTypeOf(course, cover) !== 'cohort_sponsored') return false
+  if (!followsProgramOrder(userId, course, cover)) return false
   return (await getProgramLockForCourse(userId, course.id, programsInPlay(cover))).locked
 }
 

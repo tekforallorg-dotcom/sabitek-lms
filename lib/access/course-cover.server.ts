@@ -58,6 +58,18 @@ export function accessTypeOf(course: CourseFacts, cover: CourseCover | null): Co
   return cover?.places.some((place) => place.cohorts.status === 'active') ? 'cohort_sponsored' : 'none'
 }
 
+/**
+ * Does the order of a programme hold for this person in this course? Only when
+ * a cohort pays for it: what costs nothing or was bought is open whatever comes
+ * before it, and nobody is held up in a course of their own. Asked by the home,
+ * "continue" and the locks of a single lesson; the loaders of the course page and
+ * the lesson page say the same in their own words (tests/learner-home.test.ts
+ * holds them together).
+ */
+export function followsProgramOrder(userId: string, course: CourseFacts, cover: CourseCover | null): boolean {
+  return course.instructor_id !== userId && accessTypeOf(course, cover) === 'cohort_sponsored'
+}
+
 /** The programmes whose order of courses applies to this person: those of the cohorts they are in now. */
 export function programsInPlay(cover: CourseCover | null): string[] {
   const now = (cover?.places ?? []).filter((place) => place.status === 'active')
