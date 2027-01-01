@@ -249,6 +249,64 @@ describe('a cohort that is over', () => {
   })
 })
 
+describe('a course later in a programme that is not finished', () => {
+  /** Sade is in the second course and has done a lesson of it; of the first, which is required, nothing. */
+  const inTheSecond = (more: Partial<Row>) => {
+    const course = titled('Digital Marketing with AI', { price: 5000 })
+    Object.assign(course, more)
+    const lessons = db.lessons.filter((one) => one.course_id === course.id).sort((a, b) => a.lesson_order - b.lesson_order)
+    db.course_enrollments.push({ id: 'second', user_id: people.sade.id, course_id: course.id, enrolled_at: '2026-12-20', progress_percentage: 33 })
+    db.user_progress.push({ id: 'did', user_id: people.sade.id, course_id: course.id, lesson_id: lessons[0].id, completed_at: new Date().toISOString() })
+    return { course, next: `/courses/${course.slug}/lessons/${lessons[1].slug}` }
+  }
+  const everywhere = async ({ course, next }: ReturnType<typeof inTheSecond>) => {
+    const { resumeFor } = await import('@/lib/learner/resume.server')
+    const page = await home('sade')
+    const { does } = leadOf(page)
+    const row = page.figures.my_courses!.groups.flatMap(({ rows }) => rows).find((one) => one.id === course.id)!
+    const ofCourse = (await call<any>((await import('@/app/api/learner/course-data/route')).GET, 'sade', `/api/learner/course-data?courseSlug=${course.slug}`)).data
+    return {
+      home: row.behind === null && !row.closed && typeof does === 'object' && 'to' in does && does.to === next,
+      resume: (await resumeFor(people.sade.id))?.href === next,
+      start: (await start('sade', course.id)).data.href === next,
+      courseData: ofCourse.accessResult.accessType !== 'sequence_locked',
+      lessonData: (await opens('sade', next)) === true,
+    }
+  }
+  const open = { home: true, resume: true, start: true, courseData: true, lessonData: true }
+  const held = { home: false, resume: false, start: false, courseData: false, lessonData: false }
+
+  it('free: open everywhere', async () => {
+    expect(await everywhere(inTheSecond({ is_free: true, price: null }))).toEqual(open)
+  })
+  it('free, and the organisation’s own by its price alone: the same', async () => {
+    expect(await everywhere(inTheSecond({ is_free: false, price: 0 }))).toEqual(open)
+  })
+  it('bought: open everywhere', async () => {
+    const there = inTheSecond({})
+    db.course_purchases.push({ id: 'paid', user_id: people.sade.id, course_id: there.course.id, status: 'successful' })
+    expect(await everywhere(there)).toEqual(open)
+  })
+  it('paid for by the cohort: held everywhere, until the first is finished', async () => {
+    const there = inTheSecond({})
+    expect(await everywhere(there)).toEqual(held)
+    const page = await home('sade')
+    expect(page.figures.my_courses!.groups[0].rows.map((row) => courseSays(row, page.words))[1]).toBe('Finish AI for Beginners first.')
+    for (const lesson of db.lessons.filter((one) => one.course_id === titled('AI for Beginners').id)) db.user_progress.push({ id: `f-${lesson.id}`, user_id: people.sade.id, course_id: lesson.course_id, lesson_id: lesson.id, completed_at: '2026-12-21T09:00:00Z' })
+    expect(await everywhere(there)).toEqual(open)
+  })
+  it('"continue" asks the database no more than before (18 and 15 then)', async () => {
+    const { resumeFor } = await import('@/lib/learner/resume.server')
+    const there = inTheSecond({})
+    for (const [more, most] of [[{}, 15], [{ price: 0, institution_id: null }, 8]] as const) {
+      Object.assign(there.course, more)
+      asked = []
+      await resumeFor(people.sade.id)
+      expect(asked.length, asked.join(' ')).toBeLessThanOrEqual(most)
+    }
+  })
+})
+
 describe('starting a course of their cohort', () => {
   it('enrols them once, and only in what is theirs and open', async () => {
     const first = titled('AI for Beginners'), second = titled('Digital Marketing with AI', { price: 5000 })

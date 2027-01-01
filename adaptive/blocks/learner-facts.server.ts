@@ -1,5 +1,5 @@
 import { isRunning, type Learner } from '@/adaptive/learner.server'
-import { accessTypeOf, type CourseCover } from '@/lib/access/course-cover.server'
+import { followsProgramOrder, type CourseCover } from '@/lib/access/course-cover.server'
 import { mayGoOnLearning, must } from '@/lib/access/course-open.server'
 import { programCourseStates, type CourseState } from '@/lib/access/program-sequence'
 import { schoolDay } from '@/lib/cohorts/today'
@@ -155,7 +155,7 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
     }
   })
 
-  /** Which course of their programmes has to be finished before this one. As getProgramLockForCourse: the programmes of the cohorts they are in now, and every one that has it. */
+  /** Which course of their programmes has to be finished before this one, where that order holds (followsProgramOrder). As getProgramLockForCourse: the programmes of the cohorts they are in now, and every one that has it. */
   const blocking = once(async () => {
     const [{ courses }, { done }] = await Promise.all([read(), work()])
     const lessons = new Map([...courses].map(([id, course]) => [id, course.lessons.map((one) => one.id)]))
@@ -198,7 +198,7 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
         // What the browser may enrol in (can_self_enroll): a cohort that is over still gives what costs nothing.
         const mayEnrol = free || cover.bought || cover.places.some((place) => place.cohorts.status === 'active')
         const { sequence, left, next } = outline(id)
-        const first = before(id)
+        const first = followsProgramOrder(userId, course, cover) ? before(id) : null
         const [earlier, place] = [first && all.courses.get(first), having(id)[0]]
         return {
           id,
@@ -238,9 +238,9 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
         return place && place.program.courses.some((one) => one.course_id === row.course_id) ? [{ row, place }] : []
       }).map(async ({ row, place }) => {
         const teaches = row.courses.instructor_id === userId
-        // As isLessonLocked: the order of the lessons, and that of the programme for a course a cohort pays for.
-        const how = accessTypeOf(row.courses, await coverOf(row.course_id))
-        const locked = () => !teaches && (outline(row.course_id).isLocked(row.lesson_id) || (how === 'cohort_sponsored' && before(row.course_id) !== null))
+        // As isLessonLocked: the order of the lessons, and that of the programme where it holds.
+        const inOrder = followsProgramOrder(userId, row.courses, await coverOf(row.course_id))
+        const locked = () => !teaches && (outline(row.course_id).isLocked(row.lesson_id) || (inOrder && before(row.course_id) !== null))
         return pupilSees(row, place.cohort, done.has(row.lesson_id) ? 'done' : locked() ? 'locked' : 'open')
       })
     )
