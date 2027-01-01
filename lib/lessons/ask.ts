@@ -9,17 +9,52 @@ export interface Reply {
   body: any
 }
 
-export async function askServer(url: string, init: RequestInit = {}, giveUpAfterMs = 30_000): Promise<Reply> {
+/** How long a page waits before it says so. Everything counts, renewing the sign-in too. */
+export const WAIT_MS = 30_000
+
+/**
+ * Work with an end to it. When the time is up this throws, and the signal stops
+ * whatever part of the work listens to it.
+ */
+export async function inTime<T>(work: (signal: AbortSignal) => Promise<T>, ms = WAIT_MS): Promise<T> {
   const stop = new AbortController()
-  const timer = setTimeout(() => stop.abort(), giveUpAfterMs)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('No answer in time'))
+      stop.abort()
+    }, ms)
+  })
   try {
-    const response = await fetch(url, { ...init, signal: stop.signal })
-    const body = await response.json().catch(() => null)
-    return body === null && response.ok ? { status: 0, body: null } : { status: response.status, body: body ?? {} }
-  } catch {
-    return { status: 0, body: null }
+    return await Promise.race([work(stop.signal), tooLong])
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/**
+ * `token` is asked for inside the time limit: a session that has run out is
+ * renewed first, over the same line. Nobody signed in is a 401.
+ */
+export async function askServer(
+  url: string,
+  init: RequestInit = {},
+  token?: () => Promise<string | null>
+): Promise<Reply> {
+  try {
+    return await inTime(async (signal) => {
+      const headers = new Headers(init.headers)
+      if (token) {
+        const mine = await token()
+        if (!mine) return { status: 401, body: {} }
+        headers.set('Authorization', `Bearer ${mine}`)
+      }
+      const response = await fetch(url, { ...init, headers, signal })
+      const body = await response.json().catch(() => null)
+      return body === null && response.ok ? { status: 0, body: null } : { status: response.status, body: body ?? {} }
+    })
+  } catch {
+    return { status: 0, body: null }
   }
 }
 

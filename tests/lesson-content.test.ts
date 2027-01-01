@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { cleanLessonHtml } from '@/lib/lessons/clean-html'
 import { videoEmbed, videoLink, webAddress } from '@/lib/lessons/video-embed'
 import { previewAddress } from '@/components/viewer/LessonMedia'
 
 const ID = 'dQw4w9WgXcQ'
+vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://ours.supabase.co')
 
 /** The same HTML, whatever order its attributes and style rules are written in. */
 const shape = (html: string) => {
@@ -134,7 +135,21 @@ describe('a video is built from an id, never from what was saved', () => {
     expect(previewAddress('slides', 'https://docs.google.com/presentation/d/1/edit#slide=id.p')).toBe('https://docs.google.com/presentation/d/1/embed#slide=id.p')
     expect(previewAddress('slides', 'https://files.example/a.pptx?token=1')).toBe('https://view.officeapps.live.com/op/embed.aspx?src=https%3A%2F%2Ffiles.example%2Fa.pptx%3Ftoken%3D1')
     expect(previewAddress('slides', 'https://evil.example/?docs.google.com/presentation')).toBeNull()
-    expect(previewAddress('slides', 'https://notoffice.com/a')).toBeNull()
+    expect(previewAddress('slides', 'https://onedrive.live.com/edit.aspx?resid=1')).toBe('https://onedrive.live.com/embed?resid=1')
+    for (const file of [
+      'https://notoffice.com/a', 'https://forms.office.com/r/1', 'https://docs.google.com/forms/d/1/viewform', 'https://docs.google.com.evil.example/presentation/d/1/edit',
+      'http://docs.google.com/presentation/d/1/edit', 'https://onedrive.live.com/redir?url=x', 'https://view.officeapps.live.com/other', 'http://files.example/a.pptx',
+    ]) expect(previewAddress('slides', file), file).toBeNull()
+  })
+
+  it('a PDF is shown inside the page only from our own storage', () => {
+    const ours = 'https://ours.supabase.co/storage/v1/object/public/course-materials/pdfs/a.pdf'
+    expect(previewAddress('PDF', ours)).toBe(`${ours}#toolbar=1&navpanes=0&scrollbar=1&view=FitH`)
+    for (const file of [
+      'https://files.example/a.pdf', 'https://ours.supabase.co.evil.example/storage/v1/object/public/a.pdf', 'http://ours.supabase.co/storage/v1/object/public/a.pdf',
+      'https://evil.example/?https://ours.supabase.co/storage/v1/object/a.pdf', 'https://ours.supabase.co/functions/v1/a.pdf',
+      'https://ours.supabase.co/storage/v1/object/../../../functions/v1/a.pdf', 'https://ours.supabase.co/storage/v1/object/public/a.html', 'https://ours.supabase.co@evil.example/storage/v1/object/a.pdf',
+    ]) expect(previewAddress('PDF', file), file).toBeNull()
   })
 })
 

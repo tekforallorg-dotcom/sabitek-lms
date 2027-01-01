@@ -24,16 +24,23 @@ let locked: Set<string>
 /** Whether 20270102_lesson_and_quiz.sql has been run. */
 let migrated: boolean
 let signIn: 'up' | 'down'
+let failWhen: ((line: string) => boolean) | null
 
 const question = (n: number) => ({ id: `q${n}`, question: `Question ${n}?`, options: ['a', 'b'], correct_answer: 1, explanation: `Because ${n}` })
 const progress = (lesson: string, user = PUPIL) => ({ user_id: user, lesson_id: lesson, course_id: COURSE, completed_at: '2026-12-01' })
 
+/** Each test is a minute and a bit after the one before, so nobody's allowance runs out on the way. */
+const realNow = Date.now
+let later = 0
 beforeEach(() => {
+  later += 61_000
+  Date.now = () => realNow() + later
   asked = []
   broken = null
   locked = new Set()
   migrated = true
   signIn = 'up'
+  failWhen = null
   db = {
     users: [
       { id: PUPIL, full_name: 'Ada', status: 'active', is_super_admin: false },
@@ -77,7 +84,7 @@ beforeAll(async () => {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     asked.push(`${method} ${table} ${decodeURIComponent(url.search)}`)
     if (table === 'user' && signIn === 'down') return json({ message: 'unavailable' }, 503)
-    if (table === broken) return json({ message: 'timeout' }, 500)
+    if (table === broken || failWhen?.(asked.at(-1)!)) return json({ message: 'timeout' }, 500)
     if (table === 'is_lesson_unlocked') return json(!locked.has(body.p_lesson_id))
     if (table === 'update_study_streak') return json(null)
     if (table === 'quizzes' && url.searchParams.get('select')?.includes('first:')) {
@@ -109,6 +116,7 @@ beforeAll(async () => {
   grade = (await import('@/app/api/quizzes/grade/route')).POST
 })
 afterAll(() => {
+  Date.now = realNow
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
@@ -231,10 +239,34 @@ describe('opening a lesson', () => {
   })
 
   it('a database that does not answer is a fault to retry, never "no such lesson" or "not enrolled"', async () => {
-    for (const table of ['courses', 'lessons', 'course_enrollments', 'user_progress', 'quiz_attempts', 'lesson_notes']) {
+    for (const table of ['courses', 'lessons', 'course_enrollments', 'user_progress', 'quizzes', 'quiz_attempts', 'lesson_notes']) {
       broken = table
       expect([table, (await open()).status]).toEqual([table, 500])
     }
+  })
+
+  it('a quiz added to a finished lesson holds the next one back, and not being able to read it opens nothing', async () => {
+    db.user_progress = [progress(LESSONS[0])]
+    const shut = await open('lesson-2')
+    expect([shut.status, JSON.stringify(shut.body).includes('Body')]).toEqual([200, false])
+    broken = 'quizzes'
+    const unknown = await open('lesson-2')
+    expect([unknown.status, JSON.stringify(unknown.body).includes('Body')]).toEqual([500, false])
+  })
+
+  it('the order of the programme: not being able to read it neither opens nor locks', async () => {
+    throughProgramme()
+    for (const table of ['cohort_members', 'program_courses', 'course_purchases']) {
+      broken = table
+      expect([table, (await open()).status, (await submit()).status]).toEqual([table, 500, 500])
+    }
+    // Only the part that reads the programme's own order, after everything else was answered.
+    for (const part of ['program_id=eq.', 'id=in.', 'select=id,title,slug&']) {
+      broken = null
+      failWhen = (line) => /GET (program_courses|lessons|user_progress|courses) /.test(line) && line.includes(part) && !line.includes('lesson_id,+first')
+      expect([part, (await open()).status, (await submit()).status]).toEqual([part, 500, 500])
+    }
+    expect(db.quiz_attempts).toEqual([])
   })
 
   it('a sign-in service that does not answer is a fault to retry, not "signed out"', async () => {
@@ -319,6 +351,36 @@ describe('handing in a quiz', () => {
     expect(db.quiz_attempts.every((row) => !('submission_id' in row))).toBe(true)
   })
 
+  it('answers chosen from another version of the quiz are not graded', async () => {
+    const { version } = (await open()).body.quiz
+    expect(version).toMatch(/^[0-9a-f]{16}$/)
+    // The right answer and the pass mark may change: what was chosen still means the same.
+    const [first] = db.quizzes[0].questions as ReturnType<typeof question>[]
+    first.correct_answer = 0
+    db.quizzes[0].pass_percentage = 90
+    expect((await open()).body.quiz.version).toBe(version)
+    first.options = ['b', 'a']
+    const refused = await submit({ version })
+    expect(refused.status).toBe(409)
+    expect(refused.body).toEqual({ error: 'Your teacher has changed this quiz. Please choose your answers again.', code: 'quiz_changed' })
+    expect(db.quiz_attempts).toEqual([])
+    expect((await submit({ version: (await open()).body.quiz.version })).status).toBe(200)
+    // A page opened before this existed sends none.
+    expect((await submit({ submissionId: undefined })).status).toBe(200)
+  })
+
+  it('a result that was saved is still given back after the quiz has changed', async () => {
+    const { version } = (await open()).body.quiz
+    const first = await submit({ version })
+    db.quizzes[0].questions = [question(7)]
+    expect((await submit({ version })).body).toEqual(first.body)
+  })
+
+  it('an enrolled pupil is not told to enrol because the database was slow', async () => {
+    broken = 'course_enrollments'
+    expect((await submit()).status).toBe(500)
+  })
+
   it('a repeat is still refused to somebody who has lost the lesson', async () => {
     await submit()
     locked.add(LESSONS[0])
@@ -373,5 +435,35 @@ describe('handing in a quiz', () => {
     expect(refused.body.retryAfter).toBeGreaterThan(0)
     expect(refused.headers.get('Retry-After')).toBe(String(refused.body.retryAfter))
     expect((await submit({}, id(6))).status).toBe(200)
+  })
+})
+
+describe('the other pages that ask about the order of a programme', () => {
+  it('fail as a fault to retry, and never say "open"', async () => {
+    throughProgramme()
+    const headers = { authorization: `Bearer ${token(PUPIL)}` }
+    const courseData = (await import('@/app/api/learner/course-data/route')).GET
+    const access = (await import('@/app/api/courses/[id]/access/route')).GET
+    const cohorts = (await import('@/app/api/cohorts/my-cohorts/route')).GET
+    const ask = async () => [
+      await courseData(new NextRequest('http://localhost/api/learner/course-data?courseSlug=maths', { headers })),
+      await access(new NextRequest(`http://localhost/api/courses/${COURSE}/access`, { headers }), { params: Promise.resolve({ id: COURSE }) }),
+      await cohorts(new NextRequest('http://localhost/api/cohorts/my-cohorts', { headers })),
+    ]
+    const locked = await ask()
+    expect(locked.map((one) => one.status)).toEqual([200, 200, 200])
+    expect((await locked[0].json()).accessResult.accessType).toBe('sequence_locked')
+    expect((await locked[1].json()).accessType).toBe('sequence_locked')
+    failWhen = (line) => line.includes('unlock_rules')
+    expect((await ask()).map((one) => one.status)).toEqual([500, 500, 500])
+  })
+
+  it('a part that cannot be read never makes a programme look finished', async () => {
+    const { computeProgramCourseStates } = await import('@/lib/access/program-sequence')
+    throughProgramme()
+    for (const table of ['program_courses', 'lessons', 'user_progress']) {
+      broken = table
+      await expect(computeProgramCourseStates(PUPIL, PROGRAM), table).rejects.toThrow()
+    }
   })
 })

@@ -112,18 +112,15 @@ export async function GET(request: NextRequest) {
     // Program sequencing augmentation, identical to /api/courses/[id]/access.
     let accessResult: AccessResult = accessRaw as AccessResult
     if (accessResult?.accessType === 'cohort_sponsored') {
-      try {
-        const lock = await getProgramLockForCourse(userId, course.id)
-        if (lock.locked) {
-          accessResult = {
-            ...accessResult,
-            hasAccess: false,
-            accessType: 'sequence_locked',
-            blocking: lock.blocking,
-          }
+      // Not known is neither open nor locked: a failed read fails the request.
+      const lock = await getProgramLockForCourse(userId, course.id)
+      if (lock.locked) {
+        accessResult = {
+          ...accessResult,
+          hasAccess: false,
+          accessType: 'sequence_locked',
+          blocking: lock.blocking,
         }
-      } catch {
-        // Fail open: never lock a learner out on transient errors.
       }
     }
 
