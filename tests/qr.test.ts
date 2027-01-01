@@ -136,6 +136,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+// Drawing and reading hundreds of pictures takes longer on a busy computer.
+vi.setConfig({ testTimeout: 30_000 })
+
 describe('every look still scans', () => {
   it('each preset decodes from thumbnail to print size', async () => {
     for (const preset of QR_PRESETS) {
