@@ -100,6 +100,16 @@ describe('who gets the results of a course', () => {
     expect((await ask('class45', 'no-such-course')).status).toBe(404)
   })
 
+  it('a page from before the release is told to reload, and nothing is read for it', async () => {
+    const token = `x.${Buffer.from(JSON.stringify({ sub: people.class45.id })).toString('base64url')}.x`
+    calls = []
+    const response = await GET(
+      new NextRequest(`http://localhost/api/instructor/course-analytics?courseId=${courseOf('class45').id}`, { headers: { authorization: `Bearer ${token}` } })
+    )
+    expect([response.status, await response.json()]).toEqual([409, { error: 'Sabitek was updated. Reload this page, then open the results again.' }])
+    expect(calls).not.toContain('courses')
+  })
+
   it('not another instructor, nor a platform admin, and no learner is read for them', async () => {
     for (const who of ['nlp13', 'boss']) {
       const { status, body } = await ask(who, courseOf('class45').slug)
