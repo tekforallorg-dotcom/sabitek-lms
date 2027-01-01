@@ -4,7 +4,8 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { cohortMemberQuerySchema } from '@/lib/validations/program'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { staffMay } from '@/lib/permissions'
+import { CLASS_FULL, isClassFull } from '@/lib/cohorts/full'
+import { roleMayInCohort } from '@/lib/permissions.server'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
 import { memberCounts } from '@/lib/cohorts/member-list'
 import { readAll, readCount } from '@/lib/read-all'
@@ -95,7 +96,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!staffMay(membership?.role, 'runCohorts')) {
+    if (!(await roleMayInCohort(user.id, cohortId, membership?.role, 'runCohorts'))) {
       return ApiErrors.forbidden('Not authorized to view cohort members')
     }
 
@@ -233,7 +234,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!staffMay(membership?.role, 'runCohorts')) {
+    if (!(await roleMayInCohort(user.id, cohortId, membership?.role, 'runCohorts'))) {
       return ApiErrors.forbidden('Not authorized to add members')
     }
 
@@ -285,6 +286,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         .select()
         .single()
 
+      if (isClassFull(updateError)) return ApiErrors.badRequest('This class has no seats left')
       if (updateError) {
         return ApiErrors.internal('Failed to re-invite member')
       }
@@ -318,6 +320,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .select()
       .single()
 
+    if (isClassFull(createError)) return ApiErrors.badRequest('This class has no seats left')
     if (createError) {
       console.error('Error creating member:', createError)
       return ApiErrors.internal('Failed to add member')

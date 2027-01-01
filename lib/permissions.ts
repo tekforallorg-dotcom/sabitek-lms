@@ -5,7 +5,7 @@
  *
  *   institution_admin  runs the school: its people, settings and everything below
  *   program_manager    programmes, cohorts, learners and reports
- *   facilitator        the day-to-day of cohorts: their learners, and approving them
+ *   facilitator        the day-to-day of the cohorts they were put on: their learners, and approving them
  *   instructor         their own courses, in the instructor's area; nothing here
  *   viewer             totals in the reports; no learner by name
  */

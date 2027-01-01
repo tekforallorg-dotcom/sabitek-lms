@@ -80,7 +80,7 @@ beforeEach(() => {
     programs: [program],
     cohorts: [{ id: CLASS, program_id: PROGRAM, program }],
     institution_members: [
-      { id: uuid(6), institution_id: SCHOOL, user_id: STAFF, role: 'facilitator', status: 'active' },
+      { id: uuid(6), institution_id: SCHOOL, user_id: STAFF, role: 'program_manager', status: 'active' },
     ],
   }
 })

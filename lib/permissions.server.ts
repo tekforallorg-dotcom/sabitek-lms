@@ -34,6 +34,29 @@ export async function mayAtSchool(userId: string, institutionId: string, action:
   return staffMay(await staffRoleAt(userId, institutionId), action)
 }
 
+/** The classes this facilitator was put on. */
+export async function classesOfFacilitator(userId: string): Promise<string[]> {
+  const { data, error } = await supabaseAdmin.from('cohort_facilitators').select('cohort_id').eq('user_id', userId)
+  if (error) throw new Error(error.message)
+  return (data ?? []).map((row) => row.cohort_id)
+}
+
+/** With this role at the school, may they do this in this class? A facilitator works in the classes they were put on. */
+export async function roleMayInCohort(
+  userId: string,
+  cohortId: string,
+  role: string | null | undefined,
+  action: StaffAction
+): Promise<boolean> {
+  if (!staffMay(role, action)) return false
+  return role !== 'facilitator' || (await classesOfFacilitator(userId)).includes(cohortId)
+}
+
+export async function mayInCohort(userId: string, cohortId: string, action: StaffAction): Promise<boolean> {
+  const school = await schoolOfCohort(cohortId)
+  return school !== null && roleMayInCohort(userId, cohortId, await staffRoleAt(userId, school), action)
+}
+
 /** The school a cohort belongs to; null when there is no such cohort. */
 export async function schoolOfCohort(cohortId: string): Promise<string | null> {
   const { data, error } = await supabaseAdmin

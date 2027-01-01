@@ -1,4 +1,5 @@
 'use client'
+import { displaySignInName } from '@/lib/class-accounts'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
@@ -306,7 +307,7 @@ export default function ProfilePage() {
                 <h2 className="text-xl sm:text-2xl font-medium tracking-tight text-gray-900">
                   {profileData.full_name || 'Welcome!'}
                 </h2>
-                <p className="text-gray-500 text-sm mt-1">{userProfile?.email}</p>
+                <p className="text-gray-500 text-sm mt-1">{displaySignInName(userProfile?.email ?? '')}</p>
                 <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-3">
                   <span className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${
                     userProfile?.role === 'instructor'
@@ -450,7 +451,7 @@ export default function ProfilePage() {
                 </div>
 
                 <div className="text-center pt-4 border-t border-gray-200">
-                  <p className="text-sm font-medium text-gray-900">{userProfile?.email}</p>
+                  <p className="text-sm font-medium text-gray-900">{displaySignInName(userProfile?.email ?? '')}</p>
                   <p className="text-xs text-gray-500 mt-1 capitalize flex items-center justify-center gap-1">
                     {userProfile?.role === 'instructor' ? (
                       <GraduationCap className="w-3 h-3" />
@@ -639,7 +640,7 @@ export default function ProfilePage() {
                     Email Address
                   </label>
                   <Input
-                    value={userProfile?.email || ''}
+                    value={displaySignInName(userProfile?.email ?? '')}
                     disabled
                     className="h-12 rounded-xl bg-gray-50 border-gray-200 text-gray-500"
                   />

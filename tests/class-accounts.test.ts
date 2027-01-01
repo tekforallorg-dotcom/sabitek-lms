@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -919,6 +919,7 @@ function person(
   })
   db.state.authUsers.push({ id, email: `${name}@example.com`, password: 'x', app_metadata: {}, user_metadata: {}, last_sign_in_at: null })
   db.state.sessions[`token-${name}`] = id
+  if (membership?.role === 'facilitator') db.state.tables.cohort_facilitators.push({ cohort_id: COHORT, user_id: id })
   if (membership) {
     db.state.tables.institution_members.push({
       id: db.uuid(),
@@ -950,6 +951,7 @@ beforeEach(() => {
   db.state.tables = {
     users: [],
     institution_members: [],
+    cohort_facilitators: [],
     institution_invites: [],
     audit_logs: [],
     cohort_members: [],
@@ -1919,6 +1921,13 @@ describe('giving a pupil a new password', () => {
     expect(JSON.stringify(db.state.tables.audit_logs)).not.toContain(body.password)
   })
 
+  it('a facilitator gives passwords only in the classes they were put on', async () => {
+    const { pupil } = await onePupil()
+    const other = person('elsewhere', { institution: SCHOOL, role: 'facilitator' })
+    db.state.tables.cohort_facilitators = db.state.tables.cohort_facilitators.filter((row) => row.user_id !== other.id)
+    expect((await newPassword(other.token, pupil.user_id)).status).toBe(403)
+  })
+
   it('is not for those who only write courses, or only read the totals', async () => {
     const { pupil } = await onePupil()
     for (const role of ['instructor', 'viewer']) {
@@ -2002,7 +2011,8 @@ describe('giving a pupil a new password', () => {
     expect((await newPassword(person('elsewhere', { institution: OTHER_SCHOOL, role: 'institution_admin' }).token, pupil.user_id)).status).toBe(403)
     expect((await newPassword(person('banned', { institution: SCHOOL, role: 'facilitator' }, { status: 'suspended' }).token, pupil.user_id)).status).toBe(403)
     // The pupil is in JSS 1A, not JSS 1B.
-    expect((await newPassword(staff.token, pupil.user_id, SECOND_COHORT)).status).toBe(404)
+    expect((await newPassword(admin().token, pupil.user_id, SECOND_COHORT)).status).toBe(404)
+    expect((await newPassword(staff.token, pupil.user_id, SECOND_COHORT)).status).toBe(403)
     expect((await newPassword(staff.token, 'not-a-uuid')).status).toBe(404)
     // The school loses its approval: its staff lose this power.
     db.state.tables.institutions.find((i) => i.id === SCHOOL)!.status = 'suspended'
@@ -2050,7 +2060,9 @@ describe('a class-list account stays a pupil', () => {
       const text = source(path)
       const guard = text.indexOf('isClassListAccount(')
       expect(guard, path).toBeGreaterThan(-1)
-      expect(guard, path).toBeLessThan(text.lastIndexOf("from('institution_members')"))
+      expect(guard, path).toBeLessThan(
+        Math.max(text.lastIndexOf("from('institution_members')"), text.indexOf("rpc('claim_staff_invite'"))
+      )
     }
   })
 
@@ -2081,11 +2093,11 @@ describe('accounts the server makes for staff', () => {
     expect(text).toContain('if (await isClassListAccount(userId))')
   })
 
-  it('registering from a team invite is NOT given a pass: it confirms an address nobody has proved they own', () => {
-    const text = source('app/api/join/team/[token]/register/route.ts')
-    expect(text).not.toContain('issueSignupPass')
-    expect(text).toContain('needs its own change, with the address confirmed by email first')
-    expect(text).toContain('if (isClassEmail(email))')
+  it('registering from a team invite goes through the ordinary sign-up, which confirms the address', () => {
+    expect(existsSync(join(__dirname, '..', 'app/api/join/team/[token]/register/route.ts'))).toBe(false)
+    const page = source('app/auth/register/page.tsx')
+    expect(page).not.toContain('/register`')
+    expect(page).toContain('rememberReturnPath(`/join/team/${inviteToken}`)')
     // The database agrees: there is no such kind of pass.
     expect(source('supabase/migrations/20261219_class_accounts.sql')).toContain("check (purpose in ('class_account', 'institution_application'))")
   })

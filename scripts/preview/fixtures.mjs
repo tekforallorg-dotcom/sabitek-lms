@@ -42,7 +42,7 @@ export function buildWorld() {
   const db = {
     users: [], institutions: [], institution_members: [], courses: [], modules: [], lessons: [], quizzes: [],
     course_enrollments: [], user_progress: [], quiz_attempts: [], lesson_questions: [], notifications: [],
-    cohorts: [], cohort_members: [], programs: [], program_courses: [], course_purchases: [],
+    cohorts: [], cohort_facilitators: [], cohort_members: [], programs: [], program_courses: [], course_purchases: [],
   }
   let nextId = 1
   const id = (kind) => uuid(kind, nextId++)
@@ -226,6 +226,8 @@ export function buildWorld() {
     { id: uuid(14, 2), name: 'SS 1A', slug: 'ss-1a', program_id: uuid(13, 2), status: 'active', enrollment_mode: 'open', access_code: 'SECRET1', created_at: ago(8) },
     { id: uuid(14, 3), name: 'SS 1B', slug: 'ss-1b', program_id: uuid(13, 2), status: 'draft', enrollment_mode: 'open', access_code: 'SECRET2', created_at: ago(7) },
   )
+  // Runs SS 1A, and not SS 1B.
+  db.cohort_facilitators.push({ cohort_id: uuid(14, 2), user_id: people_by_key.facilitator.id, added_by: people_by_key.manager.id, created_at: ago(5) })
   const learner = (key, extra) => instructor(key, { role: 'learner', full_name: `${key[0].toUpperCase()}${key.slice(1)} Musa`, created_at: ago(90), ...extra })
   const inClass = (user, status) => {
     db.cohort_members.push({ id: id(15), cohort_id: uuid(14, 2), user_id: user, status, created_at: ago(6), joined_at: ago(6) })
@@ -233,6 +235,7 @@ export function buildWorld() {
   }
   inClass(learner('classmate'), 'active')
   inClass(learner('leaver'), 'removed')
+  db.cohort_members.push({ id: id(15), cohort_id: uuid(14, 2), user_id: learner('waiting'), status: 'pending_approval', created_at: ago(1), applied_at: ago(1) })
   learner('oldsolo', { created_at: '2026-03-01T00:00:00Z' })
   learner('newsolo', { created_at: '2027-02-01T00:00:00Z' })
 

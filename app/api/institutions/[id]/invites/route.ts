@@ -86,7 +86,7 @@ export async function POST(
     const validation = validateBody(createInstitutionInviteSchema, body)
     if (!validation.success) return validation.error
 
-    const { role, email, expires_in_days, max_uses } = validation.data
+    const { role, email, expires_in_days } = validation.data
 
     const { data: institution } = await supabaseAdmin
       .from('institutions')
@@ -103,20 +103,17 @@ export async function POST(
     }
 
     const token = randomBytes(24).toString('base64url')
-    const expiresAt = expires_in_days
-      ? new Date(Date.now() + expires_in_days * 24 * 60 * 60 * 1000).toISOString()
-      : null
+    const expiresAt = new Date(Date.now() + expires_in_days * 24 * 60 * 60 * 1000).toISOString()
 
     const { data: invite, error: insertError } = await supabaseAdmin
       .from('institution_invites')
       .insert({
         institution_id: institutionId,
         role,
-        email: email || null,
+        email,
         token,
         expires_at: expiresAt,
-        // Emailed personal invites default to single-use; bare links stay multi-use.
-        max_uses: max_uses ?? (email ? 1 : null),
+        max_uses: 1,
         created_by: user.id,
       })
       .select()
@@ -129,31 +126,22 @@ export async function POST(
 
     const inviteUrl = `${APP_URL}/join/team/${token}`
 
-    // Fire-and-forget email when an address was provided.
-    let emailSent = false
-    if (email) {
-      const { data: inviter } = await supabaseAdmin
-        .from('users')
-        .select('full_name')
-        .eq('id', user.id)
-        .single()
-
-      const result = await sendInstitutionInviteEmail({
-        to: email,
-        institutionName: institution.name,
-        roleLabel: ROLE_LABELS[role] || role,
-        inviteUrl,
-        inviterName: inviter?.full_name,
-      })
-      emailSent = !result.error
-    }
+    const { data: inviter } = await supabaseAdmin.from('users').select('full_name').eq('id', user.id).single()
+    const sent = await sendInstitutionInviteEmail({
+      to: email,
+      institutionName: institution.name,
+      roleLabel: ROLE_LABELS[role] || role,
+      inviteUrl,
+      inviterName: inviter?.full_name,
+    })
+    const emailSent = !sent.error
 
     await supabaseAdmin.from('audit_logs').insert({
       actor_user_id: user.id,
       action: 'institution_invite.created',
       entity_type: 'institution_invite',
       entity_id: invite.id,
-      after: { role, email: email || null, expires_at: expiresAt },
+      after: { role, email, expires_at: expiresAt },
     })
 
     return apiSuccess({ invite: { ...invite, invite_url: inviteUrl }, email_sent: emailSent }, 201)

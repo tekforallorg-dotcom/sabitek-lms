@@ -270,8 +270,6 @@ export default function InstitutionDashboardPage() {
       if (!session) return
 
       const email = inviteEmail.trim()
-      const body: Record<string, unknown> = { role: inviteRole }
-      if (email) body.email = email
 
       const res = await fetch(`/api/institutions/${institution.id}/invites`, {
         method: 'POST',
@@ -279,7 +277,7 @@ export default function InstitutionDashboardPage() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ role: inviteRole, email }),
       })
 
       const json = await res.json().catch(() => ({}))
@@ -404,7 +402,7 @@ export default function InstitutionDashboardPage() {
     // As the header and the instructor area's guard have it.
     userProfile?.role === 'instructor' || isPlatformAdmin(userProfile) || homeRoute === '/instructor'
   )
-  const activeInvites = invites.filter((i) => i.status === 'active')
+  const activeInvites = invites.filter((i) => i.status === 'ACTIVE')
 
   const nameWords = institution.name.trim().split(/\s+/)
   const nameHead = nameWords.slice(0, -1).join(' ')
@@ -739,11 +737,11 @@ export default function InstitutionDashboardPage() {
                   <CheckCircle className="w-4 h-4 flex-shrink-0" />
                   {inviteResult.emailSent && inviteResult.email
                     ? `Invite emailed to ${inviteResult.email}`
-                    : 'Invite link created'}
+                    : 'The invite is ready, but the email did not go out. Copy the link and send it to them yourself.'}
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Shareable invite link</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Invite link</label>
                   <div className="flex items-center gap-2">
                     <Input
                       type="text"
@@ -762,7 +760,8 @@ export default function InstitutionDashboardPage() {
                     </Button>
                   </div>
                   <p className="text-xs text-gray-500 mt-2">
-                    Anyone with this link can join as {roleLabel(inviteRole)}.
+                    Only {inviteResult.email} can use this link, to join as {roleLabel(inviteRole)}.
+                    {inviteRole === 'facilitator' && ' Once they accept, open each class they will run and tick their name.'}
                   </p>
                 </div>
 
@@ -816,12 +815,13 @@ export default function InstitutionDashboardPage() {
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Email <span className="text-gray-400 font-normal">(optional)</span>
+                    Their email address
                   </label>
                   <div className="relative">
                     <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-red-300" />
                     <Input
                       type="email"
+                      required
                       value={inviteEmail}
                       onChange={(e) => setInviteEmail(e.target.value)}
                       placeholder="member@example.com"
@@ -829,7 +829,7 @@ export default function InstitutionDashboardPage() {
                     />
                   </div>
                   <p className="text-xs text-gray-500 mt-2">
-                    We&apos;ll email them an invite link. Leave blank to just copy a shareable link.
+                    We&apos;ll email them an invite. Only this address can accept it.
                   </p>
                 </div>
 

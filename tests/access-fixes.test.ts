@@ -282,15 +282,13 @@ describe('team membership', () => {
     // Taking up the place is what promotes them, in the database and in the same
     // step, so that it can be undone with the place. No route does it by itself.
     expect(read('supabase/migrations/20270101_role_access.sql')).toContain("teaches := new.role::text = 'instructor' and new.status::text = 'active'")
-    for (const path of ['accept', 'register']) {
-      expect(read(`app/api/join/team/[token]/${path}/route.ts`)).not.toContain("role: 'instructor'")
-    }
+    expect(read('app/api/join/team/[token]/accept/route.ts')).not.toContain("role: 'instructor'")
   })
 
   it("a cohort member who is not staff does not get classmates' rows, names or email addresses", () => {
     const cohort = read('app/api/cohorts/[id]/route.ts')
     expect(cohort).toContain('.filter((m) => runsIt || m.user_id === user.id)')
-    expect(cohort).toContain("const runsIt = staffMay(membership?.role, 'runCohorts')")
+    expect(cohort).toContain("const runsIt = await roleMayInCohort(user.id, id, membership?.role, 'runCohorts')")
     // `membership` is the caller's active staff membership of the institution.
     expect(cohort).toMatch(/const \{ data: membership \} = await supabaseAdmin\s*\.from\('institution_members'\)/)
   })
@@ -329,18 +327,13 @@ describe('an institution that has not been approved', () => {
   })
 
   it('its invites cannot be previewed, accepted or used to register', () => {
-    for (const path of [
-      'app/api/join/team/[token]/accept/route.ts',
-      'app/api/join/team/[token]/register/route.ts',
-    ]) {
-      const route = read(path)
-      expect(route, path).toContain("institution:institutions(name, status)")
-      const check = route.indexOf("if (invitingInstitution?.status !== 'approved')")
-      expect(check, path).toBeGreaterThan(-1)
-      // Before any membership or account is written.
-      expect(check, path).toBeLessThan(route.indexOf(".from('institution_members')"))
-      if (path.includes('register')) expect(check).toBeLessThan(route.indexOf('auth.admin.createUser'))
-    }
+    const route = read('app/api/join/team/[token]/accept/route.ts')
+    expect(route).toContain('institution:institutions(name, status)')
+    const check = route.indexOf("if (invitingInstitution?.status !== 'approved')")
+    expect(check).toBeGreaterThan(-1)
+    // Before the place is taken, where the database checks it again (see
+    // tests/classes-and-invites-db.test.ts).
+    expect(check).toBeLessThan(route.indexOf("rpc('claim_staff_invite'"))
     expect(read('app/api/join/team/[token]/preview/route.ts')).toMatch(
       /if \(institution\?\.status !== 'approved'\) \{\s*return NextResponse\.json\(\{ error: 'invalid' \}, \{ status: 404 \}\)/
     )
@@ -483,9 +476,7 @@ describe('joining a cohort from its landing page', () => {
   })
 
   it('people waiting for review hold a seat, so the last seat is not promised twice', () => {
-    expect(route).toContain(
-      ".in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])"
-    )
+    expect(route).toContain(".in('status', ['active', 'invited', 'pending_approval'])")
     // The same statuses the main join route counts.
     expect(read('app/api/cohorts/[id]/join/route.ts')).toContain(
       ".in('status', ['active', 'invited', 'pending_approval'])"
@@ -496,7 +487,7 @@ describe('joining a cohort from its landing page', () => {
       route.indexOf('const { error: applyError }')
     )
     expect(route).toMatch(
-      /if \(existing\.status !== 'invited' && \(await cohortIsFull\(\)\)\) return full\s+await supabaseAdmin\s+\.from\('cohort_members'\)\s+\.update\(\{ status: 'pending_approval'/
+      /if \(existing\.status !== 'invited' && \(await cohortIsFull\(\)\)\) return full\s+const \{ error: againError \} = await supabaseAdmin\s+\.from\('cohort_members'\)\s+\.update\(\{ status: 'pending_approval'/
     )
   })
 
@@ -521,11 +512,7 @@ describe('an emailed team invite', () => {
       "if (invite.email && (user.email || '').toLowerCase() !== String(invite.email).toLowerCase()) {"
     )
     expect(check).toBeGreaterThan(-1)
-    expect(check).toBeLessThan(accept.indexOf(".from('institution_members')"))
-    // Registering already refused a different address.
-    expect(read('app/api/join/team/[token]/register/route.ts')).toContain(
-      "return ApiErrors.badRequest('This invite was sent to a different email address')"
-    )
+    expect(check).toBeLessThan(accept.indexOf("rpc('claim_staff_invite'"))
   })
 })
 

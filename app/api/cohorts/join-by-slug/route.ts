@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { CLASS_FULL, isClassFull } from '@/lib/cohorts/full'
 import { sendCohortWelcomeEmail } from '@/lib/email'
 import { notify } from '@/lib/notifications'
 import { beginClassCodeCheck, normalizeClassCode } from '@/lib/request-identity'
@@ -27,12 +28,12 @@ export async function POST(request: NextRequest) {
     const { data: cohort } = await supabaseAdmin
       .from('cohorts')
       .select(
-        'id, name, status, enrollment_mode, access_code, access_code_expires_at, seat_limit, enrollment_start_date, enrollment_end_date, allow_late_enrollment, start_date, default_sponsorship, send_welcome_email, program_id, programs(name, institutions(name))'
+        'id, name, status, enrollment_mode, access_code, access_code_expires_at, seat_limit, enrollment_start_date, enrollment_end_date, allow_late_enrollment, start_date, default_sponsorship, send_welcome_email, program_id, programs(name, institutions(name, status))'
       )
       .eq('slug', slug)
       .maybeSingle()
 
-    if (!cohort || cohort.status === 'archived') {
+    if (!cohort || cohort.status === 'archived' || cohort.programs?.institutions?.status !== 'approved') {
       return NextResponse.json({ error: 'This cohort no longer exists' }, { status: 404 })
     }
 
@@ -104,19 +105,18 @@ export async function POST(request: NextRequest) {
       message: 'Application sent. You will be notified once it is reviewed.',
     }
 
-    // Where applications are reviewed, people already invited or waiting hold
-    // a seat too (as in /api/cohorts/[id]/join), so the last seat is not
-    // promised to two applicants.
+    // People invited or waiting hold a seat too. The database counts again as
+    // the place is taken, so the last seat cannot go to two people.
     const cohortIsFull = async () => {
       if (!cohort.seat_limit) return false
       const { count } = await supabaseAdmin
         .from('cohort_members')
         .select('id', { count: 'exact', head: true })
         .eq('cohort_id', cohort.id)
-        .in('status', needsApproval ? ['active', 'invited', 'pending_approval'] : ['active'])
+        .in('status', ['active', 'invited', 'pending_approval'])
       return (count ?? 0) >= cohort.seat_limit
     }
-    const full = NextResponse.json({ error: 'This cohort is full' }, { status: 400 })
+    const full = NextResponse.json({ error: CLASS_FULL }, { status: 400 })
 
     if (existing) {
       // A finished member stays finished; rejoining must not reset them.
@@ -132,17 +132,21 @@ export async function POST(request: NextRequest) {
         // Someone who left or was removed applies again for a new seat. An
         // invited member already holds theirs.
         if (existing.status !== 'invited' && (await cohortIsFull())) return full
-        await supabaseAdmin
+        const { error: againError } = await supabaseAdmin
           .from('cohort_members')
           .update({ status: 'pending_approval', applied_at: new Date().toISOString() })
           .eq('id', existing.id)
+        if (isClassFull(againError)) return full
+        if (againError) throw new Error(againError.message)
         return NextResponse.json(applied)
       }
       // Re-activate invited/withdrawn members joining via the public link
-      await supabaseAdmin
+      const { error: backError } = await supabaseAdmin
         .from('cohort_members')
         .update({ status: 'active', joined_at: new Date().toISOString() })
         .eq('id', existing.id)
+      if (isClassFull(backError)) return full
+      if (backError) throw new Error(backError.message)
       return NextResponse.json({ joined: true })
     }
 
@@ -158,6 +162,7 @@ export async function POST(request: NextRequest) {
         sponsorship: cohort.default_sponsorship ?? undefined,
       })
       if (applyError) {
+        if (isClassFull(applyError)) return full
         console.error('cohort application insert failed:', applyError)
         return NextResponse.json({ error: 'Could not apply. Please try again.' }, { status: 500 })
       }
@@ -172,6 +177,7 @@ export async function POST(request: NextRequest) {
       sponsorship: cohort.default_sponsorship ?? undefined,
     })
     if (insertError) {
+      if (isClassFull(insertError)) return full
       console.error('cohort join insert failed:', insertError)
       return NextResponse.json({ error: 'Could not join. Please try again.' }, { status: 500 })
     }

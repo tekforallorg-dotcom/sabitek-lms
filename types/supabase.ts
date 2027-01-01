@@ -685,6 +685,12 @@ export type Database = {
           },
         ]
       }
+      cohort_facilitators: {
+        Row: { added_by: string | null; cohort_id: string; created_at: string; user_id: string }
+        Insert: { added_by?: string | null; cohort_id: string; created_at?: string; user_id: string }
+        Update: { added_by?: string | null; cohort_id?: string; created_at?: string; user_id?: string }
+        Relationships: []
+      }
       cohort_invites: {
         Row: {
           cohort_id: string
@@ -5634,6 +5640,8 @@ export type Database = {
         Args: { p_attempt: string; p_generation: number; p_user_id: string }
         Returns: number | null
       }
+      claim_cohort_invite: { Args: { p_token: string; p_user_id: string }; Returns: Json }
+      claim_staff_invite: { Args: { p_token: string; p_user_id: string }; Returns: Json }
       enroll_class_account: {
         Args: {
           p_actor: string

@@ -4,8 +4,9 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { createProgramSchema, programQuerySchema } from '@/lib/validations/program'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { isSchoolOpen } from '@/lib/permissions.server'
+import { isSchoolOpen, classesOfFacilitator } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
+import { readAll } from '@/lib/read-all'
 
 
 /**
@@ -43,9 +44,11 @@ export async function GET(request: NextRequest) {
       .from('programs')
       .select(`
         *,
-        institution:institutions(id, name, slug, logo_url),
-        cohorts:cohorts(count)
+        institution:institutions(id, name, slug, logo_url)
       `, { count: 'exact' })
+
+    /** What the caller does at the schools asked about. */
+    let places: { institution_id: string; role: string }[] = []
 
     // Filter by institution if provided
     if (institution_id) {
@@ -62,12 +65,13 @@ export async function GET(request: NextRequest) {
         return ApiErrors.forbidden('Not a member of this institution')
       }
 
+      places = [{ institution_id, role: membership!.role }]
       programQuery = programQuery.eq('institution_id', institution_id)
     } else {
       // Get user's institutions
       const { data: memberships } = await supabaseAdmin
         .from('institution_members')
-        .select('institution_id')
+        .select('institution_id, role')
         .eq('user_id', user.id)
         .eq('status', 'active')
         .in('role', ['institution_admin', 'program_manager', 'facilitator'])
@@ -81,6 +85,7 @@ export async function GET(request: NextRequest) {
         })
       }
 
+      places = memberships
       const institutionIds = memberships.map(m => m.institution_id)
       programQuery = programQuery.in('institution_id', institutionIds)
     }
@@ -108,9 +113,17 @@ export async function GET(request: NextRequest) {
     }
 
     // Transform to include stats
+    const cohorts = await readAll(() =>
+      supabaseAdmin.from('cohorts').select('id, program_id').in('program_id', (programs || []).map((p) => p.id))
+    )
+    const managedAt = new Set(places.filter((m) => staffMay(m.role, 'manageCohorts')).map((m) => m.institution_id))
+    const own = places.some((m) => m.role === 'facilitator') ? await classesOfFacilitator(user.id) : []
     const programsWithStats = (programs || []).map(program => ({
       ...program,
-      cohort_count: program.cohorts?.[0]?.count || 0,
+      // A facilitator counts the classes they run.
+      cohort_count: cohorts.filter(
+        (one) => one.program_id === program.id && (managedAt.has(program.institution_id) || own.includes(one.id))
+      ).length,
       institution: program.institution,
     }))
 

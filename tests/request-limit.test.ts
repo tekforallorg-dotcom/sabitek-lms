@@ -1349,7 +1349,6 @@ describe('wrong class codes', () => {
     for (const path of [
       'app/api/join/[token]/preview/route.ts',
       'app/api/join/team/[token]/preview/route.ts',
-      'app/api/join/team/[token]/register/route.ts',
       'app/api/join/[token]/accept/route.ts',
       'app/api/join/team/[token]/accept/route.ts',
       'app/api/auth/signup-check/route.ts',
@@ -1459,7 +1458,7 @@ describe('the routes themselves', () => {
       default_sponsorship: 'institution_sponsored',
       send_welcome_email: false,
       program_id: 'p',
-      programs: null,
+      programs: { institutions: { status: 'approved' } },
     }
     db.cohortLookup = () => Promise.resolve({ data: cohort, error: null })
     const join = async (access_code: unknown) =>

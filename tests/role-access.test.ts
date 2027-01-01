@@ -53,8 +53,8 @@ beforeAll(() => {
     const table = url.pathname.split('/').pop()!
     if (refuseWrites && table === 'institution_members' && method !== 'GET') return Response.json({ code: 'P0001', message: refuseWrites }, { status: 400 })
     if (method === 'DELETE') {
-      const gone = url.searchParams.get('id')!.slice(3)
-      db[table] = db[table].filter((row) => row.id !== gone)
+      const where = [...url.searchParams].map(([column, value]) => [column, value.slice(3)])
+      db[table] = db[table].filter((row) => !where.every(([column, value]) => row[column] === value))
       return new Response(null, { status: 204 })
     }
     db.audit_logs ??= []
@@ -86,6 +86,28 @@ describe("a school's people", () => {
     const seen = []
     for (const who of STAFF) if ((await ask(GET, who)).body.cohorts?.length) seen.push(who)
     expect(seen).toEqual(['principal', 'manager', 'facilitator'])
+  })
+
+  it('a facilitator has the classes they were put on, and the managers say which', async () => {
+    const other = { params: { id: DRAFT_COHORT } }
+    const list = async (who: string) => (await ask((await route('cohorts')).GET, who)).body.cohorts.map((c: { name: string }) => c.name).sort()
+    expect([await list('facilitator'), await list('manager')]).toEqual([['SS 1A'], ['SS 1A', 'SS 1B']])
+    expect(await allowed((await route('cohorts/[id]/members')).GET, other)).toEqual(['principal', 'manager'])
+    expect(await allowed((await route('cohorts/[id]')).GET, other)).toEqual(['principal', 'manager'])
+
+    // The programme as well: its classes, and how many.
+    const programme = async (who: string) => (await ask((await route('programs/[id]')).GET, who, { params: { id: PROGRAM } })).body.cohorts.length
+    const counted = async (who: string) => (await ask((await route('programs')).GET, who)).body.programs[0].cohort_count
+    expect([await programme('manager'), await programme('facilitator'), await counted('manager'), await counted('facilitator')]).toEqual([2, 1, 2, 1])
+
+    const { GET, PUT } = await route('cohorts/[id]/facilitators')
+    expect(await allowed(GET, other)).toEqual(['principal', 'manager'])
+    const user_id = (await ask(GET, 'manager', other)).body.facilitators[0].user_id
+    expect((await ask(PUT, 'facilitator', { ...other, method: 'PUT', body: { user_id, runs: true } })).status).toBe(403)
+    expect((await ask(PUT, 'manager', { ...other, method: 'PUT', body: { user_id, runs: true } })).status).toBe(200)
+    expect(await list('facilitator')).toEqual(['SS 1A', 'SS 1B'])
+    await ask(PUT, 'manager', { ...other, method: 'PUT', body: { user_id, runs: false } })
+    expect(await list('facilitator')).toEqual(['SS 1A'])
   })
 
   it('a cohort: whoever runs it, and who is in it, and not who was taken off', async () => {
