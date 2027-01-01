@@ -10,6 +10,7 @@ import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Button } from '@/components/ui/button'
 import PreviewBanner from '@/components/courses/PreviewBanner'
+import LessonMedia from '@/components/viewer/LessonMedia'
 import LessonReader from '@/components/viewer/LessonReader'
 
 interface PreviewLesson {
@@ -34,48 +35,17 @@ interface LessonData {
   quiz: SanitizedQuiz | null
 }
 
-const youtubeEmbed = (url: string) => {
-  const id = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\n?#]+)/)?.[1]
-  return id ? `https://www.youtube.com/embed/${id}` : url
-}
-
-const slidesEmbed = (url: string) =>
-  /docs\.google\.com\/presentation|onedrive\.live\.com|office\.com/.test(url)
-    ? url.replace('/edit', '/embed').replace('/view', '/embed')
-    : `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(url)}`
-
-/** The lesson's own material: a text, or one frame with the video or the file. */
+/** The lesson's own material, drawn by what the pupil's page draws it with. */
 function Material({ lesson, continueHref }: { lesson: PreviewLesson; continueHref: string | null }) {
-  const pasted = lesson.content_type === 'youtube' && lesson.youtube_url?.includes('<iframe') ? lesson.youtube_url : null
-  const frame =
-    lesson.content_type === 'youtube' && lesson.youtube_url
-      ? youtubeEmbed(lesson.youtube_url)
-      : lesson.content_type === 'pdf'
-        ? lesson.pdf_url
-        : lesson.content_type === 'powerpoint' && lesson.powerpoint_url
-          ? slidesEmbed(lesson.powerpoint_url)
-          : null
-  const isFrame = ['youtube', 'video', 'pdf', 'powerpoint'].includes(lesson.content_type ?? '')
-  if (!isFrame) return <LessonReader content={lesson.content || ''} continueHref={continueHref} />
-
-  const box = 'relative aspect-video w-full overflow-hidden rounded-xl border border-gray-200 bg-gray-100'
-  if (pasted) return <div className={box} dangerouslySetInnerHTML={{ __html: pasted }} />
-  if (lesson.content_type === 'video' && lesson.video_url) {
-    return (
-      <div className={box}>
-        <video src={lesson.video_url} controls className="absolute inset-0 h-full w-full" />
-      </div>
-    )
+  switch (lesson.content_type) {
+    case 'youtube':
+    case 'video':
+    case 'pdf':
+    case 'powerpoint':
+      return <LessonMedia key={lesson.id} {...lesson} content_type={lesson.content_type} />
+    default:
+      return <LessonReader content={lesson.content || ''} continueHref={continueHref} />
   }
-  return frame ? (
-    <div className={box}>
-      <iframe src={frame} title={lesson.title} className="absolute inset-0 h-full w-full" allowFullScreen />
-    </div>
-  ) : (
-    <p className="rounded-xl border border-gray-200 bg-white p-6 text-center text-base text-gray-600">
-      This lesson has no video or file yet. Add one in the course editor.
-    </p>
-  )
 }
 
 function QuizPreview({ quiz }: { quiz: SanitizedQuiz }) {
