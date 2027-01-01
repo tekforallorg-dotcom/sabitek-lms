@@ -113,16 +113,26 @@ begin
   end if;
 
   -- A module made in another tab is not in the list: it keeps its place after the rest.
-  update public.modules m
-     set order_index = placed.position
+  select count(*) into v_moved
     from (
-      select id, (row_number() over (order by array_position(p_modules, id) nulls last, order_index, id))::integer as position
-      from public.modules
-      where course_id = p_course
+      select order_index, row_number() over (order by array_position(p_modules, id) nulls last, order_index, id) as place
+        from public.modules where course_id = p_course
     ) placed
-   where m.id = placed.id
-     and m.order_index is distinct from placed.position;
-  get diagnostics v_moved = row_count;
+   where placed.order_index <> placed.place;
+  if v_moved = 0 then
+    return 0;
+  end if;
+  -- No two modules of a course may hold one place, not even for a moment
+  -- (unique_course_module_order), so all of them step aside first, in the order
+  -- they will have.
+  update public.modules m
+     set order_index = 1000000 + placed.place
+    from (
+      select id, row_number() over (order by array_position(p_modules, id) nulls last, order_index, id)::integer as place
+        from public.modules where course_id = p_course
+    ) placed
+   where m.id = placed.id;
+  update public.modules set order_index = order_index - 1000000 where course_id = p_course;
   return v_moved;
 end;
 $function$;

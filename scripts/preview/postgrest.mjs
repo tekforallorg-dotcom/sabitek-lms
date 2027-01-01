@@ -165,6 +165,17 @@ export function answer(db, { method, url, headers, body }) {
     const { id, email } = person
     return { status: 200, body: { id, email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {} } }
   }
+  // The functions the pilot pages call, as far as the pages can tell.
+  if (url.pathname === '/rest/v1/rpc/is_lesson_unlocked') return { status: 200, body: true }
+  if (url.pathname === '/rest/v1/rpc/note_lesson_opened') {
+    for (const today of db.cohort_today.filter((row) => row.lesson_id === body.p_lesson_id)) {
+      const place = { cohort_id: today.cohort_id, lesson_id: today.lesson_id, day: today.day, user_id: body.p_user_id }
+      if (!db.cohort_today_opens.some((row) => row.cohort_id === place.cohort_id && row.user_id === place.user_id)) {
+        db.cohort_today_opens.push({ id: crypto.randomUUID(), ...place })
+      }
+    }
+    return { status: 204 }
+  }
   const table = url.pathname.match(/^\/rest\/v1\/(\w+)$/)?.[1]
   if (!table || !db[table]) return { status: 404, body: { message: `The preview has no ${url.pathname}` } }
   const params = url.searchParams

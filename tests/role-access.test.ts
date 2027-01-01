@@ -111,6 +111,28 @@ describe("a school's people", () => {
     expect(await list('facilitator')).toEqual(['SS 1A'])
   })
 
+  it("today's lesson: chosen by whoever runs the class, seen by who is in it", async () => {
+    const { GET, PUT } = await route('cohorts/[id]/today')
+    const here = { params: { id: COHORT } }
+    expect(await allowed(GET, here)).toEqual(['principal', 'manager', 'facilitator'])
+    const before = (await ask(GET, 'facilitator', here)).body
+    // Only what the class can open: the course still being written is not offered.
+    expect(before.courses.map((c: { title: string }) => c.title).sort()).toEqual(['Basic science', 'Our own biology'])
+    expect(before).toMatchObject({ today: null, pupils: 1, opened: 0, finished: 0 })
+
+    const lesson = before.courses.find((c: { title: string }) => c.title === 'Our own biology').lessons[0]
+    const put = (who: string, lesson_id: string | null) => ask(PUT, who, { ...here, method: 'PUT', body: { lesson_id } })
+    expect((await put('viewer', lesson.id)).status).toBe(403)
+    expect((await put('facilitator', '00000000-0000-4000-8000-00000000dead')).status).toBe(400)
+    expect((await put('facilitator', lesson.id)).body.today).toMatchObject({ lesson_id: lesson.id, course_title: 'Our own biology' })
+
+    const mine = async (who: string) => (await ask((await route('learner/today')).GET, who)).body.lessons
+    expect(await mine('classmate')).toMatchObject([{ cohort_name: 'SS 1A', lesson_title: lesson.title, course_title: 'Our own biology' }])
+    expect([await mine('leaver'), await mine('oldsolo')]).toEqual([[], []])
+    expect((await put('facilitator', null)).body.today).toBeNull()
+    expect(await mine('classmate')).toEqual([])
+  })
+
   it('a cohort: whoever runs it, and who is in it, and not who was taken off', async () => {
     const { GET } = await route('cohorts/[id]')
     expect(await allowed(GET, { params: { id: COHORT } })).toEqual(['principal', 'manager', 'facilitator', 'classmate'])

@@ -27,6 +27,14 @@ const SHOTS = [
   ['home-390', 'class45', PHONE, { full: true }], ['home-360', 'class45', [360, 740]],
   ['help-1440', 'class45', LAPTOP, { steps: [press('See who needs help')] }], ['help-390', 'class45', PHONE, { steps: [press('See who needs help')] }],
   ...[LAPTOP, PHONE].flatMap((size) => ['overview', 'members'].map((tab) => [`class-${tab}-${size[0]}`, 'manager', size, { path: `/institution/cohorts/00000014-0000-4000-8000-000000000002?tab=${tab}`, full: true }])),
+  // The teacher puts a lesson on today; then a pupil of the class signs in.
+  ...[LAPTOP, PHONE].flatMap((size) => [
+    [`today-teacher-${size[0]}`, 'facilitator', size, { path: '/institution/cohorts/00000014-0000-4000-8000-000000000002', full: true, settle: 2500, steps: [
+      `(() => { const s = document.querySelector('#todays-lesson'); if (!s) return; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, s.querySelector('optgroup option').value); s.dispatchEvent(new Event('change', { bubbles: true })) })()`,
+      `new Promise((r) => setTimeout(r, 300))`,
+      `[...document.querySelectorAll('button')].find((b) => b.textContent.includes("Start today"))?.click()`] }],
+    [`today-pupil-${size[0]}`, 'classmate', size, { path: '/dashboard', full: true, settle: 2500 }],
+  ]),
   ['none-1440', 'none', LAPTOP], ['none-390', 'none', PHONE], ['draft-1440', 'draft', LAPTOP], ['empty-1440', 'empty', LAPTOP], ['blank-1440', 'blank', LAPTOP],
   ['finished-1440', 'finished', LAPTOP, { full: true }], ['big-1440', 'big400', LAPTOP, { full: true }], ['asked-1440', 'questions', LAPTOP], ['closed-1440', 'unpublished', LAPTOP],
   ['failing-1440', 'failing', LAPTOP], ['halfway-1440', 'halfway', LAPTOP, { full: true }], ['halfway-other-1440', 'halfway', LAPTOP, { full: true, steps: [`(() => { const s = document.querySelector('#pupils').parentElement.querySelector('select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, [...s.options].find((o) => o.text === 'Basic science').value); s.dispatchEvent(new Event('change', { bubbles: true })) })()`], settle: 2500 }], ['home-320', 'class45', [320, 700], { full: true }], ['home-1024-list', 'class45', [1024, 768], { full: true }], ['suspended-1440', 'suspended', LAPTOP],

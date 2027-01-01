@@ -17,7 +17,8 @@ const SCHEMA = `
   create type course_status as enum ('draft', 'published', 'unpublished', 'archived');
   create type cohort_status as enum ('draft', 'active', 'closed', 'archived');
   create table courses (id uuid primary key, title text, status course_status default 'draft', published_at timestamptz);
-  create table modules (id uuid primary key, course_id uuid not null references courses (id), title text, order_index int not null, updated_at timestamptz default now());
+  create table modules (id uuid primary key, course_id uuid not null references courses (id), title text, order_index int not null check (order_index >= 1), updated_at timestamptz default now(),
+    constraint unique_course_module_order unique (course_id, order_index));
   create table lessons (id uuid primary key, course_id uuid references courses (id), module_id uuid, title varchar(255) not null, content text, content_type varchar(50) default 'text',
     video_url text, youtube_url text, pdf_url text, powerpoint_url text, duration_minutes int, lesson_order int not null, updated_at timestamptz default now());
   create table quizzes (id uuid primary key default gen_random_uuid(), lesson_id uuid references lessons (id), questions jsonb not null default '[]');
