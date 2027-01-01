@@ -38,6 +38,8 @@ export interface Course {
   intro_video_url?: string | null
   is_free: boolean
   price: number | null
+  /** Changes when the details are saved: which version this is. */
+  updated_at?: string | null
 }
 
 export interface LessonForm {
@@ -93,6 +95,11 @@ export const formOfCourse = (course: Course): CourseForm => ({
   price: course.price || 0,
 })
 
-/** Two forms of the same kind, compared field by field. */
-export const sameForm = <T extends object>(a: T, b: T) =>
-  (Object.keys(a) as (keyof T)[]).every((field) => a[field] === b[field])
+export interface ModuleForm {
+  title: string
+  description: string
+}
+
+export const EMPTY_MODULE: ModuleForm = { title: '', description: '' }
+
+export const formOfModule = (module: Module): ModuleForm => ({ title: module.title, description: module.description || '' })

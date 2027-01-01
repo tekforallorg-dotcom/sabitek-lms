@@ -1,3 +1,5 @@
+import type { Fault } from './work'
+
 /** A quiz as the quiz editor works on it. */
 
 export interface Question {
@@ -58,14 +60,6 @@ export const formOfQuiz = (row: QuizRow): QuizForm => ({
   questions: listOf(row.questions),
 })
 
-/** The same, whatever order the database keeps the parts in. */
-export function same(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
-  const keys = Object.keys(a)
-  return keys.length === Object.keys(b).length && keys.every((key) => same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
-}
-
 /** How many right answers pass, by the same sum as the grading. */
 export function neededToPass(questions: number, passMark: number): number {
   let right = 0
@@ -73,7 +67,7 @@ export function neededToPass(questions: number, passMark: number): number {
   return right
 }
 
-export type QuizFault = { where: string; question?: number; message: string }
+export type QuizFault = Fault
 
 /** The first thing that is missing, and where. Null: it can be saved. */
 export function faultIn(form: QuizForm): QuizFault | null {

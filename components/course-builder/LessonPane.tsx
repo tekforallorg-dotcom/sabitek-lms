@@ -4,9 +4,10 @@ import Link from 'next/link'
 import { mainButton, plainLink } from '@/adaptive/ui/parts'
 import FileUploader from '@/components/upload/file-uploader'
 import { MODULE_QUIZ_TYPE } from '@/lib/lessons/module-quiz'
-import { card, Dot, Field, Fold, oneLine, quietLink, SaveBar, secondButton } from './parts'
+import { card, Field, field, Fold, oneLine, quietLink, SaveBar, secondButton } from './parts'
+import Recovery, { standing } from './Recovery'
 import type { Lesson, LessonForm, Module } from './types'
-import type { KeptVersion } from './versions'
+import type { Work } from './work'
 
 // Tiptap pulls ~18 extensions; load it only when the editor is actually
 // rendered instead of shipping it in the builder's initial bundle.
@@ -32,81 +33,39 @@ function wordsOf(form: LessonForm): string {
   return [page.body.textContent?.trim() || 'No text.', pictures > 0 && `(${pictures} ${pictures === 1 ? 'picture' : 'pictures'})`].filter(Boolean).join('\n\n')
 }
 
-const clock = (at: number) => {
-  const then = new Date(at)
-  const time = then.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-  return then.toDateString() === new Date().toDateString() ? `today at ${time}` : `${then.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })} at ${time}`
-}
-
-export interface Conflict {
-  /** What is in the course now. Null: the lesson was deleted. */
-  now: Lesson | null
-  form: LessonForm | null
-  /** This device has no room to keep the version that would be replaced. */
-  noRoom: boolean
-}
-
-/** What is true about the text on the screen. */
-export type SaveState = 'untouched' | 'saving' | 'saved' | 'failed'
-
 interface LessonPaneProps {
-  /** Null: a new one. */
-  lesson: Lesson | null
-  form: LessonForm
-  change: (part: Partial<LessonForm>) => void
-  /** Changes whenever the text comes from somewhere else than the keyboard. */
-  page: number
+  work: Work<LessonForm, Lesson>
   modules: Module[]
   live: boolean
   first: boolean
-  unsaved: boolean
-  state: SaveState
-  onDevice: boolean
-  uploading: boolean
-  problem: string | null
-  conflict: Conflict | null
-  others: KeptVersion<LessonForm>[]
   /** How many questions its quiz has; null: no quiz; undefined: not known. */
   questions: number | null | undefined
-  draftKey: string
-  onDraft: (html: string, kept: boolean) => void
-  onUploading: (busy: boolean) => void
   onSave: () => void
-  onUseOther: () => void
-  onBringBack: (version: LessonForm) => void
-  onForget: (version: LessonForm) => void
-  onDelete: () => void
+  onDelete: (lesson: Lesson) => void
 }
 
 export default function LessonPane(props: LessonPaneProps) {
-  const { lesson, form, change, modules, conflict, unsaved, state } = props
+  const { work, modules } = props
+  const { form, row: lesson, type: change, conflict, state, busy } = work
+  const problem = work.fault?.message ?? null
   const quizOnly = form.content_type === MODULE_QUIZ_TYPE
   const inModule = modules.find((module) => module.id === form.module_id)
   const settings = [inModule ? `In “${inModule.title}”` : lesson && modules.length > 0 ? 'Not in a module' : null, form.duration_minutes > 0 && `${form.duration_minutes} min`].filter(Boolean).join(' · ')
-  const draft = unsaved && props.onDevice && form.content_type === 'text'
 
   const save = conflict ? (conflict.now ? 'Save mine instead' : 'Save as a new lesson') : props.live && lesson ? 'Save changes' : 'Save lesson'
-  const says =
-    state === 'saving' ? 'Saving...'
-    : props.uploading ? 'Wait for the file, then save.'
-    : conflict ? `Not saved. Your version is still here${draft ? ', and on this device' : ''}.`
-    : state === 'failed' ? `Not saved. Your text is still here${draft ? ', and on this device' : ''}. Check your connection, then try again.`
-    : unsaved ? [draft ? 'Draft saved on this device, not in the course yet.' : 'Not saved yet.', props.live && lesson && 'Learners will see these changes when you save.'].filter(Boolean).join(' ')
-    : state === 'saved' ? 'Saved.'
+  const says = standing(work as never, {
+    live: props.live && !!lesson,
     // On a phone the title above says as much, and the room is needed.
-    : <span className="max-sm:sr-only">{lesson ? `You’re editing “${lesson.title}”.` : props.first ? 'Your first lesson. Give it a title, then write.' : 'A new lesson. Give it a title, then write.'}</span>
+    idle: <span className="max-sm:sr-only">{lesson ? `You’re editing “${lesson.title}”.` : props.first ? 'Your first lesson. Give it a title, then write.' : 'A new lesson. Give it a title, then write.'}</span>,
+  })
 
   const title = (
-    <div>
-      <label htmlFor="lesson-title" className="sr-only">{quizOnly ? 'Quiz title' : 'Lesson title'}</label>
-      <input
-        id="lesson-title" data-field="title" maxLength={255} value={form.title} placeholder={quizOnly ? 'Quiz title' : 'Lesson title'}
-        aria-invalid={props.problem ? true : undefined} aria-describedby={props.problem ? 'lesson-title-problem' : undefined}
-        onChange={(e) => change({ title: e.target.value })}
-        className="w-full border-0 border-b border-gray-200 bg-transparent px-0 pb-3 text-2xl font-medium tracking-tight text-gray-900 placeholder:text-gray-500 hover:border-gray-400 focus:border-red-600 focus:outline-none focus:ring-0 sm:text-3xl"
-      />
-      {props.problem && <p id="lesson-title-problem" className="mt-2 text-base text-red-700">{props.problem}</p>}
-    </div>
+    <Field label={quizOnly ? 'Quiz title' : 'Lesson title'} problem={problem}>
+      {(control) => (
+        <input {...control} data-field="title" maxLength={255} value={form.title} placeholder={quizOnly ? 'Quiz title' : 'Lesson title'} onChange={(e) => change({ title: e.target.value })}
+          className={`${field} h-14 !text-2xl font-medium tracking-tight`} />
+      )}
+    </Field>
   )
   const place = (
     <Field label="Module">
@@ -123,37 +82,12 @@ export default function LessonPane(props: LessonPaneProps) {
   return (
     <div className={card}>
       <div className="px-4 pt-5 sm:px-8 sm:pt-7">
-        {conflict && (
-          <section role="alert" className="mb-6 border-b border-gray-200 pb-5">
-            <h2 className="flex items-center gap-3 text-xl font-medium tracking-tight text-gray-900">
-              <Dot colour="amber" />
-              {conflict.now ? 'This lesson was changed somewhere else' : 'This lesson was deleted somewhere else'}
-            </h2>
-            <p className="mb-4 mt-2 text-base text-gray-600">
-              {!conflict.now ? 'Your text is still here. You can save it as a new lesson.'
-              : conflict.noRoom ? 'This device has no room to keep the other version. Copy what you need from it below. Saving yours again replaces it.'
-              : 'Another tab or device saved it after you opened it here. Your version has not replaced it. Whichever you choose, the other one is kept on this device.'}
-            </p>
-            {conflict.form && (
-              <>
-                <Fold title="See the other version" open={conflict.noRoom}>
-                  <div className="max-h-80 overflow-y-auto rounded-xl bg-gray-50 p-4">
-                    <p className="text-lg font-medium text-gray-900">{conflict.form.title}</p>
-                    <p className="mt-2 whitespace-pre-line break-words text-base text-gray-700">{wordsOf(conflict.form)}</p>
-                  </div>
-                </Fold>
-                <button type="button" className={secondButton} onClick={props.onUseOther}>Use the other version</button>
-              </>
-            )}
-          </section>
-        )}
-        {!conflict && props.others.map(({ form: other, at }) => (
-          <div key={at} className="mb-5 flex flex-wrap items-center gap-x-5 border-b border-gray-200 pb-2 text-base text-gray-600">
-            <span className="min-w-0">Another version of this lesson, from {clock(at)}, is kept on this device.</span>
-            <button type="button" className={plainLink} onClick={() => props.onBringBack(other)}>Bring it back</button>
-            <button type="button" className={quietLink} onClick={() => props.onForget(other)}>Delete it</button>
-          </div>
-        ))}
+        <Recovery work={work} what={quizOnly ? 'quiz' : 'lesson'} className="mb-5" tell={(other) => (
+          <>
+            <p className="text-lg font-medium text-gray-900">{other.title}</p>
+            <p className="mt-2 whitespace-pre-line break-words">{wordsOf(other)}</p>
+          </>
+        )} />
 
         {title}
 
@@ -178,12 +112,12 @@ export default function LessonPane(props: LessonPaneProps) {
 
             {form.content_type === 'text' && (
               <RichTextEditor
-                key={props.page}
+                key={work.page}
                 content={form.content}
                 onChange={(content) => change({ content })}
                 placeholder="Write your lesson here, or paste it from Word."
-                autosaveKey={props.draftKey}
-                onDraft={props.onDraft}
+                onUploading={work.uploading}
+                onLatePicture={(picture) => work.add((now) => ({ content: now.content + picture }))}
               />
             )}
             {form.content_type === 'youtube' && (
@@ -192,10 +126,10 @@ export default function LessonPane(props: LessonPaneProps) {
               </Field>
             )}
             {form.content_type === 'pdf' && (
-              <FileUploader key={`pdf-${props.page}`} label="Choose a PDF" accept=".pdf" folder="pdfs" currentUrl={form.pdf_url} onUpload={(pdf_url) => change({ pdf_url })} onUploading={props.onUploading} />
+              <FileUploader key={`pdf-${work.page}`} label="Choose a PDF" accept=".pdf" folder="pdfs" currentUrl={form.pdf_url} onUpload={(pdf_url) => change({ pdf_url })} onUploading={work.uploading} />
             )}
             {form.content_type === 'powerpoint' && (
-              <FileUploader key={`powerpoint-${props.page}`} label="Choose a PowerPoint file" accept=".ppt,.pptx" folder="presentations" currentUrl={form.powerpoint_url} onUpload={(powerpoint_url) => change({ powerpoint_url })} onUploading={props.onUploading} />
+              <FileUploader key={`powerpoint-${work.page}`} label="Choose a PowerPoint file" accept=".ppt,.pptx" folder="presentations" currentUrl={form.powerpoint_url} onUpload={(powerpoint_url) => change({ powerpoint_url })} onUploading={work.uploading} />
             )}
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-x-6 border-t border-gray-200 py-2 text-base">
@@ -223,14 +157,14 @@ export default function LessonPane(props: LessonPaneProps) {
         )}
         {lesson && (
           <div className="border-t border-gray-200">
-            <button type="button" className={quietLink} onClick={props.onDelete}>{quizOnly ? 'Delete this quiz' : 'Delete this lesson'}</button>
+            <button type="button" className={quietLink} onClick={() => props.onDelete(lesson)}>{quizOnly ? 'Delete this quiz' : 'Delete this lesson'}</button>
           </div>
         )}
       </div>
 
       <SaveBar
         button={
-          <button type="button" onClick={props.onSave} disabled={state === 'saving' || props.uploading} className={quizOnly && !unsaved && !conflict ? secondButton : mainButton}>
+          <button type="button" onClick={props.onSave} disabled={busy} className={quizOnly && !work.unsaved && !conflict ? secondButton : mainButton}>
             {state === 'saving' ? 'Saving...' : save}
           </button>
         }

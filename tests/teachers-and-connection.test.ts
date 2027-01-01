@@ -105,7 +105,7 @@ beforeEach(() => {
   const device = new Map<string, string>()
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
     open: (to: string) => here.went.push(to),
-    localStorage: { getItem: (key: string) => device.get(key) ?? null, setItem: (key: string, value: string) => device.set(key, value), removeItem: (key: string) => device.delete(key) },
+    localStorage: { getItem: (key: string) => device.get(key) ?? null, setItem: (key: string, value: string) => device.set(key, value), removeItem: (key: string) => device.delete(key), get length() { return device.size }, key: (i: number) => [...device.keys()][i] ?? null },
   }))
   vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
   vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -355,7 +355,7 @@ describe('the course builder', () => {
     quizLesson()
     db.quizzes.find((quiz) => quiz.lesson_id === lessonsOf(course())[0].id)!.questions = []
     await edit()
-    await see('This quiz needs questions too:')
+    await see('Also missing:')
     const first = lessonsOf(course())[0]
     expect(page!.text()).toContain(`“${first.title}” needs questions.`)
     expect(page!.all().find((n) => n.type === 'a' && page!.textOf(n) === 'Add questions')!.props.href).toBe(`/instructor/lessons/${first.id}/quiz`)
@@ -444,14 +444,14 @@ describe('the course builder', () => {
   it('saves a lesson nobody else has touched, under a new version, and leaves it open', async () => {
     const lesson = await openLesson()
     const order = lesson.lesson_order
-    expect(page!.text()).toContain('Not saved yet.')
+    await see('not in the course yet')
     page!.press('Save lesson')
     await see('Saved.')
     expect(lesson).toMatchObject({ youtube_url: 'https://youtu.be/mine', lesson_order: order })
     expect(lesson.updated_at).not.toBe(LOADED)
     // The next save is over the version just made.
     page!.type(LINK, 'https://youtu.be/second')
-    await see('Not saved yet.')
+    await see('not in the course yet')
     page!.press('Save lesson')
     await vi.waitFor(() => expect(lesson.youtube_url).toBe('https://youtu.be/second'))
     await see('Saved.')
@@ -472,7 +472,7 @@ describe('the course builder', () => {
 
     page!.press('Bring it back')
     await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/theirs'))
-    await see('Not saved yet.')
+    await see('not in the course yet')
     page!.press('Save lesson')
     await vi.waitFor(() => expect(lesson.youtube_url).toBe('https://youtu.be/theirs'))
     await see('Another version of this lesson')
@@ -487,7 +487,7 @@ describe('the course builder', () => {
     await see('This lesson was changed somewhere else')
     page!.press('Use the other version')
     await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/theirs'))
-    await see('Another version of this lesson')
+    await see('A draft from today')
     page!.press('Bring it back')
     await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/mine'))
   })
@@ -526,7 +526,7 @@ describe('the course builder', () => {
       return offline()
     }
     page!.press('Save lesson')
-    await see('Your text is still here')
+    await see('What you typed is still here')
     expect(typed()).toBe('https://youtu.be/mine')
     page!.type(LINK, then)
     await vi.waitFor(() => expect(typed()).toBe(then))
@@ -541,7 +541,7 @@ describe('the course builder', () => {
     page!.press('Add a lesson')
     await see('A new lesson.')
     page!.type('Lesson title', 'Cells')
-    await see('Not saved yet.')
+    await see('not in the course yet')
     let lost = false
     instead = (path, method) => {
       if (lost || method !== 'POST' || !path.includes('/rest/v1/lessons')) return
@@ -550,7 +550,7 @@ describe('the course builder', () => {
     }
     const sending = vi.spyOn(globalThis, 'fetch')
     page!.press('Save lesson')
-    await see('Your text is still here')
+    await see('What you typed is still here')
     const sent = JSON.parse(String(sending.mock.calls.find(([path, init]) => String(path).includes('/rest/v1/lessons') && init?.method === 'POST')![1]!.body))
     db.lessons.push({ ...sent, updated_at: LOADED })
     page!.press('Save lesson')
@@ -571,6 +571,165 @@ describe('the course builder', () => {
     page!.press('Save and go on')
     await see(`You’re editing “${other.title}”.`)
     expect(lesson.youtube_url).toBe('https://youtu.be/mine')
+  })
+
+  it('left with the browser’s Back, the whole form waits on the device and is offered', async () => {
+    const lesson = await openLesson()
+    page!.type('Lesson title', 'A better title')
+    await vi.waitFor(() => expect(page!.all().some((n) => n.props.value === 'A better title')).toBe(true))
+    page!.close()
+    await edit()
+    await see('Draft on this device')
+    row(lesson.title)
+    await see('A draft from today')
+    expect(typed()).toBe('https://youtu.be/first')
+    page!.press('Bring it back')
+    await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/mine'))
+    expect(page!.all().some((n) => n.props.value === 'A better title')).toBe(true)
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(lesson).toMatchObject({ title: 'A better title', youtube_url: 'https://youtu.be/mine' })
+  })
+
+  it('"Save and go on" stays when more was typed while it was being saved', async () => {
+    const lesson = await openLesson()
+    const other = lessonsOf(course())[1]
+    row(other.title)
+    await see('first?')
+    let answer = () => {}
+    const wait = new Promise<void>((go) => { answer = go })
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+      if (init.method === 'PATCH' && String(input).includes('/lessons?')) await wait
+      return real(input, init)
+    })
+    page!.press('Save and go on')
+    await see('Saving...')
+    page!.type(LINK, 'https://youtu.be/newer')
+    await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/newer'))
+    answer()
+    await see('not in the course yet')
+    expect(typed()).toBe('https://youtu.be/newer')
+    expect(lesson.youtube_url).toBe('https://youtu.be/mine')
+    expect(here.said).toContain('Saved. You wrote more since, so this stays open.')
+  })
+
+  const sendOnce = (path: string) => {
+    let lost = false
+    const real = globalThis.fetch
+    // It arrives, and the answer does not.
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+      const answer = await real(input, init)
+      if (lost || init.method !== 'POST' || !String(input).includes(path)) return answer
+      lost = true
+      throw offline()
+    })
+  }
+  const modulesOf = () => db.modules.filter((one) => one.course_id === course().id)
+
+  it('a module sent twice because the answer was lost is one module, as it was typed last', async () => {
+    await edit()
+    const before = modulesOf().length
+    page!.press('Add a module')
+    await see('A module groups lessons')
+    page!.type('For example: Week 1', 'Week 3')
+    await see('not in the course yet')
+    sendOnce('/modules')
+    page!.press('Add module')
+    await see('What you typed is still here')
+    page!.type('For example: Week 1', 'Week three')
+    await vi.waitFor(() => expect(page!.all().some((n) => n.props.value === 'Week three')).toBe(true))
+    page!.all().filter((n) => n.type === 'button' && page!.textOf(n) === 'Add module').at(-1)!.props.onClick!()
+    await see('Saved.')
+    expect(modulesOf()).toHaveLength(before + 1)
+    expect(modulesOf().at(-1)!.title).toBe('Week three')
+  })
+
+  it('the first lesson of an empty course makes one "Main Content", however often it is sent', async () => {
+    db.lessons = db.lessons.filter((lesson) => lesson.course_id !== course().id)
+    db.modules = db.modules.filter((one) => one.course_id !== course().id)
+    await edit()
+    await see('Add your first lesson.')
+    page!.press('Add a lesson')
+    await see('Your first lesson.')
+    page!.type('Lesson title', 'Cells')
+    await see('not in the course yet')
+    sendOnce('/modules')
+    page!.press('Save lesson')
+    await see('What you typed is still here')
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(modulesOf().map((one) => one.title)).toEqual(['Main Content'])
+    expect(lessonsOf(course())).toMatchObject([{ title: 'Cells', module_id: modulesOf()[0].id }])
+  })
+
+  it('a quiz for a module is made once, also when the answer was lost', async () => {
+    await edit()
+    const quizzes = () => lessonsOf(course()).filter((one) => one.content_type === 'quiz')
+    sendOnce('/rest/v1/lessons')
+    page!.press('Add a quiz')
+    await vi.waitFor(() => expect(here.said.join()).toContain('The quiz was not added.'))
+    expect(quizzes()).toHaveLength(1)
+    page!.all().filter((n) => n.type === 'button' && page!.textOf(n) === 'Add a quiz').forEach((n) => n.props.onClick!())
+    await vi.waitFor(() => expect(here.went.length).toBeGreaterThan(0))
+    expect(quizzes().filter((one) => one.module_id === quizzes()[0].module_id)).toHaveLength(1)
+  })
+
+  it('details typed while they are being saved stay open', async () => {
+    await edit()
+    const { id } = course()
+    page!.press('Edit title and details')
+    await see('More details')
+    page!.type('For example: Using data at work', 'Biology 2')
+    await see('not in the course yet')
+    let answer = () => {}
+    const wait = new Promise<void>((go) => { answer = go })
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+      if (init.method === 'PATCH' && String(input).includes('/courses?')) await wait
+      return real(input, init)
+    })
+    page!.press('Save changes')
+    await see('Saving...')
+    page!.type('For example: Using data at work', 'Biology two')
+    await vi.waitFor(() => expect(page!.all().some((n) => n.props.value === 'Biology two')).toBe(true))
+    answer()
+    await see('not in the course yet')
+    expect(db.courses.find((one) => one.id === id)!.title).toBe('Biology 2')
+    page!.press('Save changes')
+    await vi.waitFor(() => expect(db.courses.find((one) => one.id === id)!.title).toBe('Biology two'))
+    await see('Edit title and details')
+  })
+
+  it('an empty lesson is named, and can be written from there; one with a quiz is not empty', async () => {
+    const [first, second] = lessonsOf(course())
+    Object.assign(first, { content_type: 'text', content: '<p>&nbsp;</p>' })
+    Object.assign(second, { content_type: 'pdf', pdf_url: null })
+    db.quizzes = db.quizzes.filter((quiz) => quiz.lesson_id !== first.id)
+    await edit()
+    await see(`“${first.title}” is empty.`)
+    expect(page!.text()).not.toContain('No file yet')
+    expect(() => page!.button('Publish course')).toThrow()
+    page!.press('Write it')
+    await see(`You’re editing “${first.title}”.`)
+  })
+
+  it('a lesson emptied in another tab is found when it is published', async () => {
+    await edit()
+    await see('Your course is ready for learners.')
+    const first = lessonsOf(course())[0]
+    db.quizzes = db.quizzes.filter((quiz) => quiz.lesson_id !== first.id)
+    page!.press('Publish course')
+    await see('goes to your organisation')
+    confirm('Publish')
+    await see(`“${first.title}” is empty.`)
+    expect(here.said.join()).toContain('Not published yet.')
+    expect(course().status).toBe('draft')
+  })
+
+  it('counts its modules and lessons beside the details', async () => {
+    await edit()
+    await see('2 modules · 8 lessons')
   })
 
   it('a lesson in no module is not moved into one by saving it', async () => {
@@ -682,7 +841,7 @@ describe('the quiz editor', () => {
     Object.assign(quizzes()[0], { title: 'Check', questions: [whole('First')], updated_at: VERSION })
     await openQuiz()
     write('Mine')
-    await see('Not saved yet.')
+    await see('not in the course yet')
     Object.assign(quizzes()[0], { questions: [whole('Theirs')], updated_at: '2027-01-01T09:00:00+00:00' })
     page!.press('Save quiz')
     await see('This quiz was changed somewhere else')
@@ -709,7 +868,7 @@ describe('the quiz editor', () => {
     }
     const sending = vi.spyOn(globalThis, 'fetch')
     page!.press('Save quiz')
-    await see('Your questions are still here.')
+    await see('What you typed is still here')
     // It had arrived all the same.
     db.quizzes.push({ ...JSON.parse(String(sending.mock.calls.find(([path, init]) => String(path).includes('/rest/v1/quizzes') && init?.method === 'POST')![1]!.body)), created_at: VERSION })
     write('What is a living cell?')
@@ -718,6 +877,29 @@ describe('the quiz editor', () => {
     await see('Saved.')
     expect(quizzes()).toHaveLength(1)
     expect(quizzes()[0].questions[0].question).toBe('What is a living cell?')
+  })
+
+  it('the first quiz saved in two tabs is one quiz, and both are kept', async () => {
+    db.quizzes = db.quizzes.filter((quiz) => quiz.lesson_id !== lesson().id)
+    await openQuiz()
+    write('Mine')
+    for (const n of [1, 2, 3, 4]) page!.type(`Answer ${n}`, `Choice ${n}`), await vi.waitFor(() => expect(page!.all().some((one) => one.props.value === `Choice ${n}`)).toBe(true))
+    page!.all().filter((n) => n.props.type === 'radio')[0].props.onChange!({})
+    await see('Right answer')
+    // The other tab's arrives between this one's look and its save.
+    instead = (path, method) => {
+      if (method === 'POST' && path.includes('/rest/v1/quizzes') && quizzes().length === 0) {
+        db.quizzes.push({ id: lesson().id, lesson_id: lesson().id, title: 'Check', pass_percentage: 70, time_limit_minutes: null, questions: [whole('Theirs')], created_at: VERSION, updated_at: VERSION })
+      }
+      return undefined
+    }
+    page!.press('Save quiz')
+    await see('This quiz was changed somewhere else')
+    expect(quizzes()).toHaveLength(1)
+    page!.press('Save mine instead')
+    await see('Another version of this quiz')
+    expect(quizzes()).toHaveLength(1)
+    expect(quizzes()[0].questions[0].question).toBe('Mine')
   })
 
   it('is closed to another instructor', async () => {
@@ -764,20 +946,60 @@ describe('a new course', () => {
     await see('We could not check your organisation.')
     expect(made()).toEqual([])
   })
+  it('a description changed before the second try is in the course that was made', async () => {
+    await filled()
+    const real = globalThis.fetch
+    let lost = false
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+      const answer = await real(input, init)
+      if (lost || init.method !== 'POST' || !String(input).includes('/rest/v1/courses')) return answer
+      lost = true
+      throw offline()
+    })
+    send()({ preventDefault() {} })
+    await see('What you typed is still here')
+    page!.type('Two or three sentences. Learners read this before they start.', 'Grow four plants and say what each one needs.')
+    await see('45 of 500')
+    send()({ preventDefault() {} })
+    await vi.waitFor(() => expect(here.went).toEqual(['/instructor/courses/plants-at-home']))
+    expect(made()).toMatchObject([{ description: 'Grow four plants and say what each one needs.' }])
+  })
   it('a second try after a lost answer opens the one that was made', async () => {
     await filled()
     let lost = false
+    const sending = vi.spyOn(globalThis, 'fetch')
     instead = (path, method) => {
       if (lost || method !== 'POST' || !path.includes('/rest/v1/courses')) return
       lost = true
-      db.courses.push({ id: 'made', title: 'Plants at home', slug: 'plants-at-home', instructor_id: people.writer.id, status: 'draft' })
+      db.courses.push(JSON.parse(String(sending.mock.calls.at(-1)![1]!.body)))
       return offline()
     }
     send()({ preventDefault() {} })
-    await see('What you typed is still here.')
+    await see('What you typed is still here')
     send()({ preventDefault() {} })
     await vi.waitFor(() => expect(here.went).toEqual(['/instructor/courses/plants-at-home']))
     expect(made()).toHaveLength(1)
+  })
+})
+
+describe('a module with an id of the page', () => {
+  const add = (who: string, course: Row, id: string, title = 'Week 1') => {
+    as(who)
+    return ask(`/api/courses/${course.id}/modules`, { method: 'POST', body: JSON.stringify({ id, title }) })
+  }
+  const ID = '6f0d3c1e-8a52-4b7e-9c11-2f5f0a7d9e10'
+  it('is made once, and sent again answers with the one that is there', async () => {
+    const course = courseCalled('Our own biology')
+    expect((await add('writer', course, ID)).status).toBe(201)
+    const again = await add('writer', course, ID, 'Week one')
+    expect(again).toMatchObject({ status: 200, body: { id: ID, title: 'Week 1' } })
+    expect(db.modules.filter((one) => one.id === ID)).toHaveLength(1)
+  })
+  it('never answers with a module of another course, and only to the owner', async () => {
+    const theirs = db.modules.find((one) => one.course_id !== courseCalled('Our own biology').id)!
+    expect((await add('writer', courseCalled('Our own biology'), theirs.id)).status).toBe(500)
+    expect((await add('principal', courseCalled('Our own biology'), ID)).status).toBe(403)
+    expect((await add('writer', courseCalled('Our own biology'), 'not-an-id')).status).toBe(400)
   })
 })
 

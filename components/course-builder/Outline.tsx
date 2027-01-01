@@ -28,8 +28,12 @@ interface OutlineProps {
   modules: Module[]
   /** In the order learners meet them. */
   lessons: Lesson[]
-  /** Lessons whose quiz has no questions. */
-  needQuestions: Set<string>
+  /** What is missing in a lesson, by its id. */
+  missing: Map<string, string>
+  /** Lessons with a draft on this device. */
+  drafts: Set<string>
+  /** A new lesson was begun here and not saved. */
+  unfinished: boolean
   at: { course: boolean; lessonId?: string | null; moduleId?: string | null; newIn?: string | null }
   /** What the first row says under "Overview". */
   state: string
@@ -76,8 +80,11 @@ export default function Outline(props: OutlineProps) {
               <span className="w-5 shrink-0 text-right text-sm tabular-nums text-gray-500">{number.get(lesson.id)}</span>
               <span className="min-w-0 flex-1 break-words">
                 <span className={chosen ? 'font-medium' : ''}>{lesson.title}</span>
-                {props.needQuestions.has(lesson.id) && (
-                  <span className="mt-1 flex items-center gap-2 text-sm text-gray-600"><Dot colour="amber" />Needs questions</span>
+                {props.missing.has(lesson.id) && (
+                  <span className="mt-1 flex items-center gap-2 text-sm text-gray-600"><Dot colour="amber" />{props.missing.get(lesson.id)}</span>
+                )}
+                {props.drafts.has(lesson.id) && !chosen && (
+                  <span className="mt-1 flex items-center gap-2 text-sm text-gray-600"><Dot colour="gray" />Draft on this device</span>
                 )}
               </span>
             </button>
@@ -158,6 +165,7 @@ export default function Outline(props: OutlineProps) {
 
       {!change && (
         <div className="flex flex-wrap gap-x-6 border-t border-gray-200 px-5 py-2">
+          {props.unfinished && at.newIn == null && <button type="button" className={plainLink} onClick={() => props.onAddLesson(null)}>Finish your new lesson</button>}
           {modules.length === 0 && <button type="button" className={plainLink} onClick={() => props.onAddLesson(null)}>Add a lesson</button>}
           <button type="button" className={modules.length === 0 ? quietLink : plainLink} onClick={props.onAddModule}>Add a module</button>
         </div>

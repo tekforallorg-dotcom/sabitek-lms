@@ -94,6 +94,8 @@ export async function GET(
 /**
  * POST /api/courses/[id]/modules
  * Create a new module. Auto-assigns next order_index.
+ * With an id that this course has already, it answers with the module that is
+ * there: the same request again, after its answer was lost.
  */
 export async function POST(
   request: NextRequest,
@@ -130,6 +132,7 @@ export async function POST(
     const { data: module, error: insertError } = await supabaseAdmin
       .from('modules')
       .insert({
+        ...(input.id ? { id: input.id } : {}),
         course_id: courseId,
         title: input.title,
         description: input.description || null,
@@ -137,6 +140,16 @@ export async function POST(
       })
       .select()
       .single()
+
+    if (insertError?.code === '23505' && input.id) {
+      const { data: there } = await supabaseAdmin
+        .from('modules')
+        .select('*')
+        .eq('id', input.id)
+        .eq('course_id', courseId)
+        .maybeSingle()
+      if (there) return apiSuccess(there)
+    }
 
     if (insertError) {
       console.error('Error creating module:', insertError)

@@ -209,22 +209,10 @@ interface RichTextEditorProps {
   onChange: (content: string) => void
   placeholder?: string
   editable?: boolean
-  /** When set, drafts are debounced to localStorage under this key and can be restored on reload. */
-  autosaveKey?: string
-  /** After each draft: what was kept on this device, or that it could not be. */
-  onDraft?: (html: string, kept: boolean) => void
-}
-
-// Human-friendly "x minutes ago" for the draft-restore bar.
-function relativeTime(ts: number): string {
-  const diff = Date.now() - ts
-  const mins = Math.floor(diff / 60000)
-  if (mins < 1) return 'just now'
-  if (mins < 60) return `${mins} minute${mins > 1 ? 's' : ''} ago`
-  const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs} hour${hrs > 1 ? 's' : ''} ago`
-  const days = Math.floor(hrs / 24)
-  return `${days} day${days > 1 ? 's' : ''} ago`
+  /** A page that saves waits for a picture. */
+  onUploading?: (busy: boolean) => void
+  /** A picture that came when this editor was gone: where its text is now, it belongs at the end. */
+  onLatePicture?: (html: string) => void
 }
 
 interface SlashMenuState {
@@ -241,8 +229,8 @@ export default function RichTextEditor({
   onChange,
   placeholder = 'Start writing your lesson content... (Paste formatted text from Word, Google Docs, or any webpage)',
   editable = true,
-  autosaveKey,
-  onDraft
+  onUploading,
+  onLatePicture
 }: RichTextEditorProps) {
   const [menu, setMenu] = useState<'insert' | 'link' | 'colour' | 'highlight' | null>(null)
   const [more, setMore] = useState(false)
@@ -262,8 +250,6 @@ export default function RichTextEditor({
   const [slashMenu, setSlashMenu] = useState<SlashMenuState>({
     open: false, query: '', from: 0, index: 0, left: 0, top: 0,
   })
-  // localStorage draft-restore bar (Phase 4a).
-  const [draftBar, setDraftBar] = useState<{ html: string; ts: number } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   // Bridge so editorProps (created before insertImageFile) can call it.
@@ -274,12 +260,10 @@ export default function RichTextEditor({
   const slashNavRef = useRef<((dir: 1 | -1) => void) | null>(null)
   const slashExecRef = useRef<(() => void) | null>(null)
   const slashCloseRef = useRef<(() => void) | null>(null)
-  // Autosave debounce + a ref so the once-created onUpdate reads the live key.
-  const autosaveKeyRef = useRef<string | undefined>(autosaveKey)
-  autosaveKeyRef.current = autosaveKey
-  const onDraftRef = useRef(onDraft)
-  onDraftRef.current = onDraft
-  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const uploads = useRef({ onUploading, onLatePicture })
+  useEffect(() => {
+    uploads.current = { onUploading, onLatePicture }
+  })
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -396,26 +380,6 @@ export default function RichTextEditor({
     editable,
     onUpdate: ({ editor }) => {
       onChange(editor.getHTML())
-
-      // Phase 4a autosave: debounce a draft snapshot to localStorage.
-      const key = autosaveKeyRef.current
-      if (key && typeof window !== 'undefined') {
-        if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
-        autosaveTimer.current = setTimeout(() => {
-          const html = editor.getHTML()
-          let kept = false
-          try {
-            localStorage.setItem(
-              key,
-              JSON.stringify({ html, ts: Date.now() })
-            )
-            kept = true
-          } catch {
-            /* storage full / disabled — non-fatal */
-          }
-          onDraftRef.current?.(html, kept)
-        }, 1000)
-      }
     },
   })
 
@@ -537,31 +501,6 @@ export default function RichTextEditor({
     }
   }, [editor, checkImageSelection, checkCtaSelection, updateSlashMenu])
 
-  // Draft-restore bar: once the editor is ready, surface a recent (<7d) draft
-  // that differs from the loaded content.
-  useEffect(() => {
-    if (!editor || !autosaveKey || typeof window === 'undefined') return
-    try {
-      const raw = localStorage.getItem(autosaveKey)
-      if (!raw) return
-      const saved = JSON.parse(raw)
-      const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000
-      if (
-        saved &&
-        typeof saved.html === 'string' &&
-        typeof saved.ts === 'number' &&
-        Date.now() - saved.ts < SEVEN_DAYS &&
-        saved.html !== editor.getHTML()
-      ) {
-        setDraftBar({ html: saved.html, ts: saved.ts })
-      }
-    } catch {
-      /* corrupt draft — ignore */
-    }
-    // Intentionally run once when the editor becomes available.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor])
-
   // Cleanup editor on unmount
   useEffect(() => {
     return () => {
@@ -576,15 +515,19 @@ export default function RichTextEditor({
   const insertImageFile = async (file: File) => {
     try {
       setUploadingImage(true)
+      uploads.current.onUploading?.(true)
       const publicUrl = await uploadLessonImage(file)
       if (editor && !editor.isDestroyed) {
         editor.chain().focus().setImage({ src: publicUrl }).run()
+      } else {
+        uploads.current.onLatePicture?.(`<img class="img-center" src="${publicUrl.replace(/"/g, '%22')}">`)
       }
-      toast.success('Image added')
+      toast.success('Picture added.')
     } catch (error: any) {
-      toast.error(error.message || 'Image upload failed')
+      toast.error(error.message || 'The picture was not added. Check your connection, then try again.')
     } finally {
       setUploadingImage(false)
+      uploads.current.onUploading?.(false)
     }
   }
 
@@ -702,26 +645,6 @@ export default function RichTextEditor({
     if (item) executeSlashItem(item)
   }
 
-  // ── Draft restore (Phase 4a) ──────────────────────────────────────────
-  const restoreDraft = () => {
-    if (!editor || !draftBar) return
-    // emitUpdate=true so the parent form's onChange picks up the restored HTML.
-    editor.commands.setContent(draftBar.html, { emitUpdate: true })
-    toast.success('Draft restored')
-    setDraftBar(null)
-  }
-
-  const discardDraft = () => {
-    if (autosaveKey && typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem(autosaveKey)
-      } catch {
-        /* ignore */
-      }
-    }
-    setDraftBar(null)
-  }
-
   // ULTIMATE FIX: Direct DOM manipulation + force update
   // Persistent image controls: write real node attributes (serialized into
   // the saved HTML) instead of mutating the rendered DOM.
@@ -826,18 +749,6 @@ export default function RichTextEditor({
 
   return (
     <div className="border-y border-gray-200 bg-white max-sm:-mx-4 sm:rounded-xl sm:border sm:focus-within:border-gray-400">
-      {/* Draft-restore bar (Phase 4a) */}
-      {editable && draftBar && (
-        <div className="flex flex-wrap items-center gap-x-5 border-b border-gray-200 px-4 py-1 text-base text-gray-700">
-          <span className="min-w-0 py-2">A draft from {relativeTime(draftBar.ts)} is on this device. It is not in the course.</span>
-          <button type="button" onClick={restoreDraft} className="min-h-12 cursor-pointer font-medium text-red-600 underline-offset-4 hover:underline">
-            Bring it back
-          </button>
-          <button type="button" onClick={discardDraft} className="min-h-12 cursor-pointer text-gray-600 underline-offset-4 hover:text-gray-900 hover:underline">
-            Delete it
-          </button>
-        </div>
-      )}
       {editable && (
         <div role="toolbar" aria-label="Text tools" className="sticky top-16 z-20 border-b sm:rounded-t-xl border-gray-200 bg-white p-1">
           <input ref={fileInputRef} type="file" accept="image/*" onChange={uploadImage} disabled={uploadingImage} className="hidden" id="image-upload-input" />
@@ -857,7 +768,7 @@ export default function RichTextEditor({
             <Tool label="Link" icon={LinkIcon} active={editor.isActive('link')} expanded={menu === 'link'} onPress={openLink} className="hidden sm:inline-flex" />
             <Tool label={uploadingImage ? 'Adding the picture' : 'Add a picture'} icon={ImageIcon} disabled={uploadingImage} onPress={choosePicture} className="hidden sm:inline-flex" />
             <div className="relative">
-              <Tool label="Insert" text={uploadingImage ? 'Adding...' : 'Insert'} expanded={menu === 'insert'} onPress={() => toggle('insert')} />
+              <Tool label="Insert" text={uploadingImage ? 'Adding...' : 'Insert'} opens expanded={menu === 'insert'} onPress={() => toggle('insert')} />
               <Menu open={menu === 'insert'} onClose={closeMenu} className="right-0 max-h-96 w-72 overflow-y-auto sm:left-0 sm:right-auto">
                 {slashItems.filter((item) => !item.label.startsWith('Heading')).map((item) => (
                   <button key={item.label} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { closeMenu(); item.run() }} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-1 text-left hover:bg-gray-100">
@@ -867,7 +778,7 @@ export default function RichTextEditor({
                 ))}
               </Menu>
             </div>
-            <Tool label="More text tools" text="More" expanded={more} onPress={() => { setMenu(null); setMore(!more) }} className="sm:ml-auto" />
+            <Tool label="More text tools" text="More" opens expanded={more} onPress={() => { setMenu(null); setMore(!more) }} className="sm:ml-auto" />
           </div>
 
           {more && (

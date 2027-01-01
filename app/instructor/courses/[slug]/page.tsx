@@ -6,18 +6,19 @@ import { plainLink, Title } from '@/adaptive/ui/parts'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
-import type { CourseProblems } from '@/components/course-builder/CourseFields'
-import LessonPane, { type Conflict, type SaveState } from '@/components/course-builder/LessonPane'
-import ModulePane, { type ModuleForm } from '@/components/course-builder/ModulePane'
+import { adopt, itemsWithDrafts, Refused, rehome, useWork, Work } from '@/components/course-builder/work'
+import { thisDevice } from '@/components/course-builder/device'
+import LessonPane from '@/components/course-builder/LessonPane'
+import ModulePane from '@/components/course-builder/ModulePane'
 import Outline, { rowId } from '@/components/course-builder/Outline'
-import { Details, Publication, publicationState } from '@/components/course-builder/Overview'
+import { Details, missingIn, Publication, publicationState } from '@/components/course-builder/Overview'
 import { Dialog, Dot, type DialogAction } from '@/components/course-builder/parts'
+import { callApi, coursePlace, lessonPlace, modulePlace } from '@/components/course-builder/places'
 import {
-  EMPTY_COURSE, EMPTY_LESSON, formOfCourse, formOfLesson, sameForm,
-  type Course, type CourseForm, type Lesson, type LessonForm, type Module,
+  EMPTY_COURSE, EMPTY_LESSON, EMPTY_MODULE, formOfLesson,
+  type Course, type CourseForm, type Lesson, type LessonForm, type Module, type ModuleForm,
 } from '@/components/course-builder/types'
 import { useUnsaved } from '@/components/course-builder/useUnsaved'
-import { dropVersion, keepVersion, keptVersions, type KeptVersion } from '@/components/course-builder/versions'
 import { useAuth } from '@/hooks/useAuth'
 import { askServer, inTime } from '@/lib/ask-server'
 import { authFetch } from '@/lib/auth-fetch'
@@ -28,23 +29,24 @@ import {
   isModuleQuiz,
   moduleQuizTitle,
   orderAfterAll,
-  quizOrderAfterNewLesson,
   uniqueSlug,
 } from '@/lib/lessons/module-quiz'
 import { checkPublish, mayPublish, publishRefusal, type PublishCheck } from '@/lib/lessons/publish-check'
 import { supabase } from '@/lib/supabase'
-import { unguessableName } from '@/lib/upload-name'
 import { generateSlug } from '@/lib/utils'
 
-/** What is open beside the outline. A lesson or module that is null is a new one. */
-type Open = { at: 'overview' } | { at: 'details' } | { at: 'lesson'; lesson: Lesson | null } | { at: 'module'; module: Module | null }
+/** What is open beside the outline. */
+type Open =
+  | { at: 'overview'; work: null }
+  | { at: 'details'; work: Work<CourseForm, Course> }
+  | { at: 'lesson'; work: Work<LessonForm, Lesson> }
+  | { at: 'module'; work: Work<ModuleForm, Module> }
 
-const NO_MODULE: ModuleForm = { title: '', description: '' }
-const TRY_AGAIN = 'Not saved. What you typed is still here. Check your connection, then try again.'
-
-/** Everything a save sends is in the course already: it is that save. */
-const isSaved = (now: object, sent: object) =>
-  Object.entries(sent).every(([part, value]) => ((now as Record<string, unknown>)[part] ?? null) === (value ?? null))
+const OVERVIEW: Open = { at: 'overview', work: null }
+/** What each thing is called on this device. */
+const NEW_LESSON = 'new-lesson', NEW_MODULE = 'new-module'
+const lessonItem = (id: string) => `lesson-${id}`
+const moduleItem = (id: string) => `module-${id}`
 
 /** The questions of each quiz, by lesson: a list, or now and then the same list as text. */
 function countQuestions(quizzes: { lesson_id: string | null; questions: unknown }[]): Map<string, number> {
@@ -64,15 +66,6 @@ function countQuestions(quizzes: { lesson_id: string | null; questions: unknown 
   return counts
 }
 
-/** Calls our API and throws in words for the instructor when it did not work. */
-async function change(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: object) {
-  const res = await inTime(authFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }))
-  const answer = await res.json().catch(() => null)
-  if (!res.ok) throw Object.assign(new Error(answer?.error || TRY_AGAIN), { said: !!answer?.error })
-  return answer?.data ?? answer
-}
-const wordsFor = (error: unknown, otherwise: string) => ((error as { said?: boolean })?.said ? (error as Error).message : otherwise)
-
 export default function CourseBuilderPage() {
   const params = useParams()
   const router = useRouter()
@@ -87,37 +80,21 @@ export default function CourseBuilderPage() {
   const [questions, setQuestions] = useState<Map<string, number> | null>(null)
   const [publishing, setPublishing] = useState(false)
 
-  const [open, setOpen] = useState<Open>({ at: 'overview' })
-  /** Counts what was opened: an answer that comes back later belongs to what was open then. */
-  const visit = useRef(0)
+  const [open, setOpen] = useState<Open>(OVERVIEW)
+  const { work } = open
+  // What happens to the typed text, whatever is open: see work.ts.
+  useWork<never, never>(work as never)
+  /** Counts what was opened. */
   const [shown, setShown] = useState(0)
+  const [, redraw] = useState(0)
   const pane = useRef<HTMLDivElement>(null)
-  const [uploading, setUploading] = useState(false)
-
-  const [courseForm, setCourseForm] = useState<CourseForm>(EMPTY_COURSE)
-  const [courseProblems, setCourseProblems] = useState<CourseProblems>({})
-  const [savingCourse, setSavingCourse] = useState(false)
-  const [courseFailed, setCourseFailed] = useState<string | null>(null)
-
-  const [moduleForm, setModuleForm] = useState<ModuleForm>(NO_MODULE)
-  const [moduleProblem, setModuleProblem] = useState<string | null>(null)
-  const [moduleFailed, setModuleFailed] = useState<string | null>(null)
-  const [savingModule, setSavingModule] = useState(false)
-
-  const [lessonForm, setLessonForm] = useState<LessonForm>(EMPTY_LESSON)
-  /** The form as it is in the course: what differs from it is not saved. */
-  const [savedForm, setSavedForm] = useState<LessonForm>(EMPTY_LESSON)
-  const [lessonState, setLessonState] = useState<SaveState>('untouched')
-  const [lessonProblem, setLessonProblem] = useState<string | null>(null)
-  const [onDevice, setOnDevice] = useState(false)
-  const [conflict, setConflict] = useState<Conflict | null>(null)
-  const [others, setOthers] = useState<KeptVersion<LessonForm>[]>([])
-  const [page, setPage] = useState(0)
-  const [saveAsNew, setSaveAsNew] = useState(false)
-  /** The id a new lesson will have, chosen here: a second try is then the same lesson and not a second one. */
-  const newLessonId = useRef('')
-  /** Saves that were sent and never answered. The course may have them or not. */
-  const unanswered = useRef<object[]>([])
+  /** What was left while it was still being saved or a file was on its way: opened again, it is the same one. */
+  const going = useRef(new Map<string, Work<LessonForm, Lesson>>())
+  /** For what is called long after it was drawn. */
+  const latest = useRef({ lessons, modules })
+  useEffect(() => {
+    latest.current = { lessons, modules }
+  })
 
   const [savingOrder, setSavingOrder] = useState(false)
   const [moved, setMoved] = useState('')
@@ -127,12 +104,7 @@ export default function CourseBuilderPage() {
   const showModal = (title: string, message: string, actions?: DialogAction[]) => setModal({ title, message, actions })
   const closeModal = () => setModal(null)
 
-  const editingLesson = open.at === 'lesson' ? open.lesson : null
-  const unsavedLesson = open.at === 'lesson' && !sameForm(lessonForm, savedForm)
-  const unsavedCourse = open.at === 'details' && !!course && !sameForm(courseForm, formOfCourse(course))
-  const unsavedModule =
-    open.at === 'module' && !sameForm(moduleForm, open.module ? { title: open.module.title, description: open.module.description || '' } : NO_MODULE)
-  const unsaved = unsavedLesson || unsavedCourse || unsavedModule
+  const editingLesson = open.at === 'lesson' ? open.work.row : null
 
   useEffect(() => {
     if (!loading) {
@@ -170,6 +142,11 @@ export default function CourseBuilderPage() {
       setCourse(courseData)
       setLessons(lessonsData)
       setModules(modulesAnswer.data.modules || [])
+      // A draft of a lesson or module that was deleted elsewhere is offered as a new one.
+      const there = new Set([...lessonsData.map((one) => lessonItem(one.id)), ...(modulesAnswer.data.modules || []).map((one) => moduleItem(one.id))])
+      for (const [kind, newItem] of [['lesson-', NEW_LESSON], ['module-', NEW_MODULE]]) {
+        rehome(thisDevice(), courseData.instructor_id, courseData.id, (item) => item.startsWith(kind) && !there.has(item), newItem)
+      }
       readPublishCheck(lessonsData)
     } catch (error) {
       console.error('Error fetching course:', error)
@@ -198,11 +175,14 @@ export default function CourseBuilderPage() {
     }
     setPublishCheck(check)
     setQuestions(counts)
-    return check
+    return { check, counts }
   }
 
   /** In the order learners meet them. */
   const sequence = useMemo(() => buildLessonSequence(lessons, modules), [lessons, modules])
+
+  /** What a learner would find empty, in course order. Null: the quizzes could not be read, so nothing is claimed. */
+  const missing = useMemo(() => (publishCheck && questions ? missingIn(sequence, questions) : null), [publishCheck, questions, sequence])
 
   // Something is missing for publishing: back from the tab where it was put right, look again.
   const blocked = publishCheck !== null && !mayPublish(publishCheck)
@@ -218,38 +198,58 @@ export default function CourseBuilderPage() {
   // ── WHAT IS OPEN ─────────────────────────────────────────────────
 
   const show = (next: Open) => {
-    visit.current += 1
-    setShown(visit.current)
+    setShown((n) => n + 1)
     setOpen(next)
-    setUploading(false)
-    if (next.at === 'details' && course) {
-      setCourseForm(formOfCourse(course))
-      setCourseProblems({})
-      setCourseFailed(null)
-    }
-    if (next.at === 'module') {
-      setModuleForm(next.module ? { title: next.module.title, description: next.module.description || '' } : NO_MODULE)
-      setModuleProblem(null)
-      setModuleFailed(null)
-    }
+  }
+  const showDetails = () => {
+    if (!course || !user) return
+    show({
+      at: 'details',
+      work: new Work({ device: thisDevice(), user: user.id, course: course.id, newItem: 'details', itemOf: () => 'details', place: coursePlace(user.id), row: course, start: EMPTY_COURSE }),
+    })
+  }
+  const showModule = (module: Module | null) => {
+    if (!course || !user) return
+    show({
+      at: 'module',
+      work: new Work({ device: thisDevice(), user: user.id, course: course.id, newItem: NEW_MODULE, itemOf: moduleItem, place: modulePlace(course.id), row: module, start: EMPTY_MODULE }),
+    })
   }
   const showLesson = (lesson: Lesson | null, moduleId: string | null = null) => {
-    show({ at: 'lesson', lesson })
-    const form = lesson ? formOfLesson(lesson) : { ...EMPTY_LESSON, module_id: moduleId ?? modules[0]?.id ?? '' }
-    setLessonForm(form)
-    setSavedForm(form)
-    setLessonState('untouched')
-    setLessonProblem(null)
-    setOnDevice(false)
-    setConflict(null)
-    setOthers(lesson ? keptVersions<LessonForm>(lesson.id) : [])
-    setPage((n) => n + 1)
-    newLessonId.current = unguessableName()
-    unanswered.current = []
+    if (!course || !user) return
+    const before = lesson && going.current.get(lesson.id)
+    if (before?.busy) return show({ at: 'lesson', work: before })
+    const device = thisDevice()
+    const start = { ...EMPTY_LESSON, module_id: moduleId ?? modules[0]?.id ?? '' }
+    takeOldDraft(course, lesson, lesson ? formOfLesson(lesson) : start)
+    const next = new Work<LessonForm, Lesson>({
+      device, user: user.id, course: course.id, newItem: NEW_LESSON, itemOf: lessonItem, row: lesson, start,
+      place: lessonPlace(course, () => latest.current.modules, (made) => setModules((all) => (all.some((one) => one.id === made.id) ? all : [...all, made]))),
+      known: (id) => {
+        const there = latest.current.lessons.find((one) => one.id === id)
+        return there ? formOfLesson(there) : null
+      },
+    })
+    going.current.set(next.id, next)
+    // A file can still arrive when the lesson was left: the outline then says where it is.
+    next.subscribe(() => redraw((n) => n + 1))
+    show({ at: 'lesson', work: next })
+  }
+  /** Before this page kept whole forms, the editor kept the text alone, under the address of the course. */
+  const takeOldDraft = (ofCourse: Course, lesson: Lesson | null, form: LessonForm) => {
+    const device = thisDevice()
+    const key = `sabitek-lesson-draft-${ofCourse.slug}-${lesson?.id ?? 'new'}`
+    try {
+      const { html, ts } = JSON.parse(device.read(key) ?? '{}')
+      if (typeof html !== 'string' || typeof ts !== 'number') return
+      if (html === form.content || adopt(device, user!.id, ofCourse.id, lesson ? lessonItem(lesson.id) : NEW_LESSON, { ...form, content: html }, ts)) device.drop(key)
+    } catch {
+      // Not one of ours.
+    }
   }
   const overview = () => {
-    const back = open.at === 'lesson' ? open.lesson?.id : open.at === 'module' ? open.module?.id : null
-    show({ at: 'overview' })
+    const back = open.at === 'overview' ? null : open.work.id
+    show(OVERVIEW)
     // On a phone this is the way back to the list: to the row it was opened from.
     if (back) setTimeout(() => document.getElementById?.(rowId(back))?.focus())
   }
@@ -263,78 +263,78 @@ export default function CourseBuilderPage() {
     pane.current?.focus?.({ preventScroll: true })
   }, [shown, closed])
 
-  /** Goes on, unless something typed here would be lost: then the person decides first. */
-  const leaveFor = (go: () => void) => {
-    if (!unsaved) return go()
-    const what = open.at === 'lesson' ? lessonForm.title.trim() || 'this lesson' : open.at === 'module' ? moduleForm.title.trim() || 'this module' : 'the course details'
-    showModal(`Save ${what.startsWith('th') ? what : `“${what}”`} first?`, 'You have changes here that are not saved.', [
-      { label: 'Keep editing', onClick: closeModal },
-      {
-        label: 'Leave without saving',
-        onClick: () => {
-          closeModal()
-          go()
-        },
-      },
-      {
-        label: 'Save and go on',
-        main: true,
-        onClick: async () => {
-          closeModal()
-          const save = { lesson: () => saveLesson(), module: saveModule, details: saveCourse, overview: async () => true }[open.at]
-          if (await save()) go()
-        },
-      },
-    ])
-  }
-  useUnsaved(unsaved, leaveFor)
-
   const pointAt = (name: string) => pane.current?.querySelector?.<HTMLElement>(`[data-field="${name}"]`)?.focus()
 
-  // ── THE COURSE ───────────────────────────────────────────────────
-
-  const saveCourse = async (): Promise<boolean> => {
-    if (!course || savingCourse) return false
-    if (!courseForm.title.trim()) {
-      setCourseProblems({ title: 'Give the course a title.' })
-      pointAt('title')
+  /** Saves what is open. True: all of it is in the course, and it can be left. */
+  const save = async (): Promise<boolean> => {
+    if (open.at === 'overview') return true
+    const { at } = open
+    const first = open.work.isNew
+    const outcome = await open.work.save()
+    if (open.work.fault) pointAt(open.work.fault.where)
+    if (outcome === 'no') {
+      // It may be there all the same, when only the answer was lost: then the outline shows it.
+      if (open.work.state === 'failed') fetchCourseData()
       return false
     }
-    setCourseProblems({})
-    setSavingCourse(true)
-    setCourseFailed(null)
-    const visited = visit.current
-    try {
-      const { data: saved, error } = await inTime(
-        supabase
-          .from('courses')
-          .update({
-            title: courseForm.title,
-            description: courseForm.description,
-            category: courseForm.category,
-            difficulty_level: courseForm.difficulty_level,
-            cover_image_url: courseForm.cover_image_url || null,
-            intro_video_url: courseForm.intro_video_url || null,
-            is_free: courseForm.is_free,
-            price: courseForm.is_free ? 0 : courseForm.price,
-          })
-          .eq('id', course.id)
-          .select('id')
-      )
-      if (error) throw error
-      if (saved.length === 0) throw new Error('No course was saved')
-      toast.success('Course details saved.')
-      if (visited === visit.current) show({ at: 'overview' })
-      fetchCourseData()
-      return true
-    } catch (error) {
-      console.error('Error updating course:', error)
-      setCourseFailed(TRY_AGAIN)
-      return false
-    } finally {
-      setSavingCourse(false)
-    }
+    if (at === 'details') toast.success('Course details saved.')
+    if (at === 'module') toast.success(first ? 'Module added.' : 'Module saved.')
+    fetchCourseData()
+    return outcome === 'saved'
   }
+  /** The details close when they are saved, unless there is more to save. */
+  const saveDetails = async () => {
+    const mine = open
+    if (await save()) setOpen((now) => (now === mine ? OVERVIEW : now))
+  }
+
+  /** Goes on, unless something here is not in the course: then the person decides first. */
+  const leaveFor = (go: () => void) => {
+    if (open.at === 'overview' || !open.work.unsaved) return go()
+    const { work } = open
+    const leave = () => {
+      closeModal()
+      go()
+    }
+    if (work.uploads > 0) {
+      showModal('A file is still uploading', 'If you leave now, it is added to your draft on this device when it arrives, as long as this tab stays open.', [
+        { label: 'Leave', onClick: leave },
+        { label: 'Wait for it', onClick: closeModal, main: true },
+      ])
+      return
+    }
+    work.flush()
+    const name = open.at === 'details' ? '' : (work.form as { title: string }).title.trim()
+    const what = name ? `“${name}”` : open.at === 'details' ? 'the course details' : `this ${open.at}`
+    showModal(
+      `Save ${what} first?`,
+      work.onDevice ? 'Your changes are not in the course yet. If you leave, they stay on this device and are offered the next time you open it here.' : 'You have changes here that are not saved.',
+      [
+        { label: 'Keep editing', onClick: closeModal },
+        { label: 'Leave without saving', onClick: leave },
+        {
+          label: 'Save and go on',
+          main: true,
+          onClick: async () => {
+            closeModal()
+            if (await save()) go()
+            else if (work.state === 'saved') toast.info('Saved. You wrote more since, so this stays open.')
+          },
+        },
+      ]
+    )
+  }
+  useUnsaved(!!work?.unsaved, leaveFor)
+
+  // What happened is said at the top of what is open, and the button is at the foot of the window.
+  const conflict = work?.conflict
+  useEffect(() => {
+    if (!conflict) return
+    const look = setTimeout(() => pane.current?.scrollIntoView?.({ block: 'start' }), 50)
+    return () => clearTimeout(look)
+  }, [conflict])
+
+  // ── THE COURSE ───────────────────────────────────────────────────
 
   const deleteCourse = () => {
     if (!course) return
@@ -369,38 +369,6 @@ export default function CourseBuilderPage() {
 
   // ── MODULES ──────────────────────────────────────────────────────
 
-  const saveModule = async (): Promise<boolean> => {
-    if (!course || open.at !== 'module' || savingModule) return false
-    const editing = open.module
-    if (!moduleForm.title.trim()) {
-      setModuleProblem('Give the module a name.')
-      pointAt('title')
-      return false
-    }
-    setModuleProblem(null)
-    setModuleFailed(null)
-    setSavingModule(true)
-    const visited = visit.current
-    try {
-      const body = { title: moduleForm.title.trim(), description: moduleForm.description.trim() || (editing ? '' : undefined) }
-      const saved: Module = editing
-        ? await change(`/api/modules/${editing.id}`, 'PATCH', body)
-        : await change(`/api/courses/${course.id}/modules`, 'POST', body)
-      toast.success(editing ? 'Module saved.' : 'Module added.')
-      if (visited === visit.current) show({ at: 'module', module: { ...(editing ?? { lesson_count: 0 }), ...saved } as Module })
-      fetchCourseData()
-      return true
-    } catch (error) {
-      console.error('Module save error:', error)
-      setModuleFailed(wordsFor(error, TRY_AGAIN))
-      // It may be there all the same, when only the answer was lost: then the outline shows it.
-      fetchCourseData()
-      return false
-    } finally {
-      setSavingModule(false)
-    }
-  }
-
   const deleteModule = (module: Module) => {
     const inside = lessons.filter((lesson) => lesson.module_id === module.id).length || module.lesson_count
     if (inside > 0) {
@@ -415,13 +383,14 @@ export default function CourseBuilderPage() {
         onClick: async () => {
           closeModal()
           try {
-            await change(`/api/modules/${module.id}`, 'DELETE')
+            await callApi(`/api/modules/${module.id}`, 'DELETE')
             toast.success('The module is deleted.')
-            show({ at: 'overview' })
+            if (open.at === 'module') open.work.discard()
+            show(OVERVIEW)
             fetchCourseData()
           } catch (error) {
             console.error('Module delete error:', error)
-            showModal('The module was not deleted', wordsFor(error, 'Check your connection, then try again.'))
+            showModal('The module was not deleted', error instanceof Refused ? error.message : 'Check your connection, then try again.')
           }
         },
       },
@@ -446,7 +415,7 @@ export default function CourseBuilderPage() {
     setMoved('')
 
     try {
-      await change('/api/modules/reorder', 'POST', { course_id: course?.id, module_ids: newModules.map((m) => m.id) })
+      await callApi('/api/modules/reorder', 'POST', { course_id: course?.id, module_ids: newModules.map((m) => m.id) })
       setMoved(`“${temp.title}” is now module ${targetIndex + 1} of ${modules.length}.`)
     } catch (error) {
       console.error('Module reorder error:', error)
@@ -458,271 +427,6 @@ export default function CourseBuilderPage() {
   }
 
   // ── LESSONS ──────────────────────────────────────────────────────
-
-  const draftKey = `sabitek-lesson-draft-${params.slug}-${editingLesson?.id ?? 'new'}`
-
-  /** The editor kept a draft. One that is the same as the saved lesson is not a draft. */
-  const onDraft = (html: string, kept: boolean) => {
-    if (kept && html === savedForm.content) dropDraft(draftKey)
-    setOnDevice(kept)
-  }
-  const dropDraft = (key: string) => {
-    try {
-      window.localStorage.removeItem(key)
-    } catch {
-      // No storage, so no draft.
-    }
-  }
-
-  /** Puts a lesson in the place of the version that was opened. Null: that version is not there any more. */
-  const replaceLesson = async (id: string, lessonData: object, version: string | null): Promise<Lesson | null> => {
-    unanswered.current.push(lessonData)
-    const save = supabase
-      .from('lessons')
-      .update({ ...lessonData, updated_at: new Date().toISOString() })
-      .eq('id', id)
-    const { data: saved, error } = await inTime((version === null ? save.is('updated_at', null) : save.eq('updated_at', version)).select('*'))
-    if (error) throw error
-    unanswered.current.pop()
-    return saved[0] ?? null
-  }
-  const readLesson = async (id: string): Promise<Lesson | null> => {
-    const { data, error } = await inTime(supabase.from('lessons').select('*').eq('id', id).maybeSingle())
-    if (error) throw error
-    return data
-  }
-
-  // `over`: the version the instructor has been told about and chose to replace.
-  const saveLesson = async (over?: string | null): Promise<boolean> => {
-    if (!course || open.at !== 'lesson' || lessonState === 'saving' || uploading) return false
-    const form = lessonForm
-    if (!form.title.trim()) {
-      setLessonProblem('Give the lesson a title.')
-      pointAt('title')
-      return false
-    }
-
-    const visited = visit.current
-    const here = () => visited === visit.current
-    setLessonProblem(null)
-    setLessonState('saving')
-    try {
-      // Auto-assign module: if user didn't choose, put in first module (or create "Main Content" if none exist).
-      // A lesson that is in no module stays where it is until somebody moves it.
-      let moduleIdToUse = form.module_id || editingLesson?.module_id || null
-
-      if (!moduleIdToUse && !editingLesson && modules.length > 0) {
-        moduleIdToUse = modules[0].id
-      }
-
-      // If still no module, create a default one
-      if (!moduleIdToUse && !editingLesson) {
-        const created: Module = await change(`/api/courses/${course.id}/modules`, 'POST', { title: 'Main Content' })
-        moduleIdToUse = created.id
-        // Known from now on: a second try does not make a second one.
-        setModules((all) => [...all, { ...created, lesson_count: 0 }])
-      }
-
-      const lessonData = {
-        course_id: course.id,
-        module_id: moduleIdToUse,
-        title: form.title,
-        // Keep the address a lesson already has unless its title changed, and
-        // never reuse another lesson's address in this course: the lesson page
-        // finds lessons by address and would open the wrong one.
-        slug:
-          editingLesson && editingLesson.title === form.title
-            ? editingLesson.slug
-            : uniqueSlug(
-                generateSlug(form.title),
-                lessons.filter((l) => l.id !== editingLesson?.id).map((l) => l.slug)
-              ),
-        content: form.content,
-        content_type: form.content_type,
-        youtube_url: form.youtube_url || null,
-        pdf_url: form.pdf_url || null,
-        powerpoint_url: form.powerpoint_url || null,
-        duration_minutes: form.duration_minutes || null,
-      }
-
-      let row: Lesson | null
-      // A new lesson that was sent before and got no answer may be in the course by now.
-      const sentBefore = !editingLesson && unanswered.current.length > 0 ? await readLesson(newLessonId.current) : null
-      const existing = editingLesson ?? sentBefore
-
-      if (existing) {
-        // Saved only over the version that was opened. Another tab may have
-        // saved the same lesson since, and that work is not to be lost silently.
-        // (The order is not sent: it may have been changed since as well.)
-        row = await replaceLesson(existing.id, lessonData, over !== undefined ? over : existing.updated_at ?? null)
-        if (!row) {
-          const now = await readLesson(existing.id)
-          // The same in every part: it is this save, and word of it was lost.
-          if (now && isSaved(now, lessonData)) row = now
-          // An earlier save of this page whose answer never came, with more typed since.
-          else if (now && unanswered.current.some((sent) => isSaved(now, sent))) row = await replaceLesson(existing.id, lessonData, now.updated_at ?? null)
-          if (!row) {
-            if (here()) noteConflict(now, form)
-            return false
-          }
-        }
-
-        // A lesson moved into a module that ends in a quiz goes in front of the quiz.
-        if (!isModuleQuiz(existing)) {
-          const behind = quizOrderAfterNewLesson(
-            lessons.filter((l) => l.id !== existing.id),
-            moduleIdToUse,
-            lessons.find((l) => l.id === existing.id)?.lesson_order ?? existing.lesson_order
-          )
-          if (behind) {
-            await supabase.from('lessons').update({ lesson_order: behind.lesson_order }).eq('id', behind.id)
-          }
-        }
-
-        // Edited content invalidates AI caches built from the old version
-        authFetch('/api/ai/invalidate-lesson', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lessonId: existing.id }),
-        }).catch(() => {})
-      } else {
-        // Highest order in the course plus 10. Counting lessons instead gave a
-        // new lesson the same order as an existing one after a deletion, and
-        // two lessons with one order can lock a learner out.
-        const lesson_order = orderAfterAll(lessons)
-        unanswered.current.push(lessonData)
-        const { data, error } = await inTime(supabase.from('lessons').insert({ id: newLessonId.current, ...lessonData, lesson_order }).select('*').single())
-        if (error) throw error
-        unanswered.current.pop()
-        row = data as Lesson
-
-        // The module's quiz stays last: move it behind the lesson just added.
-        const behind = quizOrderAfterNewLesson(lessons, moduleIdToUse, lesson_order)
-        if (behind) {
-          await supabase.from('lessons').update({ lesson_order: behind.lesson_order }).eq('id', behind.id)
-        }
-      }
-
-      unanswered.current = []
-      dropVersion(row.id, form)
-      dropDraft(draftKey)
-      if (here()) {
-        // What was typed while it was being saved stays, and is not saved yet.
-        const module_id = row.module_id || ''
-        setOpen({ at: 'lesson', lesson: row })
-        setSavedForm({ ...form, module_id })
-        setLessonForm((typed) => (typed.module_id === form.module_id ? { ...typed, module_id } : typed))
-        setLessonState('saved')
-        setOnDevice(false)
-        setConflict(null)
-        setOthers(keptVersions<LessonForm>(row.id))
-      }
-      fetchCourseData()
-      return true
-    } catch (error) {
-      console.error('Error saving lesson:', error)
-      if (here()) setLessonState('failed')
-      return false
-    }
-  }
-
-  /**
-   * Nothing was saved: the lesson is not the one that was opened. What is typed
-   * stays in the form, and is kept on this device as well, in case the tab is
-   * closed: the other tab writes its drafts to the same place.
-   */
-  const noteConflict = (now: Lesson | null, mine: LessonForm) => {
-    setLessonState('untouched')
-    if (editingLesson) keepVersion(editingLesson.id, mine)
-    setConflict({ now, form: now && formOfLesson(now), noRoom: false })
-  }
-
-  // What happened is said at the top of the lesson, and the button is at the foot of the window.
-  useEffect(() => {
-    if (!conflict) return
-    const look = setTimeout(() => pane.current?.scrollIntoView?.({ block: 'start' }), 50)
-    return () => clearTimeout(look)
-  }, [conflict])
-
-  const saveAfterConflict = async () => {
-    if (!conflict || !editingLesson) return
-    if (!conflict.now || !conflict.form) {
-      // Deleted elsewhere: the same text, as a lesson of its own.
-      newLessonId.current = unguessableName()
-      unanswered.current = []
-      setConflict(null)
-      setSavedForm(EMPTY_LESSON)
-      setOpen({ at: 'lesson', lesson: null })
-      setSaveAsNew(true)
-      return
-    }
-    // The version that goes is kept first. Without room for it, the person is told before it is replaced.
-    if (!keepVersion(editingLesson.id, conflict.form) && !conflict.noRoom) {
-      setConflict({ ...conflict, noRoom: true })
-      return
-    }
-    await saveLesson(conflict.now.updated_at ?? null)
-  }
-  useEffect(() => {
-    if (!saveAsNew) return
-    setSaveAsNew(false)
-    saveLesson()
-  }, [saveAsNew])
-
-  const takeForm = (form: LessonForm) => {
-    setLessonForm(form)
-    setLessonState('untouched')
-    setOnDevice(false)
-    setPage((n) => n + 1)
-  }
-  /** The version on the screen goes, so it is kept. Without room for it, nothing happens unasked. */
-  const swapFor = (go: () => void) => {
-    if (!editingLesson) return
-    if (sameForm(lessonForm, EMPTY_LESSON) || keepVersion(editingLesson.id, lessonForm)) return go()
-    showModal('There is no room to keep your version', 'This device cannot hold both. If you go on, the version on the screen is gone.', [
-      { label: 'Keep mine on the screen', onClick: closeModal, main: true },
-      {
-        label: 'Go on without it',
-        onClick: () => {
-          closeModal()
-          go()
-        },
-      },
-    ])
-  }
-  const takeOther = () =>
-    swapFor(() => {
-      const now = conflict?.now
-      if (!now) return
-      dropDraft(draftKey)
-      dropVersion(now.id, formOfLesson(now))
-      setOpen({ at: 'lesson', lesson: now })
-      setSavedForm(formOfLesson(now))
-      takeForm(formOfLesson(now))
-      setConflict(null)
-      setOthers(keptVersions<LessonForm>(now.id))
-      fetchCourseData()
-    })
-  const bringBack = (version: LessonForm) =>
-    swapFor(() => {
-      dropDraft(draftKey)
-      dropVersion(editingLesson!.id, version)
-      takeForm(version)
-      setOthers(keptVersions<LessonForm>(editingLesson!.id))
-    })
-  const forgetVersion = (version: LessonForm) =>
-    showModal('Delete the other version?', 'It is only kept on this device. This cannot be undone.', [
-      { label: 'Keep it', onClick: closeModal },
-      {
-        label: 'Delete it',
-        main: true,
-        onClick: () => {
-          closeModal()
-          dropVersion(editingLesson!.id, version)
-          setOthers(keptVersions<LessonForm>(editingLesson!.id))
-        },
-      },
-    ])
 
   // A module quiz is a quiz-only lesson at the end of the module. It reuses
   // the quiz editor, grading and unlock rules that lesson quizzes already have.
@@ -738,22 +442,33 @@ export default function CourseBuilderPage() {
     setAddingQuizTo(module.id)
     try {
       const title = moduleQuizTitle(module.title)
-      const { data, error } = await supabase
-        .from('lessons')
-        .insert({
-          course_id: course.id,
-          module_id: module.id,
-          title,
-          slug: uniqueSlug(
-            generateSlug(title),
-            lessons.map((l) => l.slug)
-          ),
-          content: '',
-          content_type: MODULE_QUIZ_TYPE,
-          lesson_order: orderAfterAll(lessons),
-        })
-        .select('id')
-        .single()
+      const add = (id?: string) =>
+        supabase
+          .from('lessons')
+          .insert({
+            ...(id ? { id } : {}),
+            course_id: course.id,
+            module_id: module.id,
+            title,
+            slug: uniqueSlug(
+              generateSlug(title),
+              lessons.map((l) => l.slug)
+            ),
+            content: '',
+            content_type: MODULE_QUIZ_TYPE,
+            lesson_order: orderAfterAll(lessons),
+          })
+          .select('id')
+          .single()
+      // It goes by the id of its module, so that a second press, a lost answer or
+      // another tab finds the same one and makes no second quiz.
+      let { data, error } = await inTime(add(module.id))
+      if (error?.code === '23505') {
+        const { data: there } = await inTime(supabase.from('lessons').select('id, module_id, content_type').eq('id', module.id).maybeSingle())
+        // It was moved to another module since: this one gets one of its own.
+        if (there && there.module_id === module.id && isModuleQuiz(there)) [data, error] = [there, null]
+        else ({ data, error } = await inTime(add()))
+      }
 
       if (error || !data) throw error ?? new Error('No quiz was added')
 
@@ -782,9 +497,9 @@ export default function CourseBuilderPage() {
             if (error || !deleted || deleted.length === 0) {
               throw error ?? new Error('The lesson was not deleted')
             }
-            dropDraft(`sabitek-lesson-draft-${params.slug}-${lesson.id}`)
+            if (open.at === 'lesson') open.work.discard()
             toast.success(quiz ? 'The quiz is deleted.' : 'The lesson is deleted.')
-            show({ at: 'overview' })
+            show(OVERVIEW)
             fetchCourseData()
           } catch (error) {
             console.error('Error deleting lesson:', error)
@@ -874,14 +589,17 @@ export default function CourseBuilderPage() {
       // As it is now: a lesson or the questions may have changed in another tab.
       const { data: lessonsNow, error: lessonsError } = await supabase
         .from('lessons')
-        .select('id, title, content_type, lesson_order, module_id')
+        .select('*')
         .eq('course_id', course.id)
         .order('lesson_order')
       if (lessonsError) throw lessonsError
-      const check = await readPublishCheck(buildLessonSequence(lessonsNow as Lesson[], modules))
-      if (!check) throw new Error('The quizzes could not be read')
-      if (!mayPublish(check)) {
-        toast.warning(check.noLessons ? 'Not published yet. Add a lesson first.' : `Not published yet. “${check.emptyQuizzes[0].title}” needs questions.`)
+      const inOrder = buildLessonSequence(lessonsNow as Lesson[], modules)
+      const { check, counts } = await readPublishCheck(inOrder)
+      if (!check || !counts) throw new Error('The quizzes could not be read')
+      const [first] = missingIn(inOrder, counts)
+      if (!mayPublish(check) || first) {
+        setLessons(lessonsNow as Lesson[])
+        toast.warning(check.noLessons ? 'Not published yet. Add a lesson first.' : `Not published yet. “${first?.lesson.title}” ${first?.says ?? 'needs questions'}.`)
         fetchCourseData()
         return
       }
@@ -995,14 +713,15 @@ export default function CourseBuilderPage() {
     : course.status === 'draft'
       ? { colour: 'amber' as const, word: 'Draft. Learners cannot see it yet.' }
       : { colour: 'gray' as const, word: 'Hidden from learners' }
-  const missing = publishCheck?.emptyQuizzes.length ?? 0
   const stands = {
     empty: 'Add your first lesson',
-    blocked: `${missing} ${missing === 1 ? 'quiz needs' : 'quizzes need'} questions`,
+    blocked: missing?.length === 1 ? '1 thing is missing' : `${missing?.length} things are missing`,
     ready: publishCheck ? 'Ready to publish' : 'Not published yet',
     published: 'Published',
-  }[publicationState(course, lessons.length, publishCheck)]
+  }[publicationState(course, lessons.length, missing)]
+  const drafts = user ? itemsWithDrafts(thisDevice(), user.id, course.id) : new Set<string>()
   const home = open.at === 'overview' || open.at === 'details'
+  const openLesson = (id: string) => leaveFor(() => showLesson(lessons.find((one) => one.id === id) ?? null))
   const addLesson = (moduleId: string | null = null) => leaveFor(() => showLesson(null, moduleId))
 
   return (
@@ -1036,7 +755,7 @@ export default function CourseBuilderPage() {
         <div className="grid items-start gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:grid-rows-[auto_auto_1fr] lg:gap-x-8">
           {home && (
             <div key="state" className={`min-w-0 lg:col-start-2 ${open.at === 'details' ? 'hidden lg:block' : ''}`}>
-              <Publication course={course} lessonCount={lessons.length} check={publishCheck} publishing={publishing} onAddLesson={() => addLesson()} onPublish={() => leaveFor(confirmPublish)} />
+              <Publication course={course} lessonCount={lessons.length} known={!!publishCheck} missing={missing ?? []} publishing={publishing} onAddLesson={() => addLesson()} onOpenLesson={openLesson} onPublish={() => leaveFor(confirmPublish)} />
             </div>
           )}
 
@@ -1045,12 +764,14 @@ export default function CourseBuilderPage() {
             className={`min-w-0 lg:sticky lg:top-20 lg:col-start-1 lg:row-span-3 lg:row-start-1 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto [scrollbar-width:thin] ${open.at === 'overview' ? '' : 'hidden lg:block'}`}
             modules={modules}
             lessons={sequence}
-            needQuestions={new Set(publishCheck?.emptyQuizzes.map((quiz) => quiz.id))}
+            missing={new Map(missing?.map((one) => [one.lesson.id, one.short]))}
+            drafts={new Set(lessons.filter((one) => drafts.has(lessonItem(one.id))).map((one) => one.id))}
+            unfinished={drafts.has(NEW_LESSON)}
             at={{
               course: home,
               lessonId: editingLesson?.id,
-              moduleId: open.at === 'module' ? open.module?.id : null,
-              newIn: open.at === 'lesson' && !open.lesson ? lessonForm.module_id : null,
+              moduleId: open.at === 'module' ? open.work.row?.id : null,
+              newIn: open.at === 'lesson' && !open.work.row ? open.work.form.module_id : null,
             }}
             state={stands}
             saving={savingOrder}
@@ -1059,8 +780,8 @@ export default function CourseBuilderPage() {
             onOverview={() => leaveFor(overview)}
             onLesson={(lesson) => { if (lesson.id !== editingLesson?.id) leaveFor(() => showLesson(lesson)) }}
             onAddLesson={addLesson}
-            onModule={(module) => leaveFor(() => show({ at: 'module', module }))}
-            onAddModule={() => leaveFor(() => show({ at: 'module', module: null }))}
+            onModule={(module) => leaveFor(() => showModule(module))}
+            onAddModule={() => leaveFor(() => showModule(null))}
             onAddQuiz={(module) => leaveFor(() => openModuleQuiz(module))}
             onMoveLesson={moveLesson}
             onMoveModule={moveModule}
@@ -1073,73 +794,39 @@ export default function CourseBuilderPage() {
             {home && (
               <Details
                 course={course}
-                editing={open.at === 'details'}
-                form={courseForm}
-                change={(part) => {
-                  setCourseForm((form) => ({ ...form, ...part }))
-                  setCourseProblems({})
-                }}
-                problems={courseProblems}
-                unsaved={unsavedCourse}
-                saving={savingCourse}
-                failed={courseFailed}
-                uploading={uploading}
-                onEdit={() => show({ at: 'details' })}
+                size={{ modules: modules.length, lessons: lessons.length }}
+                work={open.at === 'details' ? open.work : null}
+                onEdit={showDetails}
                 onClose={() => leaveFor(overview)}
-                onSave={saveCourse}
-                onUploading={setUploading}
+                onSave={saveDetails}
                 onUnpublish={confirmUnpublish}
                 onDelete={deleteCourse}
               />
             )}
             {open.at === 'module' && (
               <ModulePane
-                module={open.module}
-                form={moduleForm}
-                change={(part) => {
-                  setModuleForm((form) => ({ ...form, ...part }))
-                  setModuleProblem(null)
-                }}
-                problem={moduleProblem}
-                unsaved={unsavedModule}
-                saving={savingModule}
-                failed={moduleFailed}
-                hasQuiz={!!open.module && !!findModuleQuiz(lessons, open.module.id)}
+                key={shown}
+                work={open.work}
+                live={live}
+                hasQuiz={!!open.work.row && !!findModuleQuiz(lessons, open.work.id)}
                 addingQuiz={addingQuizTo !== null}
-                onSave={saveModule}
-                onAddLesson={() => addLesson(open.module!.id)}
-                onQuiz={() => leaveFor(() => openModuleQuiz(open.module!))}
-                onDelete={() => deleteModule(open.module!)}
+                onSave={save}
+                onAddLesson={(module) => addLesson(module.id)}
+                onQuiz={(module) => leaveFor(() => openModuleQuiz(module))}
+                onDelete={deleteModule}
               />
             )}
             {open.at === 'lesson' && (
+              // Nothing of one lesson is used for the next: its editor holds its own text.
               <LessonPane
-                lesson={open.lesson}
-                form={lessonForm}
-                change={(part) => {
-                  setLessonForm((form) => ({ ...form, ...part }))
-                  if (part.title) setLessonProblem(null)
-                }}
-                page={page}
+                key={shown}
+                work={open.work}
                 modules={modules}
                 live={live}
                 first={lessons.length === 0}
-                unsaved={unsavedLesson}
-                state={lessonState}
-                onDevice={onDevice}
-                uploading={uploading}
-                problem={lessonProblem}
-                conflict={conflict}
-                others={others}
-                questions={!open.lesson || !questions ? undefined : questions.get(open.lesson.id) ?? null}
-                draftKey={draftKey}
-                onDraft={onDraft}
-                onUploading={setUploading}
-                onSave={() => (conflict ? saveAfterConflict() : saveLesson())}
-                onUseOther={takeOther}
-                onBringBack={bringBack}
-                onForget={forgetVersion}
-                onDelete={() => deleteLesson(open.lesson!)}
+                questions={!open.work.row || !questions ? undefined : questions.get(open.work.id) ?? null}
+                onSave={save}
+                onDelete={deleteLesson}
               />
             )}
           </div>

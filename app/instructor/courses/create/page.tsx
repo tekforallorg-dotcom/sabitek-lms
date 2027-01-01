@@ -5,16 +5,16 @@ import Link from 'next/link'
 import { z } from 'zod'
 import { mainButton, plainLink, Title } from '@/adaptive/ui/parts'
 import CourseFields, { type CourseProblems } from '@/components/course-builder/CourseFields'
+import { thisDevice } from '@/components/course-builder/device'
 import { Dialog, SaveBar } from '@/components/course-builder/parts'
-import { EMPTY_COURSE, sameForm, type CourseForm } from '@/components/course-builder/types'
+import { coursePlace } from '@/components/course-builder/places'
+import Recovery, { standing } from '@/components/course-builder/Recovery'
+import { EMPTY_COURSE, type Course, type CourseForm } from '@/components/course-builder/types'
 import { useUnsaved } from '@/components/course-builder/useUnsaved'
+import { useWork, Work } from '@/components/course-builder/work'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
-import { inTime } from '@/lib/ask-server'
-import { authFetch } from '@/lib/auth-fetch'
 import { DIFFICULTY_VALUES } from '@/lib/courses/course-options'
-import { supabase } from '@/lib/supabase'
-import { generateSlug } from '@/lib/utils'
 
 const courseSchema = z.object({
   title: z.string().min(1, 'Give the course a title.').min(3, 'A title has at least 3 letters.'),
@@ -26,20 +26,15 @@ const courseSchema = z.object({
   category: z.string().min(1, 'Choose a category.'),
 })
 
-const TITLE_TAKEN = 'There is already a course with this title. Choose a different one.'
-
 export default function CreateCoursePage() {
   const router = useRouter()
   const { user, loading } = useAuth()
-  const [form, setForm] = useState<CourseForm>(EMPTY_COURSE)
+  const [work, setWork] = useState<Work<CourseForm, Course> | null>(null)
+  // What happens to the typed text: see work.ts.
+  useWork(work)
   const [problems, setProblems] = useState<CourseProblems>({})
-  const [creating, setCreating] = useState(false)
-  const [uploading, setUploading] = useState(false)
-  const [failed, setFailed] = useState<string | null>(null)
   const [leaving, setLeaving] = useState<null | (() => void)>(null)
   const page = useRef<HTMLFormElement>(null)
-  /** The address of a course that was sent and never answered: it may be there by now. */
-  const unanswered = useRef<string | null>(null)
 
   useEffect(() => {
     if (!loading && !user) {
@@ -48,19 +43,22 @@ export default function CreateCoursePage() {
     // Who may be here is decided by the guard around the instructor's pages.
   }, [user, loading, router])
 
-  const [created, setCreated] = useState(false)
-  useUnsaved(!created && !sameForm(form, EMPTY_COURSE), (go) => setLeaving(() => go))
+  const userId = user?.id
+  useEffect(() => {
+    if (!userId) return
+    setWork(new Work<CourseForm, Course>({
+      device: thisDevice(), user: userId, course: 'new', newItem: 'course', itemOf: () => 'course', start: EMPTY_COURSE, row: null, place: coursePlace(userId),
+    }))
+  }, [userId])
 
-  const change = (part: Partial<CourseForm>) => {
-    setForm((now) => ({ ...now, ...part }))
-    setProblems((now) => Object.fromEntries(Object.entries(now).filter(([name]) => !(name in part))))
-  }
+  useUnsaved(!!work?.unsaved, (go) => {
+    work?.flush()
+    setLeaving(() => go)
+  })
 
   const create = async () => {
-    if (!user || creating || uploading) return
-    setFailed(null)
-
-    const checked = courseSchema.safeParse(form)
+    if (!work || work.busy) return
+    const checked = courseSchema.safeParse(work.form)
     if (!checked.success) {
       const found: CourseProblems = {}
       for (const { path, message } of checked.error.issues) found[path[0] as keyof CourseForm] ??= message
@@ -70,81 +68,9 @@ export default function CreateCoursePage() {
       return
     }
     setProblems({})
-    setCreating(true)
-
-    try {
-      const slug = generateSlug(form.title)
-
-      // Check if slug already exists
-      const { data: existingCourse, error: lookError } = await inTime(
-        supabase.from('courses').select('id, instructor_id').eq('slug', slug).maybeSingle()
-      )
-      if (lookError) throw lookError
-
-      if (existingCourse) {
-        // Made by the last try, whose answer was lost.
-        if (unanswered.current === slug && existingCourse.instructor_id === user.id) {
-          setCreated(true)
-          router.push(`/instructor/courses/${slug}`)
-          return
-        }
-        setProblems({ title: TITLE_TAKEN })
-        return
-      }
-
-      // Institution instructors author PROPRIETARY courses: stamp the
-      // owning institution so tenancy rules scope visibility to its
-      // members and cohorts. Independent instructors stay public (null).
-      const memberRes = await inTime(authFetch('/api/institutions/my-membership?for=teaching'))
-      // 404: not in an organisation. Anything else is not an answer, and an
-      // organisation's course must not be made public because the connection dropped.
-      if (!memberRes.ok && memberRes.status !== 404) {
-        setFailed('Not created. We could not check your organisation. Check your connection, then try again.')
-        return
-      }
-      const institutionId: string | null = memberRes.ok ? (await memberRes.json()).institution_id : null
-
-      // Create the course
-      unanswered.current = slug
-      const { error: insertError } = await inTime(
-        supabase
-          .from('courses')
-          .insert({
-            institution_id: institutionId,
-            title: form.title,
-            slug: slug,
-            description: form.description,
-            difficulty_level: checked.data.difficulty_level,
-            category: form.category,
-            cover_image_url: form.cover_image_url || null,
-            intro_video_url: form.intro_video_url || null,
-            is_free: form.is_free,
-            price: form.is_free ? 0 : form.price,
-            instructor_id: user.id,
-            status: 'draft'
-          })
-          .select('id')
-          .single()
-      )
-
-      if (insertError) {
-        // Somebody else's, which this person may not see.
-        if (insertError.code === '23505') {
-          unanswered.current = null
-          setProblems({ title: TITLE_TAKEN })
-          return
-        }
-        throw insertError
-      }
-
-      setCreated(true)
-      router.push(`/instructor/courses/${slug}`)
-    } catch (err) {
-      console.error('Error creating course:', err)
-      setFailed('Not created yet. What you typed is still here. Check your connection, then try again.')
-    } finally {
-      setCreating(false)
-    }
+    // Opened when all of it is there. With something typed meanwhile, this page stays.
+    if ((await work.save()) === 'saved') router.push(`/instructor/courses/${work.row!.slug}`)
+    else if (work.fault && work.fault.where in work.form) setProblems({ [work.fault.where]: work.fault.message })
   }
 
   if (loading) {
@@ -153,7 +79,7 @@ export default function CreateCoursePage() {
     )
   }
 
-  if (!user) {
+  if (!user || !work) {
     return null
   }
 
@@ -161,8 +87,8 @@ export default function CreateCoursePage() {
     <div className="min-h-screen bg-gray-50">
       {leaving && (
         <Dialog
-          title="Leave without creating the course?"
-          message="What you typed here is not saved anywhere yet."
+          title={work.row ? 'Leave without saving the rest?' : 'Leave without creating the course?'}
+          message={work.onDevice ? 'What you typed stays on this device, and is offered the next time you create a course here.' : 'What you typed here is not saved yet.'}
           onClose={() => setLeaving(null)}
           actions={[
             { label: 'Leave', onClick: () => { setLeaving(null); leaving() } },
@@ -185,10 +111,20 @@ export default function CreateCoursePage() {
           }}
         >
           <div className="px-4 pb-2 pt-6 sm:px-8 sm:pt-8">
-            <CourseFields form={form} change={change} problems={problems} onUploading={setUploading} />
+            <Recovery work={work} what="course" className="mb-6" tell={(other) => <><p className="font-medium text-gray-900">{other.title}</p><p className="whitespace-pre-line">{other.description}</p></>} />
+            <CourseFields
+              key={work.page}
+              form={work.form}
+              change={(part) => {
+                work.type(part)
+                setProblems((now) => Object.fromEntries(Object.entries(now).filter(([name]) => !(name in part))))
+              }}
+              problems={problems}
+              onUploading={work.uploading}
+            />
           </div>
-          <SaveBar button={<button type="submit" className={mainButton} disabled={creating || uploading}>{creating ? 'Creating...' : 'Create draft'}</button>}>
-            {creating ? '' : uploading ? 'Wait for the picture to finish.' : failed}
+          <SaveBar button={<button type="submit" className={mainButton} disabled={work.busy}>{work.state === 'saving' ? 'Creating...' : work.conflict ? 'Save mine instead' : work.row ? 'Save and go on' : 'Create draft'}</button>}>
+            {work.state === 'saving' ? '' : work.row && work.differs && !work.conflict && work.state === 'saved' ? 'Your course is created. You wrote more since: save it, then go on.' : Object.keys(problems).length > 0 ? null : standing(work as never, { live: false })}
           </SaveBar>
         </form>
       </main>

@@ -39,23 +39,20 @@ export default function FileUploader({
   const [fileUrl, setFileUrl] = useState(currentUrl || '')
   const [fileName, setFileName] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
-  // An upload can take minutes. By then the page may show something else, and
-  // the file of one lesson is not to land in another.
-  const latest = useRef({ here: true, onUpload, onUploading })
+  // An upload can take minutes. What was typed meanwhile stays, so it is given to
+  // the page as it is when the upload ends, also when the page shows something
+  // else by then: the one it was chosen for.
+  const latest = useRef({ onUpload, onUploading })
   useEffect(() => {
-    latest.current = { here: true, onUpload, onUploading }
+    latest.current = { onUpload, onUploading }
   })
-  useEffect(() => () => {
-    latest.current.here = false
-    latest.current.onUploading?.(false)
-  }, [])
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
     try {
       setUploading(true)
-      onUploading?.(true)
+      latest.current.onUploading?.(true)
       setFileName(file.name)
 
       const isCover = folder === COVERS
@@ -96,7 +93,6 @@ export default function FileUploader({
         .from('course-materials')
         .getPublicUrl(filePath)
 
-      if (!latest.current.here) return
       setFileUrl(publicUrl)
       latest.current.onUpload(publicUrl)
     } catch (error) {

@@ -209,6 +209,10 @@ export function answer(db, { method, url, headers, body }) {
   } else {
     // Written to the arrays, so it lasts as long as this process.
     if (method === 'POST') {
+      // An id is there once.
+      if (!params.get('on_conflict') && [body].flat().some((row) => row.id && db[table].some((one) => one.id === row.id))) {
+        return { status: 409, body: { code: '23505', message: `duplicate key value violates unique constraint "${table}_pkey"` } }
+      }
       const columns = params.get('on_conflict')?.split(',')
       const leave = (headers.prefer ?? '').includes('resolution=ignore-duplicates')
       all = [body].flat().flatMap((row) => {

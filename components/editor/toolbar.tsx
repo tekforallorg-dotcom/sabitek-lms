@@ -1,12 +1,12 @@
 'use client'
 import { useEffect, useRef, type ReactNode } from 'react'
-import type { LucideIcon } from 'lucide-react'
+import { ChevronDown, type LucideIcon } from 'lucide-react'
 
 /** The pieces of the text editor's toolbar. */
 
 const ring = 'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-600'
 
-export function Tool({ label, icon: Icon, text, active, disabled, expanded, onPress, className = '' }: {
+export function Tool({ label, icon: Icon, text, active, disabled, expanded, opens, onPress, className = '' }: {
   label: string
   icon?: LucideIcon
   /** Words on the button itself, where a picture alone would not say it. */
@@ -14,6 +14,8 @@ export function Tool({ label, icon: Icon, text, active, disabled, expanded, onPr
   active?: boolean
   disabled?: boolean
   expanded?: boolean
+  /** More comes out from under it. */
+  opens?: boolean
   onPress: () => void
   className?: string
 }) {
@@ -32,6 +34,7 @@ export function Tool({ label, icon: Icon, text, active, disabled, expanded, onPr
     >
       {Icon && <Icon aria-hidden="true" className="h-5 w-5" />}
       {text}
+      {opens && <ChevronDown aria-hidden="true" className={`-ml-1 h-4 w-4 ${expanded ? 'rotate-180' : ''}`} />}
     </button>
   )
 }
