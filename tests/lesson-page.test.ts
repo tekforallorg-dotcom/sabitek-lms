@@ -695,6 +695,28 @@ describe('two people, one after the other, on one computer', () => {
     expect(main().querySelector('[role=alert]')!.textContent).toContain('You are signed out.')
   })
 
+  it('a late result takes away the answers that were sent, and never newer ones', async () => {
+    for (const reopened of [false, true]) {
+      let arrive!: () => void
+      gradeAnswer = () => new Promise((done) => (arrive = () => done(passed())))
+      await reopen()
+      await handIn()
+      const key = kept()[0]
+      expect(JSON.parse(localStorage.getItem(key)!).sent).toBeTruthy()
+      if (reopened) {
+        await reopen()
+        await choose(1, 1)
+      } else {
+        // The same lesson in another tab, which shares this storage.
+        localStorage.setItem(key, JSON.stringify({ answers: { q1: 1, q2: 1 }, version: 'v1' }))
+      }
+      await act(async () => arrive())
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ answers: { q1: 1, q2: 1 }, version: 'v1' })
+      if (reopened) expect(chosen()).toEqual([1, 1])
+      localStorage.clear()
+    }
+  })
+
   it('the same person in another lesson: the result is saved for the lesson it is of, and not shown on this one', async () => {
     let arrive!: () => void
     gradeAnswer = () => new Promise((done) => (arrive = () => done(passed())))

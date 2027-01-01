@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { maySeeCourse } from '@/lib/access/course-open.server'
+import { mayGoOnLearning, maySeeCourse } from '@/lib/access/course-open.server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
@@ -127,6 +127,12 @@ export async function GET(request: NextRequest) {
     if (enrollmentRes.error) throw new Error(enrollmentRes.error.message)
     const isEnrolled = !!enrollmentRes.data
 
+    // Enrolled once, with no current place or purchase. A cohort that is over
+    // still counts, so the lesson page's own rule says whether they may go on.
+    // It throws when it could not be read: that fails the request, like the rest.
+    const unsure = isEnrolled && accessResult.accessType === 'none' && course.instructor_id !== userId
+    const mayGoOn = unsure ? await mayGoOnLearning(userId, course) : true
+
     let completedLessonIds: string[] = []
     let quizLessonIds: string[] = []
     let passedLessonIds: string[] = []
@@ -166,6 +172,7 @@ export async function GET(request: NextRequest) {
       lessons,
       modules,
       isEnrolled,
+      mayGoOn,
       accessResult,
       completedLessonIds,
       quizLessonIds,

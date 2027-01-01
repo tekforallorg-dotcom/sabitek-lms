@@ -361,15 +361,30 @@ describe('the course page says what to do next', () => {
     await see('Sign in to see if it is open to you.')
     expect(page!.text()).not.toContain('Enroll')
   })
-  it('a cohort that is over still lets its people go on, as the server does', async () => {
+  it('a cohort that is over still lets its people go on, and no lesson is opened to find out', async () => {
     await showing('graduate', 'Writing with care')
     await see('Start learning')
     expect(page!.text()).not.toContain('not open to you')
+    expect(asked.filter((path) => path.includes('lesson-data'))).toEqual([])
   })
-  it('when the server cannot say whether they may go on, it is a connection problem and not a no', async () => {
-    instead = (path) => (path.includes('lesson-data') ? Response.json({ error: 'down' }, { status: 500 }) : undefined)
+  it('the course page and the lesson page agree on who may go on', async () => {
+    for (const [who, title, may] of [['graduate', 'Writing with care', true], ['ended', 'Writing with care', false], ['classmate', 'Our own biology', true]] as const) {
+      as(who)
+      const course = courseCalled(title)
+      const { body } = await ask(`/api/learner/course-data?courseSlug=${course.slug}`)
+      const lesson = await ask(`/api/learner/lesson-data?courseSlug=${course.slug}&lessonSlug=${lessonsOf(course)[0].slug}`)
+      const handedOut = (lesson.body.data ?? lesson.body).lessons.some((one: object) => 'content' in one)
+      expect([who, (body.data ?? body).mayGoOn, handedOut]).toEqual([who, may, may])
+    }
+  })
+  it('when it cannot be read whether they may go on, it is a connection problem and not a no', async () => {
+    // Only the read behind that question: who is in which cohort, with its programme.
+    instead = (path) => (path.includes('/cohort_members') && decodeURIComponent(path).includes('cohorts!inner(program_id)') ? Response.json({ message: 'down' }, { status: 500 }) : undefined)
+    as('graduate')
+    expect((await ask(`/api/learner/course-data?courseSlug=${courseCalled('Writing with care').slug}`)).status).toBe(500)
     await showing('graduate', 'Writing with care')
     await see('We could not open this course.')
+    expect(page!.text()).not.toContain('not open to you')
   })
   it('a course for the members of a cohort says so to everybody else, without saying that it is there', async () => {
     await showing('newsolo', 'Our own biology')

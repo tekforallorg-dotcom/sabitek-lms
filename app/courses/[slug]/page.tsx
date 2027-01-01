@@ -162,23 +162,8 @@ function CourseDetail() {
 
       const courseData = data.course
 
-      // Somebody who was enrolled once and has no place now: only the server
-      // knows if they may go on (a cohort that is over still counts), and it says
-      // so by what it hands out of a lesson.
-      let open = true
-      if (user && data.isEnrolled && data.accessResult?.accessType === 'none' && courseData.instructor_id !== user.id) {
-        // The first is never locked behind another.
-        const asked = buildLessonSequence<Lesson>(data.lessons || [], data.modules || [])[0]
-        if (asked) {
-          const lesson = await askServer<{ lessons: { id: string }[] }>(
-            `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(asked.slug)}`
-          )
-          if (mine !== latest.current) return
-          if (lesson.kind === 'failed') return setFailed(true)
-          open = lesson.kind === 'ok' && lesson.data.lessons.some((one) => 'content' in one)
-        }
-      }
-      setMayGoOn(open)
+      // Said by the server: somebody enrolled whose place has ended may not.
+      setMayGoOn(data.mayGoOn !== false)
       setCourse(courseData)
 
       const lessonsData = data.lessons || []

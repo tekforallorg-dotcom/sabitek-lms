@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { QUIZ_CHANGED } from '@/lib/api-refusals'
 import { askServer, inTime, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
-import { keepQuizDraft, openNotesDrafts, quizDraft, type NotesDrafts } from '@/lib/lessons/drafts'
+import { dropSentQuizDraft, keepQuizDraft, openNotesDrafts, quizDraft, type NotesDrafts } from '@/lib/lessons/drafts'
 import { signInPath } from '@/lib/post-auth-redirect'
 import { bothNotes, saveNote, type SavedNote } from '@/lib/lessons/notes'
 import { createSubmissions } from '@/lib/quizzes/submission'
@@ -732,7 +732,7 @@ function LessonViewer() {
         // is somebody else's, or another lesson's. Without a result the answers
         // wait on this computer, as sent, for when they open the lesson again.
         if (reply.status === 200) {
-          keepQuizDraft(user.id, lesson.id, null)
+          dropSentQuizDraft(user.id, lesson.id, submissionId)
           if (reply.body.passed && !isCompleted) await markAsComplete({ quizJustPassed: true })
         }
         return
@@ -753,7 +753,7 @@ function LessonViewer() {
         return
       }
       if (reply.body.code === QUIZ_CHANGED) {
-        keepQuizDraft(user.id, lesson.id, null)
+        dropSentQuizDraft(user.id, lesson.id, submissionId)
         submissions.current.finished()
         setSelectedAnswers({})
         setQuizMessage({ text: CHANGED, retry: false })
@@ -770,7 +770,7 @@ function LessonViewer() {
       const { score, passed, correctAnswers, totalQuestions, results } = reply.body
 
       submissions.current.finished()
-      keepQuizDraft(user.id, lesson.id, null)
+      dropSentQuizDraft(user.id, lesson.id, submissionId)
       saves.current++
       setQuizResults({ score, passed, correctAnswers, totalQuestions, results })
       setQuizSubmitted(true)
