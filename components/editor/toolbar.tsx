@@ -34,7 +34,7 @@ export function Tool({ label, icon: Icon, text, active, disabled, expanded, open
     >
       {Icon && <Icon aria-hidden="true" className="h-5 w-5" />}
       {text}
-      {opens && <ChevronDown aria-hidden="true" className={`-ml-1 h-4 w-4 ${expanded ? 'rotate-180' : ''}`} />}
+      {opens && <ChevronDown aria-hidden="true" className={`-ml-1 h-4 w-4 max-[380px]:hidden ${expanded ? 'rotate-180' : ''}`} />}
     </button>
   )
 }
