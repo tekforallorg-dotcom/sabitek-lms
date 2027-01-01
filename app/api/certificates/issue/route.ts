@@ -3,6 +3,8 @@ import { insertWithFreshNumber } from '@/lib/certificate-number'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
 import { buildLessonSequence } from '@/lib/lesson-gating'
+import { leftToDo } from '@/lib/cohorts/program-progress'
+import { readBestPasses } from '@/lib/quizzes/passes.server'
 import { readQuizzesOfLessons } from '@/lib/quizzes/sanitize'
 
 /**
@@ -104,46 +106,28 @@ async function issue(request: NextRequest): Promise<NextResponse> {
     .not('completed_at', 'is', null)
   if (progressError) throw new Error(progressError.message)
 
-  const completedIds = new Set(progress.map((p) => p.lesson_id))
-  const completedCount = lessonIds.filter((id) => completedIds.has(id)).length
+  const quizzes = await readQuizzesOfLessons(lessonIds)
+  const best = (await readBestPasses([user.id], [...quizzes.keys()])).get(user.id) ?? new Map<string, number>()
+  // The same rule decides the program certificate and the school's figures.
+  const left = leftToDo(lessonIds, new Set(progress.map((p) => p.lesson_id)), quizzes, best)
 
-  if (completedCount < lessonIds.length) {
+  if (left.lessons.length > 0) {
     return NextResponse.json({
       code: 'incomplete_lessons',
-      completed: completedCount,
+      completed: lessonIds.length - left.lessons.length,
       total: lessonIds.length,
     })
   }
-
-  // Every quiz passed? `passed` was decided by the quiz's own pass mark when it
-  // was handed in, and is what opened the lessons after it.
-  const quizzes = await readQuizzesOfLessons(lessonIds)
-  let grade = 100
-
-  if (quizzes.size > 0) {
-    const { data: attempts, error: attemptsError } = await supabaseAdmin
-      .from('quiz_attempts')
-      .select('lesson_id, score_percentage')
-      .eq('user_id', user.id)
-      .in('lesson_id', [...quizzes.keys()])
-      .eq('passed', true)
-    if (attemptsError) throw new Error(attemptsError.message)
-
-    const best = new Map<string, number>()
-    for (const { lesson_id, score_percentage } of attempts) {
-      best.set(lesson_id, Math.max(best.get(lesson_id) ?? 0, score_percentage))
-    }
-
-    if (best.size < quizzes.size) {
-      const { data: modules } = await supabaseAdmin.from('modules').select('id, order_index').eq('course_id', course.id)
-      const outstanding = buildLessonSequence(lessons, modules ?? [])
-        .filter((lesson) => quizzes.has(lesson.id) && !best.has(lesson.id))
-        .map((lesson) => ({ ...quizzes.get(lesson.id)!, lesson_title: lesson.title, lesson_slug: lesson.slug }))
-      return NextResponse.json({ code: 'quizzes_required', outstanding })
-    }
-
-    grade = Math.round([...best.values()].reduce((sum, score) => sum + score, 0) / best.size)
+  if (left.quizzes.length > 0) {
+    const { data: modules } = await supabaseAdmin.from('modules').select('id, order_index').eq('course_id', course.id)
+    const outstanding = buildLessonSequence(lessons, modules ?? [])
+      .filter((lesson) => left.quizzes.includes(lesson.id))
+      .map((lesson) => ({ ...quizzes.get(lesson.id)!, lesson_title: lesson.title, lesson_slug: lesson.slug }))
+    return NextResponse.json({ code: 'quizzes_required', outstanding })
   }
+
+  const scores = [...best.values()]
+  const grade = scores.length > 0 ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : 100
 
   // Issue.
   const now = new Date().toISOString()

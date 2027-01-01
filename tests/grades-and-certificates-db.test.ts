@@ -1,45 +1,16 @@
 /**
- * 20270105_grades_and_certificates.sql in a real Postgres (in memory), on the
- * live tables: their columns, constraints and row rules are read from the
- * schema snapshot, so a live rule the file would break breaks it here.
+ * 20270105_grades_and_certificates.sql on the live database in memory: see
+ * tests/live-schema.ts. A live rule the file would break breaks it here.
  */
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { PGlite } from '@electric-sql/pglite'
+import type { PGlite } from '@electric-sql/pglite'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { liveDatabase, migration } from './live-schema'
 
-const read = (file: string) => readFileSync(join(__dirname, '..', 'supabase', file), 'utf8').replace(/\r\n/g, '\n')
-const snapshot = read('schema/schema_snapshot.sql')
-const FILE = read('migrations/20270105_grades_and_certificates.sql')
-const UNDO = read('migrations/20270105_grades_and_certificates_rollback.sql')
-
-const LIVE = ['users', 'courses', 'lessons', 'programs', 'certificates', 'quiz_attempts', 'quizzes', 'lesson_notes']
-const RULED = ['certificates', 'quiz_attempts', 'quizzes', 'lesson_notes']
-const every = (pattern: RegExp) => [...snapshot.matchAll(pattern)].map((found) => found[0])
-
-/** The tables as they are live. Links to tables that are not here are left out. */
-const liveSchema = () => {
-  const named = LIVE.join('|')
-  return [
-    `create role anon; create role authenticated; create role service_role bypassrls;
-     create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;
-     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('app.uid', true), '')::uuid $$;
-     create function uuid_generate_v4() returns uuid language sql as $$ select gen_random_uuid() $$;`,
-    ...every(/^create type public\.\w+ as enum \([^]*?\);/gm),
-    ...LIVE.flatMap((table) => every(new RegExp(`^create table public\\.${table} \\([^]*?^\\);`, 'gm'))),
-    ...every(new RegExp(`^alter table public\\.(?:${named}) add constraint \\w+ (?:PRIMARY KEY|UNIQUE|CHECK)[^]*?;$`, 'gm')),
-    ...every(new RegExp(`^alter table public\\.(?:${named}) add constraint \\w+ FOREIGN KEY \\(\\w+\\) REFERENCES (?:${named})\\([^]*?;$`, 'gm')),
-    `create function can_manage_lesson_quiz(p_lesson uuid, p_user uuid) returns boolean language sql stable security definer as $$
-       select exists (select 1 from public.lessons l join public.courses c on c.id = l.course_id where l.id = p_lesson and c.instructor_id = p_user) $$;`,
-    ...every(new RegExp(`^create policy [^;]*? on public\\.(?:${RULED.join('|')}) as [^]*?;$`, 'gm')),
-    ...RULED.map((table) => `alter table public.${table} enable row level security;`),
-    `grant select on all tables in schema public to anon, authenticated;
-     grant all on all tables in schema public to service_role;`,
-  ].join('\n')
-}
+const FILE = migration('20270105_grades_and_certificates.sql')
+const UNDO = migration('20270105_grades_and_certificates_rollback.sql')
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-const [PUPIL, OTHER, TEACHER, COURSE, LESSON, PROGRAM] = [1, 2, 3, 10, 20, 30].map(id)
+const [PUPIL, OTHER, TEACHER, COURSE, LESSON, PROGRAM, SCHOOL] = [1, 2, 3, 10, 20, 30, 40].map(id)
 const KEY = { correct_answer: 2, explanation: 'Because' }
 const MARKED = [
   { question_id: 'q1', selected_answer: 0, is_correct: false },
@@ -72,27 +43,17 @@ const certificate = (number: string, more: { program?: string; course?: string; 
     [more.user ?? PUPIL, more.program ? 'program' : 'course', more.course ?? null, more.program ?? null, number]
   )
 
-/** A row with something in every column that must have it. */
-async function add(table: string, row: Record<string, unknown>) {
-  const needed = await run(
-    `select column_name, udt_name from information_schema.columns
-      where table_schema = 'public' and table_name = $1 and is_nullable = 'NO' and column_default is null`,
-    [table]
-  )
-  const filler = ({ column_name, udt_name }: Record<string, string>) =>
-    udt_name === 'uuid' ? TEACHER : udt_name.startsWith('int') ? 1 : column_name
-  const full = { ...Object.fromEntries(needed.map((c) => [c.column_name, filler(c)])), ...row }
-  const places = Object.keys(full).map((_, i) => `$${i + 1}`)
-  await run(`insert into ${table} (${Object.keys(full).join()}) values (${places.join()})`, Object.values(full))
-}
-
 beforeEach(async () => {
-  pg = new PGlite()
-  await pg.exec(liveSchema())
-  for (const user of [PUPIL, OTHER, TEACHER]) await add('users', { id: user, email: `${user}@school.test` })
-  await add('courses', { id: COURSE, instructor_id: TEACHER, slug: 'maths' })
-  await add('lessons', { id: LESSON, course_id: COURSE })
-  await add('programs', { id: PROGRAM, slug: 'p' })
+  pg = await liveDatabase('20270105')
+  for (const user of [PUPIL, OTHER, TEACHER]) {
+    const email = `${user}@school.test`
+    await run(`insert into signup_passes (email, user_id, purpose, expires_at) values ($1, $2, 'institution_application', now() + interval '1 minute')`, [email, user])
+    await run('insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, $3)', [user, email, { full_name: 'Somebody' }])
+  }
+  await run(`insert into courses (id, title, slug, instructor_id) values ($1, 'Maths', 'maths', $2)`, [COURSE, TEACHER])
+  await run(`insert into lessons (id, course_id, title, slug, lesson_order, content_type) values ($1, $2, 'One', 'one', 1, 'text')`, [LESSON, COURSE])
+  await run(`insert into institutions (id, name, slug, type, contact_email, created_by) values ($1, 'Hilltop', 'hilltop', 'school', 'office@school.test', $2)`, [SCHOOL, TEACHER])
+  await run(`insert into programs (id, institution_id, name, slug, created_by) values ($1, $2, 'Science', 'science', $3)`, [PROGRAM, SCHOOL, TEACHER])
 }, 60_000)
 
 it('the live tables came with their own rules', async () => {
@@ -132,7 +93,7 @@ describe('answer keys', () => {
   })
 
   it('cannot be read from the quiz itself by a pupil', async () => {
-    await add('quizzes', { lesson_id: LESSON, title: 'Check', questions: [{ question: 'Q', ...KEY }] })
+    await run(`insert into quizzes (lesson_id, title, questions) values ($1, 'Check', $2)`, [LESSON, JSON.stringify([{ question: 'Q', ...KEY }])])
     expect(await as('authenticated', PUPIL, 'select * from quizzes')).toEqual([])
     expect(await as('anon', '', 'select * from quizzes')).toEqual([])
     expect(await as('authenticated', TEACHER, 'select * from quizzes')).toHaveLength(1)
@@ -156,13 +117,14 @@ describe('a program certificate', () => {
     await expect(certificate('FOUR', { course: COURSE, user: OTHER })).rejects.toThrow('certificates_certificate_number_key')
   })
 
-  it('with two alike already there, the file stops and changes nothing', async () => {
+  it('with two alike already there, the last step stops, and the keys are gone all the same', async () => {
     await certificate('ONE', { program: PROGRAM })
     await certificate('TWO', { program: PROGRAM })
     await attempt(false, WITH_KEY)
     await expect(pg.exec(FILE)).rejects.toThrow('certificates_one_per_program')
     await pg.exec('rollback')
-    expect((await run('select answers from quiz_attempts'))[0].answers).toEqual(WITH_KEY)
+    expect((await run('select answers from quiz_attempts'))[0].answers).toEqual(MARKED)
+    expect(await run(`select 1 from information_schema.columns where column_name = 'completion_emailed_at'`)).toEqual([])
   })
 })
 
@@ -174,4 +136,12 @@ it('can be undone, and run again', async () => {
   await pg.exec(UNDO)
   await pg.exec(FILE)
   expect(await attempt(false, WITH_KEY)).toEqual(MARKED)
+})
+
+it('goes with the points file, whichever is run first', async () => {
+  const points = migration('20270105_faster_and_setup.sql')
+  for (const file of [FILE, points, FILE]) await pg.exec(file)
+  expect(await attempt(false, WITH_KEY)).toEqual(MARKED)
+  expect(await attempt(true, WITH_KEY)).toEqual(WITH_KEY)
+  expect((await run('select source from xp_events where user_id = $1', [PUPIL])).map((row) => row.source)).toEqual(['quiz_pass'])
 })

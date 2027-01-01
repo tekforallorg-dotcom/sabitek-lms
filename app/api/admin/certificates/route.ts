@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireSuperAdmin } from '@/lib/api-auth'
 
+/** What it was given for. A program certificate has a program and no course. */
+function awardedFor(cert: { kind: string; course: { title: string } | null; program: { name: string } | null }): string {
+  return cert.kind === 'program' ? cert.program?.name || 'Unknown Program' : cert.course?.title || 'Unknown Course'
+}
+
 export async function GET(request: NextRequest) {
   try {
     const auth = await requireSuperAdmin(request)
@@ -31,6 +36,10 @@ export async function GET(request: NextRequest) {
         completion_date,
         grade_percentage,
         certificate_url,
+        kind,
+        program:program_id (
+          name
+        ),
         user:user_id (
           full_name,
           email
@@ -84,13 +93,12 @@ export async function GET(request: NextRequest) {
       // Format response
       const formattedCertificates = certificates.map(cert => {
         const user = Array.isArray(cert.user) ? cert.user[0] : cert.user
-        const course = Array.isArray(cert.course) ? cert.course[0] : cert.course
         
         return {
           ...cert,
           user_name: user?.full_name || 'Unknown',
           user_email: user?.email || '',
-          course_title: course?.title || 'Unknown Course',
+          course_title: awardedFor(cert),
         }
       })
 
@@ -114,13 +122,12 @@ export async function GET(request: NextRequest) {
       // Format response
       const formattedCertificates = certificates?.map(cert => {
         const user = Array.isArray(cert.user) ? cert.user[0] : cert.user
-        const course = Array.isArray(cert.course) ? cert.course[0] : cert.course
         
         return {
           ...cert,
           user_name: user?.full_name || 'Unknown',
           user_email: user?.email || '',
-          course_title: course?.title || 'Unknown Course',
+          course_title: awardedFor(cert),
         }
       }) || []
 

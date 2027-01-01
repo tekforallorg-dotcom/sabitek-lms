@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildLessonSequence, computeLockMap } from '@/lib/lesson-gating'
 import { LESSON_BODY_FIELDS, LESSON_OUTLINE_COLUMNS, stripLessonBody } from '@/lib/access/lesson-payload'
 import { rememberReturnPath, safeReturnPath, takeReturnPath } from '@/lib/post-auth-redirect'
-import { memberKey, programProgress } from '@/lib/cohorts/program-progress'
+import { leftToDo, memberKey, programProgress } from '@/lib/cohorts/program-progress'
 import { orderAfterAll } from '@/lib/lessons/module-quiz'
 
 const lesson = (id: string, moduleId: string, order: number, type = 'youtube') => ({
@@ -149,6 +149,11 @@ describe('cohort progress', () => {
   it('averages across the required courses, counting an unstarted one as 0', () => {
     expect(programProgress([course('c1', 2), course('c2', 2)], done)).toEqual({ progress: 75, finished: false, needed: 2, done: 1 })
     expect(programProgress([course('c1', 2), course('c2', 2), course('c3', 1)], done).progress).toBe(50)
+  })
+
+  it('leaves a quiz to pass in a completed lesson, and names a lesson not completed once', () => {
+    const quizzes = new Set(['a', 'b', 'c'])
+    expect(leftToDo(['a', 'b', 'c', 'd'], new Set(['a', 'b', 'd']), quizzes, new Set(['a']))).toEqual({ lessons: ['c'], quizzes: ['b'] })
   })
 
   it('is finished with the required courses, whatever is left of the optional ones', () => {

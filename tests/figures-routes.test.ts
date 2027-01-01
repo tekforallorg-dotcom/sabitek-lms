@@ -10,6 +10,7 @@ vi.mock('@/lib/request-identity.server', () => ({ callers: { resolve: async () =
 import { GET as reports } from '@/app/api/institutions/[id]/reports/route'
 import { GET as analytics } from '@/app/api/admin/analytics/route'
 import { GET as stats } from '@/app/api/admin/stats/route'
+import { GET as adminCertificates } from '@/app/api/admin/certificates/route'
 import { GET as metrics } from '@/app/api/admin/metrics/route'
 import { GET as cohort } from '@/app/api/cohorts/[id]/route'
 import { GET as cohortMembers } from '@/app/api/cohorts/[id]/members/route'
@@ -232,6 +233,17 @@ describe('the organisation report', () => {
       expect((await inA()).totals).toMatchObject({ completions: 0, avg_progress: 0 })
     })
 
+    it('a quiz added to a finished lesson has to be passed before anybody is complete', async () => {
+      school({
+        user_progress: [completed(61, COURSE.a), completed(62, COURSE.a)],
+        quizzes: [{ id: uuid(80), lesson_id: uuid(62), questions: [{ question: 'Q' }] }],
+        quiz_attempts: [{ id: uuid(81), user_id: PUPIL, lesson_id: uuid(62), passed: false, score_percentage: 50 }],
+      })
+      expect(await inA()).toMatchObject({ totals: { completions: 0, avg_progress: 50 }, a: { completed: 0 } })
+      fake.tables.quiz_attempts.push({ id: uuid(82), user_id: PUPIL, lesson_id: uuid(62), passed: true, score_percentage: 60 })
+      expect((await inA()).totals).toMatchObject({ completions: 1, avg_progress: 100 })
+    })
+
     it('with no required course nobody is complete, and the page is told why', async () => {
       school({
         user_progress: [completed(61, COURSE.a), completed(62, COURSE.a)],
@@ -360,6 +372,18 @@ describe('the admin routes', () => {
     expect(await status()).toBe(403)
     fake.userId = null
     expect(await status()).toBe(401)
+  })
+
+  it('certificates: a program award has the name of its program, searched for or not', async () => {
+    const row = { course: null, program: null, revoked_at: null, issued_at: daysAgo(1), user: { full_name: 'Ada', email: 'ada@example.com' } }
+    fake.tables.certificates = [
+      { ...row, id: uuid(20), certificate_number: 'CERT-1', kind: 'program', program: { name: 'Digital skills' }, grade_percentage: null },
+      { ...row, id: uuid(21), certificate_number: 'SABITEK-1', kind: 'course', course: { title: 'Maths' }, grade_percentage: 65, issued_at: daysAgo(2) },
+    ]
+    for (const query of ['', '?search=ada']) {
+      const { certificates } = await (await adminCertificates(ask(`/api/admin/certificates${query}`))).json()
+      expect(certificates.map((one: { course_title: string }) => one.course_title)).toEqual(['Digital skills', 'Maths'])
+    }
   })
 
   it('analytics: active users are among the users counted', async () => {

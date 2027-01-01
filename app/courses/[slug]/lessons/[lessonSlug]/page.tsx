@@ -9,7 +9,7 @@ import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
 import { QUIZ_CHANGED } from '@/lib/api-refusals'
 import { askServer, inTime, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
-import { keepNotesDraft, keepQuizDraft, notesDraft, quizDraft } from '@/lib/lessons/drafts'
+import { keepQuizDraft, openNotesDrafts, quizDraft, type NotesDrafts } from '@/lib/lessons/drafts'
 import { signInPath } from '@/lib/post-auth-redirect'
 import { bothNotes, saveNote, type SavedNote } from '@/lib/lessons/notes'
 import { createSubmissions } from '@/lib/quizzes/submission'
@@ -243,6 +243,8 @@ export default function LessonViewerPage() {
   const savedNote = useRef<SavedNote | null>(null)
   // What is in the notes box and not saved yet. A refresh must not replace it.
   const unsavedNotes = useRef<string | null>(null)
+  // Where this tab keeps them meanwhile, for the lesson on screen.
+  const notesDrafts = useRef<NotesDrafts | null>(null)
   // The box was filled from this computer: typed before, never saved.
   const [notesKept, setNotesKept] = useState(false)
 
@@ -393,6 +395,9 @@ export default function LessonViewerPage() {
       if (quiet && saves.current !== savesBefore) return
 
       const data = reply.body.data || reply.body
+      const openedId = data.lessons?.find((l: { slug: string }) => l.slug === params.lessonSlug)?.id
+      const drafts = !quiet && openedId ? await openNotesDrafts(user.id, openedId) : null
+      if (askingFor.current !== wanted) return
 
       const courseData = data.course
       setCourse(courseData)
@@ -465,14 +470,15 @@ export default function LessonViewerPage() {
       const saved = data.notes?.content ?? ''
       if (!quiet) {
         savedNote.current = data.notes ?? null
-        const kept = notesDraft(user.id, currentLesson.id)
-        if (!kept || kept.trim() === saved.trim()) {
+        notesDrafts.current = drafts
+        const kept = drafts?.found
+        if (!kept || kept.text.trim() === saved.trim()) {
           // Saved after all: only word of it was lost.
-          keepNotesDraft(user.id, currentLesson.id, null)
+          drafts?.keep(null)
         } else {
           // Typed here and never saved, and the note may have been changed elsewhere since.
-          unsavedNotes.current = bothNotes('', saved, kept)
-          setNotesMerged(unsavedNotes.current !== kept)
+          unsavedNotes.current = bothNotes(kept.seen?.content ?? '', saved, kept.text)
+          setNotesMerged(unsavedNotes.current !== kept.text)
         }
         setNotesKept(unsavedNotes.current !== null)
         setNotesContent(unsavedNotes.current ?? saved)
@@ -690,13 +696,14 @@ export default function LessonViewerPage() {
     setNotesSaved(false)
     setNotesMerged(false)
     const shown = shownFor.current
+    const drafts = notesDrafts.current
     try {
       const result = await inTime((signal) =>
         saveNote(supabase, { userId: user.id, lessonId: lesson.id, text: typed, seen: savedNote.current, signal })
       )
       if ('error' in result) throw result.error
       // Whatever was typed while this was being saved is still only here.
-      if (notesDraft(user.id, lesson.id) === typed) keepNotesDraft(user.id, lesson.id, null)
+      if (drafts?.read()?.text === typed) drafts.keep(null)
       // Another lesson was opened meanwhile: this note is saved, and not for that page.
       if (shownFor.current !== shown) return
 
@@ -713,6 +720,8 @@ export default function LessonViewerPage() {
           : bothNotes(typed, result.note.content, box)
         setNotesContent(unsavedNotes.current)
       }
+      // From here on it is written from what was just saved.
+      if (unsavedNotes.current !== null) drafts?.keep({ text: unsavedNotes.current, seen: result.note })
       setNotesMerged(result.merged)
       setNotesKept(false)
       setNotesSaved(true)
@@ -1446,7 +1455,7 @@ export default function LessonViewerPage() {
                       value={notesContent}
                       onChange={(e) => {
                         unsavedNotes.current = e.target.value
-                        if (user && lesson) keepNotesDraft(user.id, lesson.id, e.target.value)
+                        notesDrafts.current?.keep({ text: e.target.value, seen: savedNote.current })
                         setNotesContent(e.target.value)
                       }}
                       placeholder="Take notes while learning..."
