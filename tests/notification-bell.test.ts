@@ -5,7 +5,7 @@ import { renderPage, type Drawn } from './render-page'
 /** The bell as it is drawn, with a database that answers when the test lets it. */
 interface Notice { id: string; user_id: string; type: string; title: string; body: string | null; href: string | null; read_at: string | null; created_at: string }
 interface Asked {
-  kind: 'read' | 'write'
+  kind: 'read' | 'write' | 'count'
   columns: string
   filters: string[]
   limit: number | null
@@ -28,15 +28,15 @@ vi.mock('@/lib/supabase', () => ({
     from: () => {
       const asked: Asked = { kind: 'read', columns: '', filters: [], limit: null, answer: () => {}, fail: () => {}, lose: () => {} }
       const query: Record<string, unknown> = {
-        select: (columns: string) => ((asked.columns = columns), query),
+        select: (columns: string, options?: { count?: string; head?: boolean }) => ((asked.columns = columns), options?.count === 'exact' && options.head && (asked.kind = 'count'), query),
         update: (row: unknown) => ((asked.kind = 'write'), (asked.columns = JSON.stringify(row)), query),
         limit: (n: number) => ((asked.limit = n), query),
         order: () => query,
         then: (...then: [(a: unknown) => unknown, (e: unknown) => unknown]) => {
           tab.asked.push(asked)
           return new Promise((resolve, reject) => {
-            asked.answer = (data) => resolve({ data, error: null })
-            asked.fail = () => resolve({ data: null, error: { message: 'timeout' } })
+            asked.answer = (data) => resolve(asked.kind === 'count' ? { data: null, count: data, error: null } : { data, count: null, error: null })
+            asked.fail = () => resolve({ data: null, count: null, error: { message: 'timeout' } })
             asked.lose = () => reject(new TypeError('no connection'))
           }).then(...then)
         },
@@ -75,10 +75,10 @@ const next = async (): Promise<Asked> => {
 const bell = () => page.all().find((n) => String(n.props['aria-label']).startsWith('Notifications'))!
 const rowOf = (words: string): Drawn => page.all().find((n) => (n.type === 'button' || n.type === 'a') && page.textOf(n).includes(words))!
 const click = (one: Drawn) => one.props.onClick!()
-const openWith = async (notices: Notice[]) => {
+const openWith = async (notices: Notice[], unread = notices.filter((n) => !n.read_at).length) => {
   signIn('amina')
   page = renderPage(createElement(NotificationBell))
-  ;(await next()).answer(notices)
+  ;(await next()).answer(unread)
   click(bell())
   ;(await next()).answer(notices)
   await settle()
@@ -134,13 +134,96 @@ describe('an instructor’s message', () => {
   })
 })
 
+describe('the number on the bell, with 20 that are not read', () => {
+  const all = Array.from({ length: 20 }, (_, i) => notice(i, { read_at: null }))
+  const says = () => [bell().props['aria-label'], page.textOf(bell())]
+  const older = async () => {
+    page.press('Show older')
+    ;(await next()).answer(all.slice(15))
+    await shows('Course 19')
+  }
+
+  it('counts all of them, and goes down by one for each that is read, older ones too', async () => {
+    await openWith(all.slice(0, 16), 20)
+    expect(says()).toEqual(['Notifications, 20 unread', '9+'])
+    await older()
+    expect(says()).toEqual(['Notifications, 20 unread', '9+'])
+    for (const [read, left] of [[19, 19], [0, 18], [17, 17]]) {
+      click(rowOf(`Course ${read}`))
+      ;(await next()).answer(null)
+      await settle()
+      expect(says()).toEqual([`Notifications, ${left} unread`, '9+'])
+    }
+    // Opened once more: nothing is counted, or taken off, twice.
+    click(bell())
+    await settle()
+    click(bell())
+    ;(await next()).answer(all.slice(0, 16).map((n) => (n.id === 'n0' ? { ...n, read_at: 'now' } : n)))
+    await settle()
+    expect(says()[0]).toBe('Notifications, 17 unread')
+  })
+
+  it('is gone after "Mark all read", also for those not shown, and back when that failed', async () => {
+    await openWith(all.slice(0, 16), 20)
+    page.press('Mark all read')
+    const write = await next()
+    expect(write.filters).toEqual(['eq user_id amina', 'is read_at null'])
+    await settle()
+    expect(says()).toEqual(['Notifications', ''])
+    write.fail()
+    await settle()
+    expect(says()).toEqual(['Notifications, 20 unread', '9+'])
+  })
+
+  it('can mark as read the ones further down when all that are shown are read', async () => {
+    await openWith([...all.slice(0, 15).map((n) => ({ ...n, read_at: 'now' })), all[15]], 5)
+    expect(says()).toEqual(['Notifications, 5 unread', '5'])
+    page.press('Mark all read')
+    expect((await next()).filters).toEqual(['eq user_id amina', 'is read_at null'])
+    await settle()
+    expect(says()).toEqual(['Notifications', ''])
+  })
+
+  it('is right when the count comes after one has been read, and is at least what can be seen without it', async () => {
+    signIn('amina')
+    page = renderPage(createElement(NotificationBell))
+    const count = await next()
+    click(bell())
+    ;(await next()).answer(all.slice(0, 16))
+    await settle()
+    expect(says()[0]).toBe('Notifications, 15 unread')
+    click(rowOf('Course 3'))
+    ;(await next()).answer(null)
+    await settle()
+    expect(says()[0]).toBe('Notifications, 14 unread')
+    count.answer(20)
+    await settle()
+    expect(says()[0]).toBe('Notifications, 19 unread')
+  })
+
+  it('stays gone when the count comes after "Mark all read"', async () => {
+    signIn('amina')
+    page = renderPage(createElement(NotificationBell))
+    const count = await next()
+    click(bell())
+    ;(await next()).answer(all.slice(0, 16))
+    await settle()
+    page.press('Mark all read')
+    ;(await next()).answer(null)
+    count.answer(20)
+    await settle()
+    expect(says()).toEqual(['Notifications', ''])
+  })
+})
+
 describe('what it asks for', () => {
   it('asks for one small thing before it is opened, and for no text', async () => {
     signIn('amina')
     page = renderPage(createElement(NotificationBell))
     await settle()
     expect(tab.asked).toHaveLength(1)
-    expect(tab.asked[0].columns).not.toMatch(/body|\*/)
+    // A count, and not one row.
+    expect([tab.asked[0].kind, tab.asked[0].filters]).toEqual(['count', ['eq user_id amina', 'is read_at null']])
   })
 
   it('shows older ones, after the last that is shown, until there are no more', async () => {
@@ -206,7 +289,7 @@ describe('on a shared computer', () => {
     const hers = await next()
     signIn('bola')
     const his = await next()
-    expect(his.filters).toEqual(['eq user_id bola'])
+    expect([his.kind, his.filters]).toEqual(['count', ['eq user_id bola', 'is read_at null']])
     click(bell())
     const list = await next()
     hers.answer([notice(20, { title: 'Announcement: Secret 20', read_at: null })])

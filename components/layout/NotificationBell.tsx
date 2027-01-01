@@ -77,7 +77,8 @@ export default function NotificationBell() {
 
 function BellOf({ userId }: { userId: string }) {
   const [open, setOpen] = useState(false)
-  const [unread, setUnread] = useState(0)
+  /** All of this person's that are not read, shown here or not, as the database counts them. Null when that is not known. */
+  const [counted, setCounted] = useState<number | null>(null)
   /** Null until they have been read. They are read when the bell is opened. */
   const [items, setItems] = useState<Notification[] | null>(null)
   const [state, setState] = useState<'reading' | 'ready' | 'failed'>('reading')
@@ -88,26 +89,30 @@ function BellOf({ userId }: { userId: string }) {
   const bell = useRef<HTMLButtonElement>(null)
   // Goes up with every reading and when this person leaves: an answer to an earlier one is dropped.
   const turn = useRef(0)
+  /** Read here before the count came: it was asked for first, and has them in it. */
+  const readBefore = useRef(0)
+  // One that came after the count is among the ones shown. Never fewer than can be seen.
+  const unread = Math.max(counted ?? 0, items?.filter((n) => !n.read_at).length ?? 0)
 
   useEffect(() => {
     const turns = turn
-    const mine = ++turns.current
-    // For the number on the bell. The texts can be long, and wait until somebody wants them.
+    let gone = false
+    // Only the number, for the bell. The notices wait until somebody wants them.
     supabase
       .from('notifications')
-      .select('id, user_id, read_at')
+      .select('id', { count: 'exact', head: true })
       .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(PAGE)
+      .is('read_at', null)
       .then(
-        ({ data }) => {
-          if (mine === turns.current && data) setUnread(data.filter((n) => n.user_id === userId && !n.read_at).length)
+        ({ count, error }) => {
+          if (!gone && !error && count !== null) setCounted(Math.max(0, count - readBefore.current))
         },
         () => {
           // No number, and nothing said: the bell still opens.
         }
       )
     return () => {
+      gone = true
       turns.current++
     }
   }, [userId])
@@ -142,7 +147,6 @@ function BellOf({ userId }: { userId: string }) {
         return setState('failed')
       }
       const shown = rows.slice(0, PAGE)
-      if (!last) setUnread(shown.filter((n) => !n.read_at).length)
       setItems((now) => (last ? [...(now ?? []), ...shown] : shown))
       setOlder(rows.length > PAGE ? 'some' : 'none')
       setState('ready')
@@ -175,11 +179,19 @@ function BellOf({ userId }: { userId: string }) {
   /** Shown as read at once, and as unread again when it could not be written down. */
   const markRead = async (one: Notification | 'all') => {
     const ids = new Set((one === 'all' ? (items ?? []) : [one]).filter((n) => !n.read_at).map((n) => n.id))
-    if (ids.size === 0) return
+    // Of "all", some can be further down than is shown.
+    if (ids.size === 0 && (one !== 'all' || unread === 0)) return
     const put = (read_at: string | null) => setItems((now) => now && now.map((n) => (ids.has(n.id) ? { ...n, read_at } : n)))
     const at = new Date().toISOString()
     put(at)
-    setUnread((n) => Math.max(0, n - ids.size))
+    const [countedThen, readThen] = [counted, readBefore.current]
+    if (one === 'all') {
+      readBefore.current = Infinity
+      setCounted((n) => n && 0)
+    } else {
+      readBefore.current++
+      setCounted((n) => n && n - 1)
+    }
     const mine = supabase.from('notifications').update({ read_at: at }).eq('user_id', userId)
     // "All" is the older ones as well, shown or not.
     const { error } = await (one === 'all' ? mine.is('read_at', null) : mine.eq('id', one.id)).then(
@@ -188,7 +200,13 @@ function BellOf({ userId }: { userId: string }) {
     )
     if (error) {
       put(null)
-      setUnread((n) => n + ids.size)
+      if (one === 'all') {
+        readBefore.current = readThen
+        setCounted(countedThen)
+      } else {
+        readBefore.current--
+        setCounted((n) => (n === null ? n : n + 1))
+      }
     }
   }
 
