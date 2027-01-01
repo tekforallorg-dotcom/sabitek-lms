@@ -1,21 +1,16 @@
 import Link from 'next/link'
-import { Eye } from 'lucide-react'
+import { plainLink } from '@/adaptive/ui/parts'
 
-/** Says all the time that this is a teacher looking, and not a pupil working. */
+/** Says all the time that this is an instructor looking, and not a learner working. */
 export default function PreviewBanner({ slug }: { slug: string }) {
   return (
-    <div role="status" className="border-b border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2">
-        <p className="flex min-w-0 flex-1 items-start gap-2">
-          <Eye className="mt-1 h-4 w-4 flex-shrink-0" aria-hidden="true" />
-          <span>
-            <span className="font-medium">Preview.</span> Your class sees the course like this. They open the lessons
-            one after another; here you can open any of them. Nothing you do here is saved.
-          </span>
+    <div role="status" className="border-b border-gray-200 bg-white">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 px-4 py-2 text-base text-gray-600 sm:px-6 lg:px-8">
+        <p className="min-w-0 flex-1 basis-80 py-2">
+          <span className="font-medium text-gray-900">Preview.</span> Learners see the course like this, and open its lessons one after another. You can
+          open any of them. Nothing you do here is saved.
         </p>
-        <Link href={`/instructor/courses/${slug}`} className="inline-flex min-h-11 items-center font-medium underline underline-offset-4">
-          Back to editing
-        </Link>
+        <Link href={`/instructor/courses/${slug}`} className={plainLink}>Back to editing</Link>
       </div>
     </div>
   )

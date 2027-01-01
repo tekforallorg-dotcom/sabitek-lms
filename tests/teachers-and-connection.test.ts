@@ -295,8 +295,92 @@ describe('where a pupil goes on', () => {
     // The second module is open, and the first is not.
     expect(page!.text()).toContain(lessons[6].title)
     expect(page!.text()).not.toContain(lessons[0].title)
-    page!.press('Continue lesson')
+    page!.press('Continue learning')
     expect(here.went).toEqual([`/courses/${course.slug}/lessons/${lessons[5].slug}`])
+  })
+})
+
+describe('the course page says what to do next', () => {
+  const showing = async (who: string, title: string) => {
+    as(who)
+    here.params = { slug: courseCalled(title).slug }
+    await open(import('@/app/courses/[slug]/page'))
+  }
+  it('a visitor is asked to enroll, and sees no lesson names to open', async () => {
+    await showing('newsolo', 'AI for Beginners: Understanding Artificial Intelligence')
+    await see('This course has 13 lessons.')
+    page!.button('Enroll')
+    expect(page!.text()).not.toContain('Finding names and places')
+    page!.press('Enroll')
+    await see('Start learning')
+    expect(db.course_enrollments.filter((one) => one.user_id === people.newsolo.id)).toHaveLength(1)
+  })
+  it('part way, and a locked lesson names the one before it', async () => {
+    await showing('at3', 'AI for Beginners: Understanding Artificial Intelligence')
+    await see('You’ve finished 3 of 13 lessons.')
+    const row = page!.all().find((n) => n.type === 'button' && page!.textOf(n).includes('Foundations: quiz'))!
+    row.props.onClick!()
+    await see('Finish “Natural Language Processing (NLP) - How AI Understands Human Language” to open this lesson.')
+    expect(here.went).toEqual([])
+  })
+  it('all done: the certificate is asked for here', async () => {
+    await showing('at13', 'AI for Beginners: Understanding Artificial Intelligence')
+    await see('You’ve finished all 13 lessons.')
+    page!.button('Get certificate')
+  })
+  it('a quiz added since comes before the certificate, and the one they have is still there', async () => {
+    const course = courseCalled('AI for Beginners: Understanding Artificial Intelligence')
+    await showing('lateQuiz', course.title)
+    await see('All lessons completed. One quiz remains.')
+    expect(page!.text()).toContain('Next: the quiz in “Natural Language Processing')
+    expect(page!.text()).not.toMatch(/Get certificate|View certificate/)
+    expect(page!.text()).toContain('Quiz to pass')
+    page!.close()
+    db.certificates.push({ id: 'theirs', user_id: people.lateQuiz.id, course_id: course.id } as unknown as Row)
+    await showing('lateQuiz', course.title)
+    await see('View certificate')
+    expect(page!.text()).not.toContain('Get certificate')
+    page!.press('View certificate')
+    expect(here.went).toEqual(['/certificates/theirs'])
+  })
+  it('offers nothing the server refuses: paid, and a place that has ended', async () => {
+    await showing('newsolo', 'Writing with care')
+    await see('This is a paid course.')
+    expect(page!.text()).not.toContain('Enroll')
+    expect(links()).toContain('/support')
+    page!.press('See your courses')
+    expect(here.went).toEqual(['/dashboard'])
+    page!.close()
+    await showing('ended', 'Writing with care')
+    await see('This course is not open to you at the moment.')
+    expect(page!.text()).not.toMatch(/Enroll|Continue learning|Start learning/)
+    page!.close()
+    here.who = null
+    here.params = { slug: courseCalled('Writing with care').slug }
+    await open(import('@/app/courses/[slug]/page'))
+    await see('Sign in to see if it is open to you.')
+    expect(page!.text()).not.toContain('Enroll')
+  })
+  it('a cohort that is over still lets its people go on, as the server does', async () => {
+    await showing('graduate', 'Writing with care')
+    await see('Start learning')
+    expect(page!.text()).not.toContain('not open to you')
+  })
+  it('when the server cannot say whether they may go on, it is a connection problem and not a no', async () => {
+    instead = (path) => (path.includes('lesson-data') ? Response.json({ error: 'down' }, { status: 500 }) : undefined)
+    await showing('graduate', 'Writing with care')
+    await see('We could not open this course.')
+  })
+  it('a course for the members of a cohort says so to everybody else, without saying that it is there', async () => {
+    await showing('newsolo', 'Our own biology')
+    await see('the course is only for the members of a cohort')
+    page!.button('See your courses')
+  })
+  it('behind another course: that one is named, and every lesson is locked', async () => {
+    await showing('behind', 'Writing with care')
+    await see('Finish “Reading with care” to open this course.')
+    page!.press('Go to that course')
+    expect(here.went).toEqual([`/courses/${courseCalled('Reading with care').slug}`])
   })
 })
 
@@ -310,9 +394,9 @@ describe('preview as pupil', () => {
     const before = JSON.stringify([db.user_progress, db.quiz_attempts, db.course_enrollments, db.lesson_notes])
     await open(import('@/app/courses/[slug]/page'))
     await see('Nothing you do here is saved.')
-    expect(page!.text()).toContain('0 / 8 lessons')
+    expect(page!.text()).toContain('This course has 8 lessons.')
     expect(page!.text()).not.toContain('Enroll')
-    page!.press('Start lesson')
+    page!.press('Start learning')
     expect(here.went).toEqual([`/courses/${course().slug}/preview/${lessonsOf(course())[0].slug}`])
     expect(JSON.stringify([db.user_progress, db.quiz_attempts, db.course_enrollments, db.lesson_notes])).toBe(before)
   })
@@ -321,7 +405,7 @@ describe('preview as pupil', () => {
     here.params = { slug: courseCalled('Our own biology').slug }
     here.query = 'preview=1'
     await open(import('@/app/courses/[slug]/page'))
-    await see('Start lesson')
+    await see('Start learning')
     expect(page!.text()).not.toContain('Preview.')
   })
 })

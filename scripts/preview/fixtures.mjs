@@ -291,6 +291,7 @@ export function buildWorld() {
     }
   }
 
+  {
   // --- Instructor home, questions and course results (redesign/instructor) ---
   // Nothing waiting; somebody with two courses in use; a course of three people;
   // and one whose quizzes were saved again yesterday, after most tries.
@@ -337,6 +338,64 @@ export function buildWorld() {
       ;[['Can I use these tools on my phone?', 1], ['My manager asks where a figure came from. What do I say?', 4], ['Is it safe to paste a customer’s message into it?', 5]].forEach(([question, at], i) =>
         db.lesson_questions.push({ id: id(11), course_id: made[0].row.id, lesson_id: made[0].lessons[at].id, user_id: people[i + 3].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2) }))
     }
+  }
+  }
+  {
+  // The course and lesson pages in each of their states (redesign/lessons-and-quizzes).
+  // "at3" has done three of its thirteen lessons, "at13" all of them, and "guide"
+  // teaches it. "behind" is enrolled in a course after one that is not finished.
+  const guide = instructor('guide', { full_name: 'Ọlámidé Adéyẹmí' })
+  const guided = course({ instructor: guide, title: 'AI for Beginners: Understanding Artificial Intelligence', modules: NLP, quizEvery: 99 })
+  Object.assign(guided.row, { is_free: true, description: 'How a computer reads a sentence, what it makes of the words, and where it goes wrong. For people who use these tools at work and want to know what they can trust.' })
+  const files = `http://127.0.0.1:${process.env.PREVIEW_DB_PORT || 54399}/storage/v1/object/public/course-materials`
+  const READING = '<h2>Words become numbers</h2><p>A computer does not read. It counts. Before it can do anything with a sentence, the sentence has to be cut into pieces, and each piece has to be given a number.</p><p>Take <strong>“The market opens at seven.”</strong> You see a place, a time and a habit. The computer sees five pieces and a full stop.</p><h2>Why the order matters</h2><p>“The dog chased the goat” and “The goat chased the dog” have the same pieces. Only the order tells them apart, so the order is kept too.</p><ul><li>Each piece has its number.</li><li>Each number has its place.</li><li>Meaning comes from both.</li></ul><blockquote><p>A model that loses the order loses the story.</p></blockquote><h2>Try it yourself</h2><p>Write a sentence of six words. Move one word. Does it still say the same thing?</p><table><tbody><tr><th>Sentence</th><th>Pieces</th></tr><tr><td>Good morning</td><td>2</td></tr><tr><td>Where is the bus stop?</td><td>6</td></tr></tbody></table>'
+  const FIVE = [
+    ['What does a computer do first with a sentence?', ['It looks the sentence up in a dictionary', 'It cuts the sentence into pieces', 'It translates the sentence into English'], 1],
+    ['Why is the order of the pieces kept?', ['To save space', 'Because the same pieces in another order can mean something else, as in “The dog chased the goat” and “The goat chased the dog”', 'It is not kept'], 1],
+    ['What does each piece get?', ['A number', 'A colour', 'A picture'], 0],
+    ['Which of these has two pieces?', ['Good morning', 'Where is the bus stop?'], 0],
+    ['What happens when the order is lost?', ['Nothing', 'The story is lost'], 1],
+  ].map(([question, options, correct_answer], q) => ({ id: `q${q}`, question, options, correct_answer, explanation: q === 1 ? 'The order is what tells the two sentences apart.' : null }))
+  const asks = (lesson) => db.quizzes.push({ id: id(4), lesson_id: lesson.id, title: 'Check what you remember', pass_percentage: 70, time_limit_minutes: 10, created_at: ago(50), updated_at: ago(50), questions: FIVE })
+  guided.lessons.forEach((lesson, i) => Object.assign(lesson, { content_type: 'text', content: READING, duration_minutes: 5 + i }))
+  // One long lesson, and one that nobody has written yet.
+  guided.lessons[7].content = ['How a message is sorted', 'What the machine looks for', 'When it is unsure', 'Checking its work', 'Words it has never seen'].map((heading) => `<h2>${heading}</h2>${'<p>A message comes in and the machine has to choose a box for it. It looks at each piece, asks how often that piece was in each box before, and adds the answers up. The box with the most behind it is chosen. Most of the time that is right, and some of the time it is not.</p>'.repeat(4)}`).join('')
+  guided.lessons[8].content = '<p></p>'
+  Object.assign(guided.lessons[1], { content_type: 'youtube', youtube_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+  Object.assign(guided.lessons[2], { content_type: 'pdf', pdf_url: `${files}/a.pdf` })
+  Object.assign(guided.lessons[3], { title: NLP_TITLE })
+  Object.assign(guided.lessons[4], { content_type: 'quiz', title: 'Foundations: quiz', content: '' })
+  Object.assign(guided.lessons[5], { content_type: 'powerpoint', powerpoint_url: `${files}/a.pptx` })
+  Object.assign(guided.lessons[6], { content_type: 'video', video_url: `${files}/a.mp4` })
+  for (const at of [3, 4, 12]) asks(guided.lessons[at])
+  const tries = (user, lesson, passed, days) => db.quiz_attempts.push({ id: id(6), user_id: user, lesson_id: lesson.id, course_id: guided.row.id, passed, score_percentage: passed ? 80 : 60, created_at: ago(days), answers: [] })
+  for (const done of [0, 1, 2, 3, 4, 5, 6, 12, 13]) {
+    const user = instructor(`at${done}`, { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+    db.course_enrollments.push({ id: id(7), course_id: guided.row.id, user_id: user, enrolled_at: ago(20) })
+    guided.lessons.slice(0, done).forEach((lesson, i) => {
+      db.user_progress.push({ id: id(8), user_id: user, lesson_id: lesson.id, course_id: guided.row.id, completed_at: ago(15 - i) })
+      if ([3, 4, 12].includes(i)) tries(user, lesson, true, 15 - i)
+    })
+    if (done === 4) tries(user, guided.lessons[4], false, 1)
+  }
+  // "lateQuiz" had done everything and has the certificate, and then a quiz was added.
+  const lateQuiz = instructor('lateQuiz', { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+  db.course_enrollments.push({ id: id(7), course_id: guided.row.id, user_id: lateQuiz, enrolled_at: ago(20) })
+  guided.lessons.forEach((lesson, i) => {
+    db.user_progress.push({ id: id(8), user_id: lateQuiz, lesson_id: lesson.id, course_id: guided.row.id, completed_at: ago(15 - i) })
+    if (i === 4 || i === 12) tries(lateQuiz, lesson, true, 15 - i)
+  })
+  // A paid course: "ended" was taken off the cohort that gave it, and "graduate"
+  // finished with a cohort that is over, and may still go on.
+  db.cohorts.push({ id: uuid(14, 9), name: 'JSS 1A, last year', program_id: uuid(13, 1), status: 'completed' })
+  for (const [key, cohort, status] of [['ended', uuid(14, 1), 'removed'], ['graduate', uuid(14, 9), 'completed']]) {
+    const user = instructor(key, { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+    db.cohort_members.push({ id: id(15), cohort_id: cohort, user_id: user, status, created_at: ago(50), joined_at: ago(50) })
+    db.course_enrollments.push({ id: id(7), course_id: second.row.id, user_id: user, enrolled_at: ago(50) })
+  }
+  const behind = instructor('behind', { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+  db.cohort_members.push({ id: id(15), cohort_id: uuid(14, 1), user_id: behind, status: 'active', created_at: ago(5), joined_at: ago(5) })
+  db.course_enrollments.push({ id: id(7), course_id: second.row.id, user_id: behind, enrolled_at: ago(5) })
   }
 
   return { db, people: people_by_key }

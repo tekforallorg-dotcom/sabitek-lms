@@ -5,13 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** The lesson page in a browser stand-in, with the server's answers made up here. */
 
-const { router, auth, params, progress, session, notes, toasts, saveNote } = vi.hoisted(() => ({
+const { router, auth, params, progress, writes, session, notes, toasts, saveNote } = vi.hoisted(() => ({
   saveNote: vi.fn(),
   router: { push: vi.fn() },
   auth: { user: { id: 'ada' } as { id: string } | null, loading: false },
   params: { slug: 'maths', lessonSlug: 'one' },
-  progress: { error: null as null | { code: string; message: string }, hangs: false },
-  session: { get: async () => ({ data: { session: { access_token: 't' } as { access_token: string } | null }, error: null as null | { name: string } }) },
+  progress: { error: null as null | { code: string; message: string }, hangs: false, waits: null as null | Promise<void> },
+  /** What was written down as finished, and for whom. */
+  writes: [] as unknown[],
+  session: { get: async () => ({ data: { session: null as { access_token: string; user: { id: string } } | null }, error: null as null | { name: string } }) },
   notes: { saved: [] as string[], error: null as null | { code: string; message: string } },
   toasts: [] as string[],
 }))
@@ -42,13 +44,19 @@ vi.mock('@/lib/supabase', () => {
       if (name === 'lesson_notes' && !notes.error) notes.saved.push(words!)
       return chain
     }
-    for (const step of ['upsert', 'eq', 'not', 'select', 'abortSignal', 'single', 'maybeSingle']) chain[step] = () => chain
+    for (const step of ['eq', 'not', 'select', 'abortSignal', 'single', 'maybeSingle']) chain[step] = () => chain
     chain.update = write
+    chain.upsert = (row: unknown) => {
+      if (name === 'user_progress') writes.push(row)
+      return chain
+    }
     chain.insert = write
     chain.then = (done: (answer: unknown) => void) => {
       if (progress.hangs) return
       if (name === 'lesson_notes') return done({ data: notes.saved.length ? { id: 1 } : null, error: notes.error })
-      done({ data: [], error: progress.error })
+      const answer = () => done({ data: [], error: progress.error })
+      if (progress.waits) void progress.waits.then(answer)
+      else answer()
     }
     return chain
   }
@@ -79,9 +87,10 @@ beforeEach(() => {
   sent = []
   router.push.mockClear()
   auth.user = { id: 'ada' }
-  Object.assign(progress, { error: null, hangs: false })
+  Object.assign(progress, { error: null, hangs: false, waits: null })
+  writes.length = 0
   Object.assign(notes, { saved: [], error: null })
-  session.get = async () => ({ data: { session: { access_token: 't' } }, error: null })
+  session.get = async () => ({ data: { session: auth.user && { access_token: `${auth.user.id}-token`, user: auth.user } }, error: null })
   toasts.length = 0
   localStorage.clear()
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://ours.supabase.co')
@@ -90,10 +99,6 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : {} })
     return url.startsWith('/api/quizzes/grade') ? gradeAnswer() : lessonAnswer()
-  })
-  // A phone: the copy of the quiz in the side column is not drawn.
-  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
-    return (this.closest('.hidden') ? [] : [{}]) as unknown as DOMRectList
   })
   box = document.body.appendChild(document.createElement('div'))
   root = createRoot(box)
@@ -113,8 +118,8 @@ const announce = (id = 'ada') => {
   auth.user = { id }
   return draw()
 }
-/** The copy a phone shows. */
-const main = () => box.querySelector('.lg\\:col-span-2')!
+/** The lesson and its quiz, without the message box and the outline. */
+const main = () => box.querySelector('article')!
 const button = (name: string, within: ParentNode = box) => {
   const found = Array.from(within.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') ?? b.textContent)!.trim().startsWith(name))
   if (!found) throw new Error(`No button "${name}" in: ${box.textContent}`)
@@ -180,7 +185,7 @@ describe('a lesson that does not load', () => {
 describe('while a lesson is open', () => {
   it('a refresh that fails takes nothing away, and one that works keeps what was typed', async () => {
     await draw()
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
     await choose(0, 1)
     await write('my note')
     for (const next of [offline, async () => Response.json({}, { status: 429 }), async () => Response.json({}, { status: 401 }), async () => Response.json(payload({ notes: { id: 1, content: 'older' } }))]) {
@@ -207,11 +212,11 @@ describe('while a lesson is open', () => {
 
   it('another pupil on the same computer starts clean', async () => {
     await draw()
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
     await choose(0, 1)
     await announce('bola')
     expect(main().querySelector('[data-question]')).toBeNull()
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
     expect(main().querySelector('input:checked')).toBeNull()
   })
 })
@@ -235,14 +240,14 @@ describe('notes', () => {
     await announce()
     const both = { id: 1, content: 'theirs\n\nmine', updated_at: 'v3' }
     saveNote.mockResolvedValueOnce({ note: both, merged: true })
-    await press('Save Notes')
+    await press('Save notes')
     expect(saveNote).toHaveBeenLastCalledWith({ userId: 'ada', lessonId: 'l1', text: 'mine', seen: loaded })
     expect(inTheBox()).toBe('theirs\n\nmine')
     expect(box.textContent).toContain('You also changed these notes in another window. We kept both.')
 
     await write('tidied')
     saveNote.mockResolvedValueOnce({ note: { ...both, content: 'tidied', updated_at: 'v4' }, merged: false })
-    await press('Save Notes')
+    await press('Save notes')
     expect(saveNote).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'tidied', seen: both }))
     expect(box.textContent).not.toContain('We kept both')
   })
@@ -253,12 +258,12 @@ describe('notes', () => {
     await write('mine')
     let arrive!: (answer: unknown) => void
     saveNote.mockReturnValueOnce(new Promise((done) => (arrive = done)))
-    await press('Save Notes')
+    await press('Save notes')
     await write('mine and more')
     await act(async () => arrive({ note: { id: 1, content: 'theirs\n\nmine', updated_at: 'v3' }, merged: true }))
     expect(inTheBox()).toBe('theirs\n\nmine and more')
     saveNote.mockResolvedValueOnce({ error: 'down' })
-    await press('Save Notes')
+    await press('Save notes')
     expect(box.textContent).toContain('Your notes are kept on this computer for now')
     expect(inTheBox()).toContain('and more')
   })
@@ -267,24 +272,28 @@ describe('notes', () => {
 describe('handing in the quiz', () => {
   const start = async () => {
     await draw()
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
   }
 
   it('each question and its choices are one group, named by the question', async () => {
     await start()
     const groups = Array.from(main().querySelectorAll('fieldset'))
     expect(groups.map((group) => group.querySelector(':scope > legend')!.textContent)).toEqual(['1. What is 1?', '2. What is 2?'])
-    // The two copies of the quiz do not fight over one choice.
+    // The quiz is on the page once, and what was picked is picked once.
     await choose(0, 1)
-    expect(Array.from(box.querySelectorAll<HTMLInputElement>('input:checked'))).toHaveLength(2)
+    expect(Array.from(box.querySelectorAll<HTMLInputElement>('input:checked'))).toHaveLength(1)
+    expect(main().textContent).toContain('1 of 2 answered')
   })
 
   it('too early: names the first question left out and goes to it', async () => {
     await start()
     await choose(0, 1)
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     expect(main().querySelector('[role=alert]')!.textContent).toBe('Question 2 still needs an answer.')
     expect(document.activeElement).toBe(main().querySelector('[data-question="1"] input'))
+    // The line at the end is out of sight from there, so the question says it too.
+    expect(main().querySelector('[data-question="1"]')!.textContent).toContain('This question still needs an answer.')
+    expect(main().querySelector('[data-question="0"]')!.textContent).not.toContain('needs an answer')
     expect(grades()).toHaveLength(0)
   })
 
@@ -295,14 +304,14 @@ describe('handing in the quiz', () => {
     await choose(0, 1)
     await choose(1, 0)
     await act(async () => {
-      const submit = button('Submit Quiz', main())
+      const submit = button('Submit answers', main())
       submit.click()
       submit.click()
     })
     expect(grades()).toHaveLength(1)
     expect(button('Saving your answers…', main()).disabled).toBe(true)
     await act(async () => arrive())
-    expect(main().textContent).toContain('Score: 0%')
+    expect(main().textContent).toContain('You got 0 of 2 right. You need 1 to pass.')
   })
 
   it('failed: says which to study, and that the right answers come with a pass', async () => {
@@ -311,10 +320,10 @@ describe('handing in the quiz', () => {
     await start()
     await choose(0, 1)
     await choose(1, 0)
-    await press('Submit Quiz', main())
-    expect(main().textContent).toContain('Your: a ✗')
-    expect(main().textContent).toContain('Study the questions marked ✗')
-    expect(main().textContent).not.toContain('Correct:')
+    await press('Submit answers', main())
+    expect(main().textContent).toContain('Your answer: aNot right')
+    expect(main().textContent).toContain('You will see the right answers once you pass.')
+    expect(main().textContent).not.toContain('Right answer:')
   })
 
   it('a lost connection keeps the answers, and Try again sends the same id', async () => {
@@ -322,7 +331,7 @@ describe('handing in the quiz', () => {
     await start()
     await choose(0, 1)
     await choose(1, 0)
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     expect(main().querySelector('[role=alert]')!.textContent).toContain('Your answers are still here')
     expect(main().querySelectorAll('input:checked')).toHaveLength(2)
     gradeAnswer = async () => Response.json({ retryAfter: 5 }, { status: 429 })
@@ -331,16 +340,16 @@ describe('handing in the quiz', () => {
     // Answers changed before the next try are different answers.
     await choose(1, 1)
     gradeAnswer = async () => Response.json({ score: 0, passed: false, correctAnswers: 0, totalQuestions: 2, results: [] })
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     const ids = grades().map((call) => call.body.submissionId)
     expect(ids[0]).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
     expect(ids[1]).toBe(ids[0])
     expect(ids[2]).not.toBe(ids[0])
     // A new go at the quiz is a new attempt, even with the same answers.
-    await press('Try Again', main())
+    await press('Try again', main())
     await choose(0, 1)
     await choose(1, 1)
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     expect(grades()[3].body.submissionId).not.toBe(ids[2])
     expect(router.push).not.toHaveBeenCalled()
   })
@@ -350,7 +359,7 @@ describe('handing in the quiz', () => {
     await start()
     await choose(0, 1)
     await choose(1, 0)
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     expect(box.textContent).toContain('Not saved yet')
     progress.error = null
     await press('Try again')
@@ -361,7 +370,7 @@ describe('handing in the quiz', () => {
 describe('work that is not saved yet', () => {
   const start = async () => {
     await draw()
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
   }
 
   it('answers chosen so far are there again, until Cancel', async () => {
@@ -369,8 +378,8 @@ describe('work that is not saved yet', () => {
     await choose(1, 0)
     await reopen()
     expect(chosen()).toEqual([-1, 0])
-    expect(button('Submit Quiz (1/2)', main())).toBeTruthy()
-    await press('Cancel', main())
+    expect(main().textContent).toContain('1 of 2 answered')
+    await press('Clear answers and close', main())
     expect(kept()).toEqual([])
     await reopen()
     expect(main().querySelector('fieldset')).toBeNull()
@@ -381,7 +390,7 @@ describe('work that is not saved yet', () => {
     await start()
     await choose(0, 1)
     await choose(1, 0)
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     await reopen()
     expect(chosen()).toEqual([1, 0])
     expect(main().querySelector('[role=alert]')!.textContent).toContain('we did not get your result')
@@ -397,7 +406,7 @@ describe('work that is not saved yet', () => {
     await start()
     await choose(0, 1)
     await choose(1, 0)
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     await reopen()
     expect(button('Try again', main()).disabled).toBe(false)
   })
@@ -409,12 +418,12 @@ describe('work that is not saved yet', () => {
     expect(box.querySelector('textarea')!.value).toBe('my note')
     expect(box.textContent).toContain('They are not saved yet')
     notes.error = { code: '', message: 'TypeError: Failed to fetch' }
-    await press('Save Notes')
+    await press('Save notes')
     expect(box.textContent).toContain('Your notes are kept on this computer for now')
     expect(kept()).toHaveLength(1)
     notes.error = null
     await press('OK')
-    await press('Save Notes')
+    await press('Save notes')
     expect(notes.saved).toEqual(['my note'])
     expect(kept()).toEqual([])
     expect(box.textContent).not.toContain('They are not saved yet')
@@ -469,7 +478,7 @@ describe('the teacher changes the quiz meanwhile', () => {
   const showing = (now: unknown) => async () => Response.json(payload({ quiz: now, quizLessonIds: now ? ['l1'] : [] }))
   const start = async () => {
     await draw()
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
     await choose(0, 1)
     await choose(1, 0)
   }
@@ -482,11 +491,11 @@ describe('the teacher changes the quiz meanwhile', () => {
       await start()
       lessonAnswer = showing(changed)
       await again()
-      expect(told()).toBe('Your teacher has changed this quiz. Please choose your answers again.')
+      expect(told()).toBe('Your instructor has changed this quiz. Please choose your answers again.')
       expect(chosen()).toEqual([-1, -1])
       expect(main().querySelector('legend')!.textContent).toBe('1. What is 2?')
       expect(kept()).toEqual([])
-      await press('Cancel', main())
+      await press('Clear answers and close', main())
     }
   })
 
@@ -494,8 +503,8 @@ describe('the teacher changes the quiz meanwhile', () => {
     await start()
     lessonAnswer = showing(changed)
     gradeAnswer = async () => Response.json({ error: 'changed', code: 'quiz_changed' }, { status: 409 })
-    await press('Submit Quiz', main())
-    expect(told()).toBe('Your teacher has changed this quiz. Please choose your answers again.')
+    await press('Submit answers', main())
+    expect(told()).toBe('Your instructor has changed this quiz. Please choose your answers again.')
     expect(chosen()).toEqual([-1, -1])
     expect(main().querySelector('legend')!.textContent).toBe('1. What is 2?')
   })
@@ -504,10 +513,10 @@ describe('the teacher changes the quiz meanwhile', () => {
     await start()
     await announce()
     expect(chosen()).toEqual([1, 0])
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     lessonAnswer = showing(changed)
     await announce()
-    expect(main().textContent).toContain('Score: 50%')
+    expect(main().textContent).toContain('You passed with 1 of 2 right.')
   })
 
   it('a quiz that was taken away is gone on the next refresh, and after a hand-in', async () => {
@@ -515,16 +524,16 @@ describe('the teacher changes the quiz meanwhile', () => {
     lessonAnswer = showing(null)
     await announce()
     expect(main().querySelector('fieldset')).toBeNull()
-    expect(box.textContent).not.toContain('Start Quiz')
-    expect(toasts).toEqual(['Your teacher has taken this quiz away.'])
+    expect(box.textContent).not.toContain('Take the quiz')
+    expect(toasts).toEqual(['Your instructor has taken this quiz away.'])
     expect(kept()).toEqual([])
     lessonAnswer = showing(quiz)
     await reopen()
     await start()
     lessonAnswer = showing(null)
     gradeAnswer = async () => Response.json({ error: 'No quiz for this lesson' }, { status: 404 })
-    await press('Submit Quiz', main())
-    expect(box.textContent).not.toContain('Submit Quiz')
+    await press('Submit answers', main())
+    expect(box.textContent).not.toContain('Submit answers')
   })
 })
 
@@ -541,11 +550,11 @@ describe('thirty seconds, the sign-in included', () => {
     expect(box.textContent).toContain('This lesson did not open')
     session.get = real
     await press('Try again')
-    await press('Start Quiz', main())
+    await press('Take the quiz', main())
     await choose(0, 1)
     await choose(1, 0)
     session.get = never
-    await press('Submit Quiz', main())
+    await press('Submit answers', main())
     expect(button('Saving your answers…', main()).disabled).toBe(true)
     await wait()
     expect(button('Try again', main()).disabled).toBe(false)
@@ -553,14 +562,14 @@ describe('thirty seconds, the sign-in included', () => {
     // The database client renews the session for itself, and hangs the same way.
     progress.hangs = true
     await write('my note')
-    await press('Save Notes')
+    await press('Save notes')
     await wait()
     expect(box.textContent).toContain('Your notes are kept on this computer for now')
     await press('OK')
     session.get = real
     lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
     await reopen()
-    await press('Complete')
+    await press('Mark as finished')
     await wait()
     expect(box.textContent).toContain('We could not mark this lesson complete')
   })
@@ -583,7 +592,7 @@ describe('the end of the course', () => {
     lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
     await draw()
     expect(certificate()).toBeUndefined()
-    await press('Complete')
+    await press('Mark as finished')
     expect(certificate()!.getAttribute('href')).toBe('/courses/maths')
   })
 
@@ -595,6 +604,246 @@ describe('the end of the course', () => {
       expect(box.textContent).toContain('Lesson')
       expect(certificate()).toBeUndefined()
     }
+  })
+})
+
+describe('two people, one after the other, on one computer', () => {
+  const passed = () => Response.json({ score: 100, passed: true, correctAnswers: 2, totalQuestions: 2, results: [] })
+  const completions = () => sent.filter((call) => call.url.includes('memory'))
+  const handIn = async () => {
+    await draw()
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit answers')
+  }
+
+  it('a result that comes back after the switch is not shown to the next person, and nothing is done in their name', async () => {
+    let arrive!: () => void
+    gradeAnswer = () => new Promise((done) => (arrive = () => done(passed())))
+    await handIn()
+    await announce('bola')
+    const before = box.innerHTML
+    await act(async () => arrive())
+    expect(box.innerHTML).toBe(before)
+    expect(box.textContent).toContain('Pass this quiz to finish the lesson.')
+    expect(box.textContent).not.toMatch(/You passed|Next lesson|Saving/)
+    expect(writes).toEqual([])
+    expect(completions()).toEqual([])
+    expect(kept()).toEqual([])
+  })
+
+  it('answers without a result stay with the one who gave them', async () => {
+    let fail!: (why: Error) => void
+    gradeAnswer = () => new Promise((_, no) => (fail = no))
+    await handIn()
+    await announce('bola')
+    await act(async () => fail(new TypeError('Failed to fetch')))
+    expect(box.textContent).not.toContain('Your answers are still here')
+    await press('Take the quiz')
+    expect(chosen()).toEqual([-1, -1])
+    await announce('ada')
+    expect(chosen()).toEqual([1, 0])
+    expect(button('Try again')).toBeTruthy()
+  })
+
+  it('a lesson marked as finished after the switch is not finished for the next person', async () => {
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await draw()
+    let arrive!: () => void
+    progress.waits = new Promise((done) => (arrive = done))
+    await press('Mark as finished')
+    await announce('bola')
+    await act(async () => arrive())
+    expect(box.textContent).toContain('Finished reading this lesson?')
+    expect(button('Mark as finished').disabled).toBe(false)
+    expect(box.textContent).not.toContain('Get certificate')
+    expect(completions()).toEqual([])
+  })
+
+  it('a completion that fails after the switch says nothing to the next person', async () => {
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await draw()
+    let arrive!: () => void
+    progress.waits = new Promise((done) => (arrive = done))
+    progress.error = { code: '', message: 'TypeError: Failed to fetch' }
+    await press('Mark as finished')
+    await announce('bola')
+    await act(async () => arrive())
+    expect(box.querySelector('dialog')).toBeNull()
+  })
+
+  it('a lesson asked for by the one before sends nobody anywhere', async () => {
+    let arrive!: () => void
+    lessonAnswer = () => new Promise((done) => (arrive = () => done(Response.json({ code: 'lesson_not_found' }, { status: 404 }))))
+    await draw()
+    lessonAnswer = async () => Response.json(payload())
+    await announce('bola')
+    await act(async () => arrive())
+    expect(router.push).not.toHaveBeenCalled()
+    expect(box.textContent).toContain('Hello')
+  })
+
+  it('somebody else signed in, in another tab: the answers are not sent as theirs', async () => {
+    await draw()
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    session.get = async () => ({ data: { session: { access_token: 'bola-token', user: { id: 'bola' } } }, error: null })
+    await press('Submit answers')
+    expect(grades()).toHaveLength(0)
+    expect(main().querySelector('[role=alert]')!.textContent).toContain('You are signed out.')
+  })
+
+  it('the same person in another lesson: the result is saved for the lesson it is of, and not shown on this one', async () => {
+    let arrive!: () => void
+    gradeAnswer = () => new Promise((done) => (arrive = () => done(passed())))
+    await handIn()
+    const other = { ...payload().lessons[0], id: 'l2', title: 'Two', slug: 'two', lesson_order: 2, content: '<p>Second</p>' }
+    lessonAnswer = async () => Response.json(payload({ quiz: null, lessons: [payload().lessons[0], other], completedLessonIds: [] }))
+    params.lessonSlug = 'two'
+    await announce()
+    params.lessonSlug = 'one'
+    await act(async () => arrive())
+    expect(writes).toEqual([expect.objectContaining({ user_id: 'ada', lesson_id: 'l1' })])
+    expect(main().textContent).not.toContain('You passed')
+    expect(main().textContent).toContain('Finished reading this lesson?')
+  })
+})
+
+describe('what the server does not hand out', () => {
+  it('a place that has ended: says so, and offers no lesson', async () => {
+    const [{ content: _, ...without }] = payload().lessons
+    lessonAnswer = async () => Response.json(payload({ lessons: [without], quiz: null }))
+    await draw()
+    expect(box.textContent).toContain('This course is not open to you at the moment.')
+    expect(box.textContent).not.toContain('Mark as finished')
+    await press('See your courses')
+    expect(router.push).toHaveBeenLastCalledWith('/dashboard')
+  })
+
+  it('a lesson nobody has written yet says that, and can be passed over', async () => {
+    for (const content of ['', null, '<p></p>', '<p>&nbsp;</p>']) {
+      lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }, { content }))
+      await reopen()
+      expect(box.textContent).toContain('This lesson has no text yet.')
+      expect(box.textContent).not.toContain('min read')
+      expect(button('Mark as finished')).toBeTruthy()
+    }
+  })
+})
+
+describe('the one thing to do next', () => {
+  const [one] = payload().lessons
+  const two = { ...one, id: 'l2', title: 'Two', slug: 'two', lesson_order: 2, content: '' }
+  const three = { ...two, id: 'l3', title: 'Three', slug: 'three', lesson_order: 3 }
+  const show = async (change: Record<string, unknown>) => {
+    lessonAnswer = async () => Response.json(payload({ lessons: [one, two, three], ...change }))
+    await reopen()
+  }
+  /** What is said right after the lesson, and the red button under it. */
+  const now = () => {
+    const panel = box.querySelector('[aria-label="What to do next"]')!
+    return [panel.querySelector('h2')!.textContent, panel.querySelector('.bg-red-600')!.textContent]
+  }
+
+  it('the line drops as a passing quiz is sent: sent again it counts once, finishes the lesson and opens the next', async () => {
+    gradeAnswer = offline
+    await show({})
+    expect(now()).toEqual(['Pass this quiz to finish the lesson.', 'Take the quiz'])
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit answers')
+    expect(chosen()).toEqual([1, 0])
+    await reopen()
+    expect(chosen()).toEqual([1, 0])
+    gradeAnswer = async () => Response.json({ score: 100, passed: true, correctAnswers: 2, totalQuestions: 2, results: [] })
+    await press('Try again')
+    expect(new Set(grades().map((call) => call.body.submissionId)).size).toBe(1)
+    expect(now()).toEqual(['You passed with 2 of 2 right.', 'Next lesson'])
+    expect(kept()).toEqual([])
+    await press('Next lesson')
+    expect(router.push).toHaveBeenLastCalledWith('/courses/maths/lessons/two')
+  })
+
+  it('reading, then finished, with one red button at a time', async () => {
+    await show({ quiz: null, quizLessonIds: [] })
+    expect(now()).toEqual(['Finished reading this lesson?', 'Mark as finished'])
+    expect(main().querySelectorAll('.bg-red-600')).toHaveLength(1)
+    await press('Mark as finished')
+    expect(now()).toEqual(['You’ve finished this lesson.', 'Next lesson'])
+    expect(main().querySelectorAll('.bg-red-600')).toHaveLength(1)
+  })
+
+  it('a video is played first, by either button, and can still be finished without playing it', async () => {
+    const video = { ...one, content_type: 'youtube', youtube_url: 'https://youtu.be/dQw4w9WgXcQ' }
+    await show({ quiz: null, quizLessonIds: [], lessons: [video, two] })
+    expect(now()).toEqual(['Watch the video to begin this lesson.', 'Play video'])
+    expect(button('I have already watched it')).toBeTruthy()
+    await act(async () => box.querySelector<HTMLButtonElement>('[aria-label="What to do next"] .bg-red-600')!.click())
+    expect(box.querySelector('iframe')).not.toBeNull()
+    expect(now()).toEqual(['Finished watching this lesson?', 'Mark as finished'])
+    // Nothing that works in the page: it is not asked for.
+    await show({ quiz: null, quizLessonIds: [], lessons: [{ ...video, youtube_url: null }, two] })
+    expect(now()).toEqual(['Finished watching this lesson?', 'Mark as finished'])
+  })
+
+  it('a passed result can be closed, and the quiz taken again', async () => {
+    await show({})
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit answers')
+    await press('Close')
+    expect(now()).toEqual(['You’ve finished this lesson.', 'Next lesson'])
+    expect(button('Take the quiz again')).toBeTruthy()
+  })
+
+  it('no certificate while a quiz that was added since is not passed', async () => {
+    params.lessonSlug = 'three'
+    await show({ quiz: null, quizLessonIds: ['l1'], completedLessonIds: ['l1', 'l2', 'l3'] })
+    params.lessonSlug = 'one'
+    expect(now()).toEqual(['All lessons completed. One quiz remains.', 'Continue learning'])
+    expect(box.querySelector('nav')!.textContent).toContain('3 of 3 finished, one quiz remains')
+    expect(box.textContent).not.toContain('Get certificate')
+    await press('Continue learning')
+    expect(router.push).toHaveBeenLastCalledWith('/courses/maths/lessons/one')
+  })
+
+  it('failed: how many, and how many it takes; a pass from before still counts', async () => {
+    gradeAnswer = async () => Response.json({ score: 0, passed: false, correctAnswers: 0, totalQuestions: 2, results: [] })
+    await show({ completedLessonIds: ['l1'], attempts: [{ lesson_id: 'l1', passed: true }] })
+    await press('Take the quiz again')
+    await choose(0, 1)
+    await choose(1, 1)
+    await press('Submit answers')
+    expect(now()).toEqual(['You got 0 of 2 right. You need 1 to pass.', 'Try again'])
+    expect(box.textContent).toContain('You passed this quiz before, and that still counts.')
+  })
+
+  it('a locked lesson says which one opens it, and goes nowhere', async () => {
+    await show({ quiz: null, quizLessonIds: [] })
+    router.push.mockClear()
+    await act(async () => Array.from(box.querySelectorAll('nav button')).find((row) => row.textContent!.includes('Three'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+    expect(box.querySelector('dialog')!.textContent).toContain('Finish “One” to open this lesson.')
+    expect(router.push).not.toHaveBeenCalled()
+  })
+
+  it('what keeps the next lesson closed is named, and gone to', async () => {
+    params.lessonSlug = 'two'
+    await show({ quiz: null, quizLessonIds: ['l1'], completedLessonIds: ['l1', 'l2'] })
+    params.lessonSlug = 'one'
+    expect(now()).toEqual(['Pass the quiz in “One” to open the next lesson.', 'Go to that lesson'])
+    await press('Go to that lesson')
+    expect(router.push).toHaveBeenLastCalledWith('/courses/maths/lessons/one')
+  })
+
+  it('"Mark as finished" pressed twice on a slow line is one press', async () => {
+    await show({ quiz: null, quizLessonIds: [] })
+    progress.hangs = true
+    await press('Mark as finished')
+    expect(button('Saving...').disabled).toBe(true)
   })
 })
 

@@ -1,10 +1,12 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { List, X, Clock, Check, ArrowRight, GraduationCap, Printer, WifiLow } from 'lucide-react'
+import { ChevronDown, X } from 'lucide-react'
 import { cleanLessonHtml } from '@/lib/lessons/clean-html'
 import { holdPictures, showPicture } from '@/lib/lessons/low-data'
 import { useLowData } from '@/hooks/useLowData'
+import { card, quietLink } from './parts'
 import '@/styles/lesson-content.css'
+import './reading.css'
 
 interface TocItem {
   id: string
@@ -12,24 +14,29 @@ interface TocItem {
   level: number
 }
 
+/** False for a lesson that was made and not written yet. */
+export const hasSomethingToRead = (content: string): boolean =>
+  /<(img|iframe|video|audio|table|hr)\b/i.test(content) || content.replace(/<[^>]*>|&nbsp;|&#160;|\u00a0/g, '').trim() !== ''
+
+/** Longer than this many screens, and a lesson says how far somebody is. */
+const LONG = 2
+
+export default function LessonReader({ content }: { content: string }) {
+  if (hasSomethingToRead(content)) return <Reading content={content} />
+  return (
+    <div className={`${card} px-5 py-8 sm:px-8`}>
+      <p className="text-xl font-medium text-gray-900">This lesson has no text yet.</p>
+      <p className="mt-2 text-base text-gray-600">It will be here when the instructor has written it.</p>
+    </div>
+  )
+}
+
 /**
- * Magazine-style reader for text lessons.
- *
- * Wraps lesson HTML (Tiptap output) with:
- *  - editorial typography via the shared lesson-content stylesheet
- *  - reading-time estimate
- *  - a scroll progress bar
- *  - an "On this page" TOC auto-built from headings (floating rail on
- *    desktop, collapsible pill on mobile)
- *  - figure/caption upgrading (img title -> figcaption) + tap-to-lightbox
+ * A text lesson to read: how long it takes, what is on the page, how far they
+ * are in a long one, printing it, low-data pictures, captions under pictures,
+ * and a picture on its own when it is pressed.
  */
-export default function LessonReader({
-  content,
-  continueHref,
-}: {
-  content: string
-  continueHref?: string | null
-}) {
+function Reading({ content }: { content: string }) {
   // Written by somebody else: cleaned every time it is shown, never trusted as stored.
   const [lowData, setLowData] = useLowData()
   const html = useMemo(() => {
@@ -38,11 +45,12 @@ export default function LessonReader({
   }, [content, lowData])
   const articleRef = useRef<HTMLDivElement>(null)
   const [toc, setToc] = useState<TocItem[]>([])
-  const [activeId, setActiveId] = useState<string>('')
-  const [progress, setProgress] = useState(0)
   const [tocOpen, setTocOpen] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [readingMinutes, setReadingMinutes] = useState(1)
+  const [activeId, setActiveId] = useState('')
+  const [long, setLong] = useState(false)
+  const bar = useRef<HTMLDivElement>(null)
 
   // Post-process the rendered HTML: heading ids for the TOC, figure
   // wrapping for captions, lightbox handlers, reading time.
@@ -94,155 +102,104 @@ export default function LessonReader({
     return () => root.removeEventListener('click', onClick)
   }, [html])
 
-  // Scroll progress + active TOC section
+  // How far they are: at most once for each picture the screen draws, and the bar
+  // is moved without drawing the page again. Only a new heading does that.
   useEffect(() => {
-    const onScroll = () => {
+    let waiting = 0
+    const look = () => {
+      waiting = 0
       const root = articleRef.current
       if (!root) return
-      const rect = root.getBoundingClientRect()
-      const viewport = window.innerHeight
-      const total = rect.height - viewport
-      const scrolled = Math.min(Math.max(-rect.top, 0), Math.max(total, 1))
-      setProgress(total > 0 ? Math.round((scrolled / total) * 100) : rect.top < viewport ? 100 : 0)
-
-      // Active section: last heading above the fold
-      let current = ''
-      for (const item of toc) {
-        const el = document.getElementById(item.id)
-        if (el && el.getBoundingClientRect().top < viewport * 0.3) {
-          current = item.id
-        }
-      }
-      setActiveId(current)
+      const { top, height } = root.getBoundingClientRect()
+      const screen = window.innerHeight
+      const isLong = height > screen * LONG
+      setLong(isLong)
+      if (!isLong) return
+      const read = Math.min(1, Math.max(0, -top / (height - screen)))
+      if (bar.current) bar.current.style.transform = `scaleX(${read})`
+      let here = ''
+      // Under the site's header and the line itself, which are 112 pixels.
+      if (top < 64) for (const { id } of toc) if ((document.getElementById(id)?.getBoundingClientRect().top ?? screen) < screen * 0.3) here = id
+      setActiveId(here)
     }
-    window.addEventListener('scroll', onScroll, { passive: true })
+    const onScroll = () => { waiting ||= requestAnimationFrame(look) }
     onScroll()
-    return () => window.removeEventListener('scroll', onScroll)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll)
+    return () => {
+      cancelAnimationFrame(waiting)
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
   }, [toc])
 
+  const active = long ? toc.find(({ id }) => id === activeId) : undefined
+
   const jumpTo = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    document.getElementById(id)?.scrollIntoView({ block: 'start' })
     setTocOpen(false)
   }
 
+  const tool = `${quietLink} !text-gray-600 hover:!text-gray-900`
+
   return (
-    <div className="lesson-print-root relative overflow-hidden bg-white rounded-xl border border-gray-200">
-      <span
-        className="absolute top-0 inset-x-10 h-px bg-gray-200"
-        aria-hidden="true"
-      />
-
-      {/* Progress bar */}
-      <div className="lesson-print-hide sticky top-0 z-20 h-1 bg-red-50">
-        <div
-          className="h-full bg-red-600 transition-[width] duration-150"
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-
-      {/* Reader header: reading time + TOC toggle */}
-      <div className="flex items-center justify-between gap-3 px-5 md:px-8 pt-4">
-        <span className="inline-flex items-center gap-2 text-xs font-medium text-gray-400">
-          <Clock className="w-3.5 h-3.5 text-red-400" />
-          {readingMinutes} min read
-        </span>
-        <div className="flex flex-wrap justify-end items-center gap-2 lesson-print-hide">
-          <button
-            onClick={() => window.print()}
-            title="Print this lesson, or save it as a PDF for when there is no internet"
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-full bg-gray-50 border border-gray-200 text-xs font-medium text-gray-600 hover:text-red-600 transition-colors cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print or save
-          </button>
-          <button
-            onClick={() => setLowData(!lowData)}
-            aria-pressed={lowData}
-            title="Words first. Each picture loads when you tap it."
-            className={`inline-flex items-center gap-2 px-3 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
-              lowData ? 'bg-red-50 border-red-200 text-red-600' : 'bg-gray-50 border-gray-200 text-gray-600 hover:text-red-600'
-            }`}
-          >
-            <WifiLow className="w-3.5 h-3.5" />
+    <div className={`lesson-print-root ${card}`}>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 border-b border-gray-200 px-5 py-1 sm:px-8">
+        <p className="flex min-h-12 items-center text-base text-gray-600">{readingMinutes} min read</p>
+        <div className="lesson-print-hide flex flex-wrap items-center gap-x-3 sm:gap-x-6">
+          {toc.length > 1 && (
+            <button type="button" aria-expanded={tocOpen} onClick={() => setTocOpen(!tocOpen)} className={tool}>On this page</button>
+          )}
+          <button type="button" onClick={() => setLowData(!lowData)} aria-pressed={lowData} title="Words first. Each picture loads when you tap it." className={tool}>
             Low data{lowData ? ': on' : ''}
           </button>
-        {toc.length > 1 && (
-          <button
-            onClick={() => setTocOpen(!tocOpen)}
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-full bg-gray-50 border border-gray-200 text-xs font-medium text-gray-600 hover:text-red-600 transition-colors cursor-pointer"
-          >
-            <List className="w-3.5 h-3.5" />
-            On this page
+          <button type="button" onClick={() => window.print()} title="Print this lesson, or save it as a PDF for when there is no internet" className={tool}>
+            Print or save
           </button>
+        </div>
+      </div>
+
+      {/* Stays under the site's header while they read: how far, and under which heading.
+          It lies over the text, so that nothing moves when it comes and goes. */}
+      <div className="lesson-print-hide sticky top-16 z-10">
+        {long && (
+          <div className="h-1 bg-gray-200" aria-hidden="true">
+            <div ref={bar} className="h-1 origin-left bg-red-600" style={{ transform: 'scaleX(0)' }} />
+          </div>
+        )}
+        <div className={`absolute inset-x-0 top-full bg-white ${active || tocOpen ? 'border-b border-gray-200' : ''}`}>
+        {active && toc.length > 1 && (
+          <button
+            type="button"
+            aria-expanded={tocOpen}
+            aria-label={`On this page. You are at: ${active.text}`}
+            onClick={() => setTocOpen(!tocOpen)}
+            className="flex min-h-12 w-full cursor-pointer items-center justify-between gap-4 px-5 py-2 text-left text-base text-gray-600 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-600 sm:px-8"
+          >
+            <span className="min-w-0 break-words">{active.text}</span>
+            <ChevronDown className={`h-5 w-5 shrink-0 ${tocOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+          </button>
+        )}
+        {tocOpen && toc.length > 1 && (
+          <nav aria-label="On this page" className="max-h-[60vh] overflow-y-auto px-5 py-3 sm:px-8">
+            <ul>
+              {toc.map((item) => (
+                <li key={item.id} style={{ paddingLeft: `${(item.level - 1) * 12}px` }}>
+                  <button type="button" aria-current={item.id === active?.id ? 'location' : undefined} onClick={() => jumpTo(item.id)} className={`${quietLink} text-left ${item.id === active?.id ? '' : '!text-gray-600 hover:!text-gray-900'}`}>{item.text}</button>
+                </li>
+              ))}
+            </ul>
+          </nav>
         )}
         </div>
       </div>
 
-      {/* Collapsible TOC */}
-      {tocOpen && toc.length > 1 && (
-        <nav className="lesson-print-hide mx-5 md:mx-8 mt-3 rounded-xl bg-gray-50 border border-gray-200 p-3">
-          <ul className="space-y-1">
-            {toc.map((item) => (
-              <li key={item.id} style={{ paddingLeft: `${(item.level - 1) * 12}px` }}>
-                <button
-                  onClick={() => jumpTo(item.id)}
-                  className={`text-left text-sm transition-colors cursor-pointer ${
-                    activeId === item.id
-                      ? 'text-red-600 font-medium'
-                      : 'text-gray-600 hover:text-red-600'
-                  }`}
-                >
-                  {item.text}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-      )}
-
       {/* The article */}
       <div
         ref={articleRef}
-        className="lesson-content px-5 md:px-8 py-6 md:py-8 max-w-3xl mx-auto"
+        className="lesson-content lesson-reading px-5 py-6 sm:px-8 sm:py-8"
         dangerouslySetInnerHTML={{ __html: html }}
       />
-
-      {/* ── End-of-lesson recap: lessons end with a moment, not a scroll-stop ── */}
-      {toc.length >= 2 && (
-        <div className="lesson-print-hide mx-5 md:mx-8 mb-6 md:mb-8 max-w-3xl lg:mx-auto">
-          <div className="relative overflow-hidden bg-gray-50 border border-gray-200 rounded-xl p-5 sm:p-6">
-            <span className="absolute top-0 inset-x-8 h-px bg-gray-200" aria-hidden="true" />
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 bg-red-600 rounded-xl flex items-center justify-center">
-                <GraduationCap className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <p className="text-xs font-medium uppercase tracking-[0.2em] text-red-600">Recap</p>
-                <h3 className="font-medium tracking-tight text-gray-900">What you covered</h3>
-              </div>
-            </div>
-            <ul className="space-y-2 mb-1">
-              {toc.map((item) => (
-                <li key={item.id} className="flex items-start gap-3">
-                  <span className="w-5 h-5 rounded-full bg-green-500 flex items-center justify-center flex-shrink-0 mt-1">
-                    <Check className="w-3 h-3 text-white" />
-                  </span>
-                  <span className="text-sm text-gray-700">{item.text}</span>
-                </li>
-              ))}
-            </ul>
-            {continueHref && (
-              <a
-                href={continueHref}
-                className="relative overflow-hidden mt-4 inline-flex items-center gap-2 px-5 py-3 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full ring-1 ring-red-600/50 transition-all cursor-pointer"
-              >
-                Continue to next lesson
-                <ArrowRight className="w-4 h-4" />
-              </a>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Lightbox */}
       {lightboxSrc && (

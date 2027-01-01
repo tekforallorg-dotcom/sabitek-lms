@@ -35,6 +35,11 @@ db.certificates = [{
   id: '00000021-0000-4000-8000-000000000001', user_id: people.classmate.id, course_id: ours.id, kind: 'course', program_id: null,
   certificate_number: 'SABITEK-OOB-1790000000000', grade_percentage: 84, issued_at: '2026-12-11T09:00:00Z', revoked_at: null,
   instructor_name: 'Writer Ade', verify_token: '7f3c9a1e-5b2d-4f60-a8c1-e9d3b7f2a4c6',
+}, {
+  // "lateQuiz" has one, and a quiz was added to the course since.
+  id: '00000021-0000-4000-8000-000000000002', user_id: people.lateQuiz.id, course_id: db.courses.find((course) => course.title.startsWith('AI for Beginners')).id, kind: 'course', program_id: null,
+  certificate_number: 'SABITEK-AFB-1790000000001', grade_percentage: 84, issued_at: '2026-12-12T09:00:00Z', revoked_at: null,
+  instructor_name: 'Ọlámidé Adéyẹmí', verify_token: '7f3c9a1e-5b2d-4f60-a8c1-e9d3b7f2a4c7',
 }]
 db.cohort_invites = [{
   id: '00000022-0000-4000-8000-000000000001', token: 'made-up-class-invite', cohort_id: '00000014-0000-4000-8000-000000000002', type: 'LINK',
