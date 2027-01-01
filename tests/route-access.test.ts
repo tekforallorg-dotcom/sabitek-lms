@@ -71,10 +71,14 @@ describe('decideAreaAccess: /instructor', () => {
 })
 
 describe('decideAreaAccess: /institution', () => {
-  it('lets any active member in, whatever their role', () => {
-    for (const role of ['institution_admin', 'program_manager', 'facilitator', 'instructor', 'viewer']) {
-      expect(decideAreaAccess('institution', '/institution/dashboard', member(role))).toBe(true)
-    }
+  it('goes by what each role is for, page by page (all of them: tests/role-access.test.ts)', () => {
+    const open = (page: string) =>
+      ['institution_admin', 'program_manager', 'facilitator', 'instructor', 'viewer'].filter((role) =>
+        decideAreaAccess('institution', page, member(role))
+      )
+    expect(open('/institution/dashboard')).toEqual(['institution_admin', 'program_manager'])
+    expect(open('/institution/cohorts')).toEqual(['institution_admin', 'program_manager', 'facilitator'])
+    expect(open('/institution/reports')).toEqual(['institution_admin', 'program_manager', 'viewer'])
   })
 
   it('keeps people with no membership out', () => {

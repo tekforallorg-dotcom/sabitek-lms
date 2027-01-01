@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { supabase } from '@/lib/supabase'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { createAuditLog } from '@/lib/audit-logger'
 import type { TablesUpdate } from '@/types/supabase'
 
@@ -12,33 +12,11 @@ export async function PATCH(
     // Await params (Next.js 15 requirement)
     const { userId } = await params
 
-    // Verify admin authentication
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Verify user is super admin
-    const { data: adminProfile, error: profileError } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', user.id)
-      .single()
-
-    if (profileError || !adminProfile?.is_super_admin) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     // Prevent self-modification
-    if (userId === user.id) {
+    if (userId === auth.userId) {
       return NextResponse.json({ error: 'Cannot modify your own account' }, { status: 400 })
     }
 
@@ -91,9 +69,16 @@ export async function PATCH(
       return NextResponse.json({ error: 'Failed to update user' }, { status: 500 })
     }
 
+    // A closed account cannot sign in or renew its session either. Every request
+    // is refused by middleware as well, so a failure here leaves no way in.
+    const { error: banError } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+      ban_duration: action === 'activate' ? 'none' : '876000h',
+    })
+    if (banError) console.error('Sign-in not changed for the account:', banError.message)
+
     // Create audit log
     await createAuditLog({
-      actor_user_id: user.id,
+      actor_user_id: auth.userId,
       action: auditAction,
       entity_type: 'user',
       entity_id: userId,

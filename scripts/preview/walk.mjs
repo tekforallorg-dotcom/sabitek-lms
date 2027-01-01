@@ -26,6 +26,14 @@ const WALKS = [
   ['bosssuspended', '/admin', '/dashboard'], ['bosssuspended', '/dashboard', '/dashboard'], ['bosssuspended', '/instructor', '/dashboard'],
   ['bossteacher', '/admin', '/instructor'],
   ['bossonce', '/admin', '/admin'],
+  // One school's people: each to their own work, and turned away from the rest.
+  ['principal', '/dashboard', '/institution/dashboard'], ['principal', '/institution/settings', '/institution/settings'],
+  ['manager', '/institution/settings', '/institution/dashboard'], ['manager', '/institution/courses', '/institution/courses'],
+  ['facilitator', '/dashboard', '/institution/cohorts'], ['facilitator', '/institution/dashboard', '/institution/cohorts'], ['facilitator', '/institution/cohorts/create', '/institution/cohorts'],
+  ['facilitator', '/institution/cohorts/00000014-0000-4000-8000-000000000002', '/institution/cohorts/00000014-0000-4000-8000-000000000002'],
+  ['viewer', '/institution/cohorts', '/institution/reports'], ['viewer', '/dashboard', '/institution/reports'],
+  ['writer', '/institution/cohorts', '/instructor'], ['writer', '/instructor/courses/create', '/instructor/courses/create'],
+  ['gonestaff', '/institution/cohorts', '/auth/login'], ['newsolo', '/courses', '/courses'], ['classmate', '/courses', '/courses'],
 ]
 /** Once there, watched this long: going round in circles starts after arriving. */
 const STAYS_FOR = 6000

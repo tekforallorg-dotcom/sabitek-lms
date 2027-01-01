@@ -47,7 +47,7 @@ const builderSteps = [
 
 export default function CreateCoursePage() {
   const router = useRouter()
-  const { user, userProfile, loading } = useAuth()
+  const { user, loading } = useAuth()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [coverImageUrl, setCoverImageUrl] = useState('')
@@ -75,10 +75,8 @@ export default function CreateCoursePage() {
     if (!loading && !user) {
       router.push('/auth/login')
     }
-    if (!loading && userProfile && userProfile.role !== 'instructor') {
-      router.push('/dashboard')
-    }
-  }, [user, userProfile, loading, router])
+    // Who may be here is decided by the guard around the instructor's pages.
+  }, [user, loading, router])
 
   const onSubmit = async (data: CourseInput) => {
     console.log('Form submitted with data:', data)
@@ -169,7 +167,7 @@ export default function CreateCoursePage() {
     )
   }
 
-  if (!user || userProfile?.role !== 'instructor') {
+  if (!user) {
     return null
   }
 

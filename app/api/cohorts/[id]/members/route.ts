@@ -4,6 +4,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { cohortMemberQuerySchema } from '@/lib/validations/program'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { staffMay } from '@/lib/permissions'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
 import { memberCounts } from '@/lib/cohorts/member-list'
 import { readAll, readCount } from '@/lib/read-all'
@@ -94,7 +95,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership) {
+    if (!staffMay(membership?.role, 'runCohorts')) {
       return ApiErrors.forbidden('Not authorized to view cohort members')
     }
 
@@ -232,7 +233,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager', 'facilitator'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'runCohorts')) {
       return ApiErrors.forbidden('Not authorized to add members')
     }
 

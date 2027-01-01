@@ -4,10 +4,11 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateProgramSchema } from '@/lib/validations/program'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { staffMay } from '@/lib/permissions'
 
 
 /** Who may change a program. The page shows its edit button by the same rule. */
-const canManageProgram = (role: string | undefined) => role === 'institution_admin' || role === 'program_manager'
+const canManageProgram = (role: string | undefined) => staffMay(role, 'managePrograms')
 
 interface RouteParams {
   params: Promise<{ id: string }>
@@ -74,7 +75,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     console.log('Membership:', membership?.role || 'none')
 
     // Check if program is public or user is a member
-    if (!membership && program.visibility !== 'public') {
+    if (!staffMay(membership?.role, 'seePrograms') && program.visibility !== 'public') {
       console.log('Access denied: no membership and visibility =', program.visibility)
       return ApiErrors.forbidden('Not authorized to view this program')
     }
@@ -266,7 +267,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || membership.role !== 'institution_admin') {
+    if (!staffMay(membership?.role, 'deletePrograms')) {
       return ApiErrors.forbidden('Only institution admins can delete programs')
     }
 

@@ -2,15 +2,17 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import {
-  AREA_DENIED_REDIRECT,
   allowWhenFactsUnavailable,
   decideAreaAccess,
   getProtectedArea,
+  homeOf,
 } from '@/lib/route-access'
 import { loadAreaFacts } from '@/lib/route-access.server'
 import { signInPath } from '@/lib/post-auth-redirect'
 import { decideRequest } from '@/lib/request-identity'
 import { callers } from '@/lib/request-identity.server'
+import { isAccountClosed } from '@/lib/account-gate.server'
+import { ACCOUNT_CLOSED } from '@/lib/api-refusals'
 
 /** Page prefixes that require a signed-in user. */
 const PROTECTED_PREFIXES = [
@@ -50,6 +52,12 @@ export async function middleware(request: NextRequest) {
           },
         }
       )
+    }
+
+    // resolve-route answers a closed account too: it only says where to go, and
+    // the pages there send them to the sign-in page (below).
+    if (verdict.person && pathname !== '/api/auth/resolve-route' && (await isAccountClosed(verdict.person))) {
+      return NextResponse.json({ error: 'This account is not active', code: ACCOUNT_CLOSED }, { status: 403 })
     }
 
     const response = NextResponse.next()
@@ -100,6 +108,10 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(new URL(signInPath(pathname + request.nextUrl.search), request.url))
     }
 
+    if (await isAccountClosed(user.id)) {
+      return NextResponse.redirect(new URL('/auth/login?closed=1', request.url))
+    }
+
     // ── Role-restricted areas: decided here, on the server ──
     // /admin, /instructor and /institution used to be gated only by client
     // components, so the page was served to anyone signed in and then
@@ -113,7 +125,7 @@ export async function middleware(request: NextRequest) {
 
       if (!allowed) {
         const deniedUrl = request.nextUrl.clone()
-        deniedUrl.pathname = AREA_DENIED_REDIRECT
+        deniedUrl.pathname = facts ? homeOf(facts) : '/dashboard'
         deniedUrl.search = ''
         const redirect = NextResponse.redirect(deniedUrl)
         // Keep any session cookies refreshed during this request.

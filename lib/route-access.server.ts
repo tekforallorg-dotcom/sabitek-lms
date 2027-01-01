@@ -21,7 +21,8 @@ export async function loadAreaFacts(userId: string): Promise<AreaFacts | null> {
         .from('institution_members')
         .select('role')
         .eq('user_id', userId)
-        .eq('status', 'active'),
+        .eq('status', 'active')
+        .order('created_at', { ascending: false }),
     ])
 
     if (profileRes.error || membershipRes.error) {

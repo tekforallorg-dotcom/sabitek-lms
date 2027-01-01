@@ -3,6 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { staffMay } from '@/lib/permissions'
 
 
 interface RouteParams {
@@ -57,7 +58,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership && program.visibility !== 'public') {
+    if (!staffMay(membership?.role, 'seePrograms') && program.visibility !== 'public') {
       return ApiErrors.forbidden('Not authorized to view this program')
     }
 
@@ -89,7 +90,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         .in('id', courseIds)
 
       if (courses) {
-        coursesMap = Object.fromEntries(courses.map(c => [c.id, c]))
+        // A course still being written is for those who choose the courses.
+        const managing = staffMay(membership?.role, 'managePrograms')
+        coursesMap = Object.fromEntries(
+          courses.filter((c) => managing || c.status === 'published').map((c) => [c.id, c])
+        )
       }
     }
 
@@ -145,7 +150,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'managePrograms')) {
       return ApiErrors.forbidden('Not authorized to manage this program')
     }
 
@@ -300,7 +305,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'managePrograms')) {
       return ApiErrors.forbidden('Not authorized to manage this program')
     }
 

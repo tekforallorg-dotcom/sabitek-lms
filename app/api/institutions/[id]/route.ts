@@ -3,6 +3,7 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { updateInstitutionSchema } from '@/lib/validations/institution'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 import { INSTITUTION_PRIVATE_FIELDS } from '@/lib/institutions/private-fields'
 
 
@@ -33,7 +34,7 @@ export async function GET(
     // Who is asking? The creator and platform admins see everything; anyone
     // else sees approved institutions only, without the creator's email.
     let isCreator = false
-    let isPlatformAdmin = false
+    let isAdmin = false
 
     if (token) {
       const { data: { user } } = await supabaseAdmin.auth.getUser(token)
@@ -42,15 +43,15 @@ export async function GET(
         if (!isCreator) {
           const { data: userProfile } = await supabaseAdmin
             .from('users')
-            .select('is_super_admin, platform_role')
+            .select('is_super_admin, status')
             .eq('id', user.id)
             .single()
-          isPlatformAdmin = !!userProfile?.is_super_admin || !!userProfile?.platform_role
+          isAdmin = isPlatformAdmin(userProfile)
         }
       }
     }
 
-    if (isCreator || isPlatformAdmin) return apiSuccess(institution)
+    if (isCreator || isAdmin) return apiSuccess(institution)
 
     if (institution.status !== 'approved') {
       return ApiErrors.notFound('Institution not found')
@@ -99,12 +100,12 @@ export async function PATCH(
 
     const { data: userProfile } = await supabaseAdmin
       .from('users')
-      .select('is_super_admin, platform_role')
+      .select('is_super_admin, status')
       .eq('id', user.id)
       .single()
 
     const isInstitutionAdmin = membership?.role === 'institution_admin'
-    const isPlatformAdmin = userProfile?.is_super_admin || !!userProfile?.platform_role
+    const isAdmin = isPlatformAdmin(userProfile)
 
     if (!isInstitutionAdmin && !isPlatformAdmin) {
       return ApiErrors.forbidden('Only institution admins can update this institution')

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { createHash } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { catalogueFor, publicCourses } from '@/lib/access/catalogue.server'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
 import { isLessonLocked } from '@/lib/access/lesson-open'
@@ -636,12 +637,12 @@ export async function POST(request: NextRequest) {
     // ── Course catalog: Sabitek courses get recommended FIRST ──
     let courseCatalog = ''
     try {
-      const { data: catalogRows } = await supabaseAdmin
-        .from('courses')
-        .select('title, slug, difficulty_level, description')
-        .eq('status', 'published')
-        .limit(30)
-      if (catalogRows && catalogRows.length > 0) {
+      // Only what this person is shown anywhere else: a school's own course is
+      // not named to somebody outside it.
+      const catalogRows = userContext?.userId
+        ? (await catalogueFor(userContext.userId)).courses.slice(0, 30)
+        : (await publicCourses()).slice(0, 30)
+      if (catalogRows.length > 0) {
         courseCatalog =
           `\n\nAVAILABLE SABITEK COURSES (when the learner's goal, question, or interest matches any of these, recommend the Sabitek course FIRST, before suggesting any external tool, platform, or resource. Present it as a markdown link in EXACTLY this form: [Course Title](/courses/slug). Recommend at most 2 courses per reply and never invent a course that is not on this list):\n` +
           catalogRows

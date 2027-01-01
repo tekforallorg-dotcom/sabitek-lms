@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -32,6 +33,15 @@ export default function LoginPage() {
 
   // Pages that need an account link here with ?redirect=/where/they/were.
   // Remember it so sign-in can send the person back there.
+  // Sent here because the account was closed (middleware.ts): say so, and end
+  // what is left of the session on this computer.
+  const [closed, setClosed] = useState(false)
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('closed')) return
+    setClosed(true)
+    void supabase.auth.signOut({ scope: 'local' })
+  }, [])
+
   useEffect(() => {
     rememberReturnPath(new URLSearchParams(window.location.search).get('redirect'))
   }, [])
@@ -112,6 +122,11 @@ export default function LoginPage() {
         description="Enter your credentials to access your account"
       >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+          {closed && !error && (
+            <p role="alert" className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-base text-gray-900">
+              This account is closed. If that is a mistake, ask your school to open it again.
+            </p>
+          )}
           {error && (
             <div className="bg-red-50 text-red-600 p-4 rounded-xl text-sm border border-red-100 flex items-start gap-3">
               <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0 mt-1" />

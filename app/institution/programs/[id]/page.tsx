@@ -5,6 +5,7 @@ import { useRouter, useParams } from 'next/navigation'
 import Link from 'next/link'
 import Image from 'next/image'
 import { useAuth } from '@/hooks/useAuth'
+import { DashboardCrumb, useStaffMay } from '@/components/auth/StaffRole'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -284,6 +285,7 @@ function AddCourseModal({ isOpen, onClose, programId, existingCourseIds, onCours
 
 /* ── Page ── */
 export default function ProgramDetailPage() {
+  const canManage = useStaffMay()('manageCohorts')
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const params = useParams()
@@ -543,7 +545,7 @@ export default function ProgramDetailPage() {
               <span className="font-medium text-gray-900 text-sm">Program Details</span>
             </div>
             <nav className="hidden sm:flex items-center gap-2 text-sm text-gray-500">
-              <Link href="/institution/dashboard" className="hover:text-red-600 transition-colors">Dashboard</Link>
+              <DashboardCrumb>Dashboard</DashboardCrumb>
               <ChevronRight className="w-3.5 h-3.5" />
               <Link href="/institution/programs" className="hover:text-red-600 transition-colors">Programs</Link>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -737,11 +739,13 @@ export default function ProgramDetailPage() {
                   </div>
                   <h2 className="font-medium text-gray-900">Cohorts</h2>
                 </div>
+                {canManage && (
                 <Link href={`/institution/cohorts/create?program_id=${programId}`}>
                   <Button size="sm" className="bg-red-600 hover:bg-red-700 text-white gap-1 text-xs h-8">
                     <Plus className="w-3.5 h-3.5" />New
                   </Button>
                 </Link>
+                )}
               </div>
 
               {!program.cohorts || program.cohorts.length === 0 ? (
@@ -751,11 +755,13 @@ export default function ProgramDetailPage() {
                   </div>
                   <p className="font-medium text-gray-900 text-sm mb-1">No cohorts yet</p>
                   <p className="text-xs text-gray-500 mb-4">Create a cohort to start enrolling learners</p>
+                  {canManage && (
                   <Link href={`/institution/cohorts/create?program_id=${programId}`}>
                     <Button size="sm" className="bg-red-600 hover:bg-red-700 text-white gap-2 text-xs">
                       <Plus className="w-3.5 h-3.5" />Create First Cohort
                     </Button>
                   </Link>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y divide-gray-100">

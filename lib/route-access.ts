@@ -10,6 +10,8 @@
  * `decideAreaAccess` is a pure function so the rules can be unit tested.
  */
 
+import { STAFF_HOME, staffMayOpen, type StaffRole } from '@/lib/permissions'
+
 export type ProtectedArea = 'admin' | 'instructor' | 'institution'
 
 /**
@@ -28,7 +30,7 @@ export interface AreaFacts {
   isSuperAdmin: boolean
   /** users.role: 'learner' | 'instructor' | 'admin' */
   role: string | null
-  /** Roles of the user's ACTIVE institution memberships. */
+  /** Roles of the user's ACTIVE institution memberships, the newest first: the school its pages are about. */
   membershipRoles: string[]
 }
 
@@ -50,8 +52,8 @@ export function getProtectedArea(pathname: string): ProtectedArea | null {
  * - admin:       platform super admins only.
  * - instructor:  users whose role is instructor, anyone holding an active
  *                institution membership as an instructor, and super admins.
- * - institution: anyone with an active institution membership (any role), and
- *                super admins. /institution/apply is open to every signed-in
+ * - institution: what their role at the school is for, page by page (see
+ *                lib/permissions.ts), and super admins. /institution/apply is open to every signed-in
  *                user, because it is how you become an institution.
  */
 export function decideAreaAccess(area: ProtectedArea, pathname: string, facts: AreaFacts): boolean {
@@ -64,12 +66,17 @@ export function decideAreaAccess(area: ProtectedArea, pathname: string, facts: A
       return facts.role === 'instructor' || facts.membershipRoles.includes('instructor')
     case 'institution':
       if (pathname === '/institution/apply') return true
-      return facts.membershipRoles.length > 0
+      return staffMayOpen(facts.membershipRoles[0], pathname)
   }
 }
 
-/** Where to send someone who may not open the area. */
-export const AREA_DENIED_REDIRECT = '/dashboard'
+/** Where somebody's own work starts. Anybody turned away from a page is sent here too. */
+export function homeOf(facts: AreaFacts): string {
+  if (facts.isSuperAdmin) return '/admin'
+  const atSchool = STAFF_HOME[facts.membershipRoles[0] as StaffRole]
+  if (atSchool) return atSchool
+  return facts.role === 'instructor' ? '/instructor' : '/dashboard'
+}
 
 /**
  * If the facts could not be loaded (database hiccup), should the request be

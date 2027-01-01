@@ -1,18 +1,8 @@
 import { NextRequest } from 'next/server'
-import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
-
-async function isPlatformAdmin(userId: string): Promise<boolean> {
-  const { data } = await supabaseAdmin
-    .from('users')
-    .select('is_super_admin, platform_role')
-    .eq('id', userId)
-    .single()
-  
-  return data?.is_super_admin || !!data?.platform_role
-}
 
 /**
  * GET /api/admin/institutions/[id]
@@ -25,17 +15,9 @@ export async function GET(
   try {
     const { id } = await params
 
-    // 1. Authenticate
-    const token = extractBearerToken(request.headers.get('authorization'))
-    if (!token) return ApiErrors.unauthorized()
-
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !user) return ApiErrors.unauthorized()
-
-    // 2. Check platform admin
-    if (!(await isPlatformAdmin(user.id))) {
-      return ApiErrors.forbidden('Platform admin access required')
-    }
+    // 1. An active platform admin
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     // 3. Fetch institution with relations
     const { data: institution, error } = await supabaseAdmin

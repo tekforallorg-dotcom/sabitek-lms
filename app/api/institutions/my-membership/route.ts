@@ -2,6 +2,8 @@ import { NextRequest } from 'next/server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { staffMay } from '@/lib/permissions'
+import { INSTITUTION_PRIVATE_FIELDS } from '@/lib/institutions/private-fields'
 
 
 /**
@@ -47,10 +49,13 @@ export async function GET(request: NextRequest) {
 
     const membership = memberships[0]
 
-    return apiSuccess({
-      ...membership,
-      institution: membership.institution,
-    })
+    // Contact details and our review notes are for whoever runs the school.
+    const institution: Record<string, unknown> = { ...membership.institution }
+    if (!staffMay(membership.role, 'editSchool')) {
+      for (const field of INSTITUTION_PRIVATE_FIELDS) delete institution[field]
+    }
+
+    return apiSuccess({ ...membership, institution })
 
   } catch (error) {
     console.error('My membership GET error:', error)

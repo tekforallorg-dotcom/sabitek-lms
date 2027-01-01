@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { DashboardCrumb, useStaffMay } from '@/components/auth/StaffRole'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
 import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
@@ -61,6 +62,7 @@ function PageBackdrop() {
 }
 
 export default function ProgramsPage() {
+  const canManage = useStaffMay()('managePrograms')
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const [programs, setPrograms] = useState<Program[]>([])
@@ -190,9 +192,7 @@ export default function ProgramsPage() {
               <span className="font-medium text-gray-900">Programs</span>
             </div>
             <div className="flex items-center gap-2 text-sm text-gray-500">
-              <Link href="/institution/dashboard" className="hover:text-red-600 transition-colors">
-                Dashboard
-              </Link>
+              <DashboardCrumb>Dashboard</DashboardCrumb>
               <ChevronRight className="w-3.5 h-3.5" />
               <span className="text-gray-900 font-medium">Programs</span>
             </div>
@@ -210,12 +210,14 @@ export default function ProgramsPage() {
               </h1>
               <p className="text-gray-600 mt-1">Manage learning programs for {institution.name}</p>
             </div>
+            {canManage && (
             <Link href="/institution/programs/create">
               <Button className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all">
                 <Plus className="w-4 h-4 mr-2" />
                 Create Program
               </Button>
             </Link>
+            )}
           </div>
         </div>
       </div>
@@ -256,14 +258,16 @@ export default function ProgramsPage() {
               No programs <span className="font-serif italic text-red-600">yet</span>
             </h3>
             <p className="text-gray-600 mb-6">
-              Create your first program to start organizing courses and cohorts.
+              {canManage ? 'Create your first program to start organizing courses and cohorts.' : 'Your school has not set one up yet.'}
             </p>
+            {canManage && (
             <Link href="/institution/programs/create">
               <Button className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all">
                 <Plus className="w-4 h-4 mr-2" />
                 Create Your First Program
               </Button>
             </Link>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

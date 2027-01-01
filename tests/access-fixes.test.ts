@@ -242,7 +242,7 @@ describe('a locked lesson stays locked on the server', () => {
       'app/api/learner/lesson-data/route.ts',
       'app/api/learner/course-data/route.ts',
       'app/api/learner/resume/route.ts',
-      'app/api/catalog/route.ts',
+      'lib/access/catalogue.server.ts',
       'app/api/certificates/issue/route.ts',
     ]) {
       const route = read(path)
@@ -263,10 +263,10 @@ describe('team membership', () => {
     expect(get).toMatch(
       /const managesTeam =\s*membership\?\.status === 'active' &&\s*\(membership\.role === 'institution_admin' \|\| membership\.role === 'program_manager'\)/
     )
-    expect(get).toMatch(/if \(!managesTeam && !isPlatformAdmin\) \{\s*return ApiErrors\.forbidden\(/)
+    expect(get).toMatch(/if \(!managesTeam && !isAdmin\) \{\s*return ApiErrors\.forbidden\(/)
     expect(get).not.toContain('isMember')
     // Refused before the list is read.
-    expect(get.indexOf('if (!managesTeam && !isPlatformAdmin)')).toBeLessThan(get.indexOf("select('*, user:users!user_id"))
+    expect(get.indexOf('if (!managesTeam && !isAdmin)')).toBeLessThan(get.indexOf("select('*, user:users!user_id"))
   })
 
   it('the dashboard only asks for the list in those two roles', () => {
@@ -286,7 +286,8 @@ describe('team membership', () => {
 
   it("a cohort member who is not staff does not get classmates' rows, names or email addresses", () => {
     const cohort = read('app/api/cohorts/[id]/route.ts')
-    expect(cohort).toContain('.filter((m) => membership || m.user_id === user.id)')
+    expect(cohort).toContain('.filter((m) => runsIt || m.user_id === user.id)')
+    expect(cohort).toContain("const runsIt = staffMay(membership?.role, 'runCohorts')")
     // `membership` is the caller's active staff membership of the institution.
     expect(cohort).toMatch(/const \{ data: membership \} = await supabaseAdmin\s*\.from\('institution_members'\)/)
   })

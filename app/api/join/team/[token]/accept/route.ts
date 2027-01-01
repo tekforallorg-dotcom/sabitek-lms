@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { STAFF_HOME } from '@/lib/permissions'
 
 
 /**
@@ -132,12 +133,7 @@ export async function POST(
       joined: true,
       role: invite.role,
       institution_name: institution?.name || 'Institution',
-      next_route:
-        invite.role === 'instructor'
-          ? '/instructor'
-          : invite.role === 'viewer'
-          ? '/institution/reports'
-          : '/institution/dashboard',
+      next_route: STAFF_HOME[invite.role],
     })
   } catch (error) {
     console.error('Team invite accept error:', error)
