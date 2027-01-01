@@ -40,13 +40,22 @@ export interface AuthSession {
   accessToken: string
 }
 
+/** One place in the menu. */
+export interface MenuItem {
+  label: string
+  href: string
+}
+
 export interface ResolvedRoute {
   route: string
+  /** Their own menu; none: the usual one. */
+  menu?: MenuItem[] | null
   displayRole: string | null
   institutionName: string | null
 }
 
 export interface AuthSnapshot {
+  menu: MenuItem[] | null
   user: User | null
   userProfile: UserProfile | null
   loading: boolean
@@ -94,6 +103,10 @@ export const HOME_ROUTES = [
 const isHomeRoute = (value: unknown): value is string =>
   typeof value === 'string' && (HOME_ROUTES as readonly string[]).includes(value)
 
+/** Remembered menus lead inside this site, or are not used. */
+const isMenu = (value: unknown): value is MenuItem[] =>
+  Array.isArray(value) && value.every((item) => typeof item?.label === 'string' && /^\/(?!\/)/.test(item?.href))
+
 /** A guard asks for a fresh home route at most this often. */
 const REVALIDATE_AFTER_MS = 60_000
 
@@ -118,6 +131,7 @@ const INITIAL: AuthSnapshot = {
   loading: true,
   displayRole: null,
   institutionName: null,
+  menu: null,
   homeRoute: null,
   confirmedHomeRoute: null,
 }
@@ -128,6 +142,7 @@ const SIGNED_OUT: AuthSnapshot = {
   loading: false,
   displayRole: null,
   institutionName: null,
+  menu: null,
   homeRoute: DEFAULT_HOME_ROUTE,
   confirmedHomeRoute: DEFAULT_HOME_ROUTE,
 }
@@ -204,6 +219,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
         route: parsed.route,
         displayRole: typeof parsed.displayRole === 'string' ? parsed.displayRole : null,
         institutionName: typeof parsed.institutionName === 'string' ? parsed.institutionName : null,
+        menu: isMenu(parsed.menu) ? parsed.menu : null,
       }
     } catch {
       return null
@@ -277,6 +293,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       confirmedHomeRoute: resolved.route,
       displayRole: resolved.displayRole,
       institutionName: resolved.institutionName,
+      menu: resolved.menu ?? null,
     })
   }
 
@@ -334,6 +351,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               loading: true,
               displayRole: null,
               institutionName: null,
+              menu: null,
               homeRoute: null,
               confirmedHomeRoute: null,
             }
@@ -343,6 +361,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               homeRoute: remembered.route,
               displayRole: remembered.displayRole,
               institutionName: remembered.institutionName,
+              menu: remembered.menu ?? null,
             }
           : {}),
       })

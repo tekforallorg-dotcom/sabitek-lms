@@ -26,14 +26,14 @@ export const MENUS: Record<Role, readonly MenuItem[]> = {
     { label: 'Home', href: '/institution/dashboard' },
     { label: '{Cohorts}', href: '/institution/cohorts' },
     { label: '{Programs}', href: '/institution/programs' },
-    { label: 'Course library', href: '/institution/courses' },
+    { label: 'Team', href: '/institution/team' },
     { label: 'Reports', href: '/institution/reports' },
   ],
   program_manager: [
     { label: 'Home', href: '/institution/dashboard' },
     { label: '{Cohorts}', href: '/institution/cohorts' },
     { label: '{Programs}', href: '/institution/programs' },
-    { label: 'Course library', href: '/institution/courses' },
+    { label: 'Team', href: '/institution/team' },
     { label: 'Reports', href: '/institution/reports' },
   ],
   facilitator: [

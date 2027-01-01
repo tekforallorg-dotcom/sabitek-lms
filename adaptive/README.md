@@ -9,10 +9,11 @@ the blocks. Rules put them in order, free and in under a millisecond. An AI is
 asked only to understand a sentence the rules did not, and it can answer only
 with a handful of small changes that are checked before they count.
 
-> **Built and tested:** contract, catalogue, packs, engine, the AI's door and ladder,
-> saving. **Designed, not built:** the blocks' views and figures, the box people type
-> in, organisation settings, suggestions, evening summaries, the switch. Nobody
-> sees any of it yet. The real DeepSeek has not been asked yet either.
+> **Built and tested:** the rules, the words, saving, and the first page: the home of
+> organisation admins and programme managers, with "Change this page", its menu and
+> the team page. **Designed, not built:** the other roles' pages, the reports, what an
+> organisation sets for its people, suggestions, evening summaries. The switch is off,
+> so nobody sees any of it yet. The real DeepSeek has not been asked yet either.
 
 ## What moves and what never does
 
@@ -43,7 +44,7 @@ themselves slow people down unless the guess is nearly always right, so:
 and holds only what differs, so a better default still reaches everybody.
 
 ```
-5  limits            at most 3 blocks in week one, 6 after, 8 when busy, 5 on a phone
+5  limits            at most 3 blocks in week one, 4 after, 6 when busy, 5 on a phone
 4  the person        "cohorts first", "hide my team", "bigger text"
 3  the organisation  what its admin set for everybody with a role
 2  the type          what an NGO, a company or a school opens on
@@ -62,7 +63,10 @@ adaptive/
     catalogue.ts           every block: what it answers, for whom, which right, where
     <id>/view.tsx          how it looks: loaded, empty, loading, failed
     <id>/data.server.ts    its figures; asks for the right again
-  packs/                   what differs by organisation: words, openings. And the menus
+  packs/                   what differs by organisation: 14 ready-made ways of speaking, openings. And the menus
+  screens/                 the pages people see, and "Change this page"
+  ui/parts.tsx             the few pieces every block is made of
+  home.server.ts           who is asking, what they may have, and each block's figures
   engine/                  the rules. No React, no database, no AI
   ai/
     instructions/          what DeepSeek is told, in numbered files (its own README)
@@ -149,7 +153,15 @@ What keeps it there:
 5. What an organisation sets for its people.
 6. Suggestions, once there are weeks of real use to judge them by.
 
-The switch goes back to the old page at once, without a release.
+## Going back
+
+- **One person:** "Use the old page" at the bottom of the page, and "Use the new page" to return.
+- **Everybody, or one organisation:** `platform_settings.adaptive_home` is `false`, `true`, or a
+  list of organisation ids. It works within half a minute, without a release.
+- **If the new page cannot be worked out at all,** the old one opens by itself.
+- **The database:** `20270107_adaptive_rollback.sql`. Only what people chose is lost.
+
+The old page is kept whole, in `components/institution/OldDashboard.tsx`, until the owner says it can go.
 
 ## Taken from others, and not
 

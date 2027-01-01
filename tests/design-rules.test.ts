@@ -26,7 +26,7 @@ const load = (dirs: string[]) =>
     .flatMap((dir) => sourceFiles(join(ROOT, dir)))
     .map((full) => ({ path: posix(relative(ROOT, full)), lines: readFileSync(full, 'utf8').split('\n') }))
 
-const FILES = load(['app', 'components'])
+const FILES = load(['app', 'components', 'adaptive'])
   // Social preview images and the emails sent by server routes are documents,
   // not interface.
   .filter((file) => !file.path.endsWith('opengraph-image.tsx') && !file.path.startsWith('app/api/'))

@@ -1,5 +1,6 @@
 import type { Change, Context } from '@/adaptive/contract/types'
 import type { Words } from '@/adaptive/packs/words'
+import { anybodysWords } from '@/adaptive/packs/word-sets'
 import { allowedBlocks } from '@/adaptive/engine/compose'
 
 /**
@@ -22,28 +23,34 @@ export function plainWish(text: string): string {
 }
 
 const SAYS: [RegExp, Change][] = [
-  [/\b(start over|reset|as it was|put it back|default)\b/, { do: 'reset' }],
-  [/\b(bigger|larger|large|big)\b.*\b(text|letters|words|writing|font)\b|\b(text|letters|writing|font)\b.*\b(bigger|larger|large)\b|\bcan'?t (see|read)\b/, { do: 'text', to: 'large' }],
+  [/\b(start (over|again|afresh)|reset|(as|how|the way) it was|put it back|default|original|undo (everything|all)|back to normal)\b/, { do: 'reset' }],
+  [/\b(bigger|larger|large|big)\b.*\b(text|letters|words|writing|font)\b|\b(text|letters|writing|font)\b.*\b(bigger|larger|large)\b|\bcan(no|')?t (see|read)\b|\b(too small|hard to (see|read)|my eyes|zoom in)\b/, { do: 'text', to: 'large' }],
   [/\b(smaller|normal)\b.*\b(text|letters|writing|font)\b/, { do: 'text', to: 'normal' }],
-  [/\b(too much|less|simpler|simple|only what (needs|i need)|fewer things|keep it simple)\b/, { do: 'less' }],
+  [/\b(too (much|many|busy|full|crowded)|less|simpler|simple|simplify|cluttered|declutter|clean (up|it)|tidy|only what (needs|i need|matters)|just the (basics|important)|fewer (things)?)\b/, { do: 'less' }],
 ]
-const FIRST = /\b(first|top|before|up|most important)\b/
-const HIDE = /\b(hide|remove|don'?t (show|need|want)|no more|take (away|off)|without|close)\b/
-const SHOW = /\b(show|add|bring|see|want|need|put|give|open)\b/
+const FIRST = /\b(first|top|before|up|above|most important|(start|begin|open|lead) with|at the (start|beginning|front))\b/
+const HIDE = /\b(hide|remove|don'?t (show|need|want|use|like)|no more|take (away|off|out)|without|close|get rid of|drop|delete|comot|never (use|look at))\b/
+const SHOW = /\b(show|add|bring|see|want|need|put|give|open|include|display|where (is|are)|let me|check)\b/
 /** Two wishes in one, or a condition: left to something cleverer. */
 const INVOLVED = /\b(and|but|then|if|when|except|unless|instead|not)\b/
+
+/** The blocks that are about one thing go by every name for it, this organisation's own first. */
+export const namesOf = (block: string, words?: Words): string[] =>
+  block === 'my_cohorts' ? [...(words ? [words.cohorts, words.cohort] : []), ...anybodysWords('cohort')]
+  : block === 'programme_dates' ? [...(words ? [words.programs, words.program] : []), ...anybodysWords('program')]
+  : []
 
 export function understand(text: string, context: Context, words: Words): Change[] | null {
   const wish = plainWish(text)
   if (!wish) return []
-  if (INVOLVED.test(wish.replace(/don't (show|need|want)/g, ''))) return null
+  if (INVOLVED.test(wish.replace(/don't (show|need|want|use|like)/g, ''))) return null
 
   const setting = SAYS.find(([pattern]) => pattern.test(wish))
   const blocks = allowedBlocks(context).filter((block) => block.zone !== 'lead')
+  const taken = new Set(blocks.flatMap((block) => block.called))
   const named = blocks
     .map((block) => {
-      const own = ['learners', 'cohorts', 'programs'].filter((name) => block.says.toLowerCase().includes(`{${name}}`) || block.says.toLowerCase().includes(`{${name.slice(0, -1)}}`))
-      const names = [...block.called, ...(block.id === 'my_cohorts' || block.id === 'programme_dates' ? own.map((name) => words[name as keyof Words]) : [])]
+      const names = [...block.called, ...namesOf(block.id, words).filter((name) => !taken.has(name))]
       return { id: block.id, length: Math.max(0, ...names.filter((name) => new RegExp(`\\b${name.replace(/'/g, "'?")}\\b`).test(wish)).map((name) => name.length)) }
     })
     .filter((block) => block.length > 0)

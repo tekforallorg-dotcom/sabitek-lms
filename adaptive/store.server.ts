@@ -10,7 +10,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
  * role; nothing here takes either from a browser. A page never waits for this or
  * fails on it: when it cannot be read, the page is its default.
  */
-const preferenceSchema = z.object({ v: z.literal(1), changes: z.array(changeSchema).max(40) })
+export const preferenceSchema = z.object({ v: z.literal(1), changes: z.array(changeSchema).max(40) })
 
 const read = (row: { preference: unknown } | null): Preference | null => {
   const parsed = preferenceSchema.safeParse(row?.preference)

@@ -46,6 +46,13 @@ alter table public.adaptive_answers enable row level security;
 revoke all on table public.adaptive_preferences, public.adaptive_defaults, public.adaptive_answers from anon, authenticated;
 grant select, insert, update, delete on table public.adaptive_preferences, public.adaptive_defaults, public.adaptive_answers to service_role;
 
+-- The switch. false: the page everybody knows. true: the new one for every
+-- organisation. A list of organisation ids: the new one for those. It works
+-- within half a minute, without a release.
+insert into public.platform_settings (key, value, description, is_public)
+values ('adaptive_home', 'false'::jsonb, 'New organisation home: false, true, or a list of organisation ids', false)
+on conflict (key) do nothing;
+
 commit;
 
 -- After running, all three should say true:

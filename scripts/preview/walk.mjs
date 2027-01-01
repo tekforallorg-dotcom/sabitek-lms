@@ -33,6 +33,8 @@ const WALKS = [
   ['facilitator', '/institution/cohorts/00000014-0000-4000-8000-000000000002', '/institution/cohorts/00000014-0000-4000-8000-000000000002'],
   ['viewer', '/institution/cohorts', '/institution/reports'], ['viewer', '/dashboard', '/institution/reports'],
   ['writer', '/institution/cohorts', '/instructor'], ['writer', '/instructor/courses/create', '/instructor/courses/create'],
+  ['organiser', '/dashboard', '/institution/dashboard'], ['organiser', '/institution/team', '/institution/team'], ['coordinator', '/institution/team', '/institution/team'],
+  ['runner', '/institution/dashboard', '/institution/cohorts'], ['runner', '/institution/team', '/institution/cohorts'], ['viewer', '/institution/team', '/institution/reports'],
   ['gonestaff', '/institution/cohorts', '/auth/login'], ['newsolo', '/courses', '/courses'], ['classmate', '/courses', '/courses'],
 ]
 /** Once there, watched this long: going round in circles starts after arriving. */

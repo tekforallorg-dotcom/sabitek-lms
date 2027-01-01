@@ -239,6 +239,31 @@ export function buildWorld() {
   learner('oldsolo', { created_at: '2026-03-01T00:00:00Z' })
   learner('newsolo', { created_at: '2027-02-01T00:00:00Z' })
 
+  // A training centre on the new home page (docs: adaptive/README.md): one cohort
+  // going well, one with people waiting, and one to come that nobody runs.
+  const centre = uuid(5, 9)
+  instructor('trainer', { full_name: 'Trainer Obi' })
+  db.institutions.push({ id: centre, type: 'training_center', terminology_pack: null, name: 'Lagos Digital Skills Centre', slug: 'lagos-skills', status: 'approved' })
+  db.platform_settings = [{ key: 'adaptive_home', value: [centre], is_public: false }]
+  Object.assign(db, { adaptive_preferences: [], adaptive_defaults: [], adaptive_answers: [], institution_invites: [] })
+  for (const [key, role, full_name] of [['organiser', 'institution_admin', 'Ngozi Okafor'], ['coordinator', 'program_manager', 'Tunde Bello'], ['runner', 'facilitator', 'Amina Sule']])
+    db.institution_members.push({ id: id(12), user_id: instructor(key, { role: 'learner', full_name }), institution_id: centre, role, status: 'active', created_at: ago(40) })
+  db.institution_invites.push({ id: id(24), institution_id: centre, role: 'facilitator', email: 'new@preview.test', token: 'made-up', status: 'ACTIVE', expires_at: null, use_count: 0, max_uses: 1, created_at: ago(1) })
+  for (const [n, name, programme, places, learned, asked] of [[3, 'Cohort 3', 'AI for Work', 40, 30, 0], [4, 'Cohort 4', 'Digital Marketing Basics', 40, 22, 6], [5, 'Cohort 5', 'Data Basics', 40, 0, 0]]) {
+    const { row, lessons } = course({ instructor: people_by_key.trainer.id, title: programme, modules: modulesOf(2, 6, 'Part') })
+    const program = uuid(13, 30 + n), cohort = uuid(14, 30 + n)
+    db.programs.push({ id: program, name: programme, institution_id: centre, status: 'active', visibility: 'private', created_at: ago(30), start_date: ago(20).slice(0, 10), end_date: ago(-60).slice(0, 10) })
+    db.program_courses.push({ id: uuid(16, 30 + n), program_id: program, course_id: row.id, position: 0, is_required: true, unlock_rules: null })
+    db.cohorts.push({ id: cohort, name, slug: `cohort-${n}`, program_id: program, status: 'active', enrollment_mode: 'approval_required', created_at: ago(30), start_date: ago(n === 5 ? -12 : 40 - n).slice(0, 10), end_date: null })
+    if (n !== 5) db.cohort_facilitators.push({ cohort_id: cohort, user_id: people_by_key.runner.id, added_by: people_by_key.organiser.id, created_at: ago(5) })
+    for (let i = 0; i < places + asked; i++) {
+      const user = people[(n - 3) * 50 + 200 + i].id
+      const waits = i >= places
+      db.cohort_members.push({ id: id(15), cohort_id: cohort, user_id: user, status: waits ? 'pending_approval' : 'active', created_at: ago(waits ? 3 - i % 3 : 20), joined_at: waits ? null : ago(20), applied_at: waits ? ago(3 - i % 3) : null })
+      if (i < learned) db.user_progress.push({ id: id(8), user_id: user, lesson_id: lessons[i % 6].id, course_id: row.id, completed_at: ago(1 + i % 5) })
+    }
+  }
+
   // Platform admins: one as it should be, one whose account was suspended, and
   // one whose own record the browser can read only once (see fake-supabase.mjs).
   instructor('boss', { role: 'learner', is_super_admin: true })

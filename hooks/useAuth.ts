@@ -6,7 +6,7 @@ import { UserProfile } from '@/types'
 import { RETURN_KEY, takeReturnPath } from '@/lib/post-auth-redirect'
 import { enter } from '@/lib/enter'
 import { arrive, hasLeft, leave } from '@/lib/leave'
-import { createAuthStore, DEFAULT_HOME_ROUTE, type ResolvedRoute } from '@/lib/auth-store'
+import { createAuthStore, DEFAULT_HOME_ROUTE, type MenuItem, type ResolvedRoute } from '@/lib/auth-store'
 
 interface AuthReturn {
   user: User | null
@@ -15,6 +15,8 @@ interface AuthReturn {
   routeResolving: boolean
   displayRole: string | null
   institutionName: string | null
+  /** Their own menu, where the new pages are on. */
+  menu: MenuItem[] | null
   /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
   /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
@@ -60,6 +62,7 @@ async function fetchRoute(accessToken: string): Promise<ResolvedRoute | null> {
       route: payload.route || DEFAULT_HOME_ROUTE,
       displayRole: payload.display_role ?? null,
       institutionName: payload.institution_name ?? null,
+      menu: payload.menu ?? null,
     }
   } catch (err) {
     console.error('Error resolving post-login route:', err)
@@ -250,6 +253,7 @@ export function useAuth(): AuthReturn {
     routeResolving,
     displayRole: auth.displayRole,
     institutionName: auth.institutionName,
+    menu: auth.menu,
     homeRoute: auth.homeRoute,
     confirmedHomeRoute: auth.confirmedHomeRoute,
     refresh: authStore.refresh,

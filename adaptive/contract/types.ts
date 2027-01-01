@@ -42,6 +42,8 @@ export interface Context {
 export interface BlockManifest {
   /** Never reused and never renamed: saved layouts hold it. */
   id: string
+  /** Its heading, and its name in "Change this page". Takes the organisation's words, as `says` does. */
+  title: string
   /** What it answers, in one sentence. Shown to the person and to the AI. `{learners}` and the like become the organisation's own words. */
   says: string
   screen: Screen

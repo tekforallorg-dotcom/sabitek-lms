@@ -23,6 +23,27 @@ const type = (text) => `(() => { const i = document.activeElement; Object.getOwn
 
 /** name, instructor, size, then optionally: path, steps to run, full page */
 const SHOTS = [
+  // The organisation's home that fits the person (adaptive/README.md): as it opens, changed
+  // in words and from the list, put back, and the way to the old page and back again.
+  ...[LAPTOP, [768, 1024], PHONE].flatMap((size) => [
+    [`fits-home-${size[0]}`, 'organiser', size, { path: '/institution/dashboard', full: true }],
+    [`fits-team-${size[0]}`, 'organiser', size, { path: '/institution/team', full: true }],
+    [`fits-panel-${size[0]}`, 'organiser', size, { path: '/institution/dashboard', steps: [press('Change this page')] }],
+  ]),
+  ['fits-manager-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true }],
+  ['fits-menu-390', 'organiser', PHONE, { path: '/institution/dashboard', steps: [press('Open menu')] }],
+  ['fits-wish-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
+    press('Change this page'), `document.getElementById('wish').focus()`, type('please start with my projects'), press('Change it'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { const order = [...document.querySelectorAll('main h2')].map((h) => h.textContent); if (order[1] !== 'Your programmes') throw new Error('not first: ' + order); if (!document.body.innerText.includes('“Your programmes” is first now.')) throw new Error('not told') })()`] }],
+  ['fits-undone-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
+    press('Change this page'), press('Hide: '), `new Promise((r) => setTimeout(r, 1500))`, press('Close'), press('Undo'), `new Promise((r) => setTimeout(r, 1500))`,
+    `(() => { if (!document.body.innerText.includes('Undone.')) throw new Error('not undone') })()`] }],
+  ['fits-old-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
+    press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!document.body.innerText.includes('Training Center Dashboard') && !document.body.innerText.includes('TRAINING CENTER DASHBOARD')) throw new Error('not the old page') })()`,
+    `(() => { location.reload() })()`, `new Promise((r) => setTimeout(r, 5000))`, `(() => { if (!document.body.innerText.includes('You are on the old page.')) throw new Error('forgot the old page') })()`] }],
+  ['fits-back-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
+    `localStorage.length && 0`, press('Use the new page'), `new Promise((r) => setTimeout(r, 3000))`, `(() => { if (!document.body.innerText.includes('people are waiting to join Cohort 4')) throw new Error('not back') })()`] }],
+  ['fits-settings-1440', 'organiser', LAPTOP, { path: '/institution/settings', full: true, settle: 2500 }],
   ['home-1440', 'class45', LAPTOP, { full: true }], ['home-1024', 'class45', [1024, 768]], ['home-768', 'class45', [768, 1024], { full: true }],
   ['home-390', 'class45', PHONE, { full: true }], ['home-360', 'class45', [360, 740]],
   ['help-1440', 'class45', LAPTOP, { steps: [press('See who needs help')] }], ['help-390', 'class45', PHONE, { steps: [press('See who needs help')] }],

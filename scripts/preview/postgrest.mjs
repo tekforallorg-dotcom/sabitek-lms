@@ -87,6 +87,7 @@ function filter(text) {
     is: (value) => (arg === 'null' ? value == null : String(value) === arg),
     in: (value) => list.has(String(value)),
     gt: (value) => value != null && String(value) > arg,
+    gte: (value) => value != null && String(value) >= arg,
     lt: (value) => value != null && String(value) < arg,
   }[op]
   if (!passes) throw new Error(`The preview does not know the filter "${text}"`)

@@ -17,7 +17,7 @@ import { staffMay } from '@/lib/permissions'
  */
 
 /** How much is on a page. Fewer things at first, and on a phone. */
-const MOST: Record<Context['stage'], number> = { first_week: 3, regular: 6, busy: 8 }
+const MOST: Record<Context['stage'], number> = { first_week: 3, regular: 4, busy: 6 }
 const MOST_ON_A_PHONE = 5
 const MOST_CHANGES = 40
 
@@ -62,14 +62,15 @@ export function compose(context: Context, organisation: Preference | null = null
   }
 
   const lead = order.filter(isLead).slice(0, 1)
-  let rest = order.filter((id) => !isLead(id) && !hidden.has(id))
-  // On a slow line pictures come last, unless they were asked for.
-  if (context.slow) rest = [...rest.filter((id) => !blockCalled(id)!.heavy || wanted.has(id)), ...rest.filter((id) => blockCalled(id)!.heavy && !wanted.has(id))]
+  const rest = order.filter((id) => !isLead(id) && !hidden.has(id))
   // What was asked for is never what falls off the end.
   const room = Math.max(most - lead.length, wanted.size)
   const kept = new Set([...rest.filter((id) => wanted.has(id)), ...rest.filter((id) => !wanted.has(id))].slice(0, room))
+  const page = rest.filter((id) => kept.has(id))
+  // On a slow line pictures come last, unless they were asked for. The order changes, never what is there.
+  const late = (id: string) => context.slow && !!blockCalled(id)!.heavy && !wanted.has(id)
 
-  return { v: 1, screen: context.screen, blocks: arrange([...lead, ...rest.filter((id) => kept.has(id))], context), text }
+  return { v: 1, screen: context.screen, blocks: arrange([...lead, ...page.filter((id) => !late(id)), ...page.filter(late)], context), text }
 }
 
 /** Sizes, so that no half stands alone: two halves make a row, a lone one fills it. */

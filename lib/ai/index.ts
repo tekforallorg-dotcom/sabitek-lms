@@ -75,6 +75,7 @@ export interface GenerateTextInput {
   /** Upper bound on the length of the answer. */
   maxTokens: number
   temperature?: number
+  json?: boolean
   /** Tries per provider for temporary failures. Defaults to 2. */
   attempts?: number
   /** Treat an answer shorter than this as a failure and try again. */
@@ -115,6 +116,7 @@ export async function generateText(input: GenerateTextInput): Promise<GenerateTe
     messages,
     maxTokens: input.maxTokens,
     temperature: input.temperature,
+    json: input.json,
   }
 
   const providers = [input.provider ?? 'deepseek', ...(input.fallback ?? [])]

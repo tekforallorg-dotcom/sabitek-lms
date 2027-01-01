@@ -15,6 +15,7 @@ module.exports = {
   content: [
     './components/**/*.{js,ts,jsx,tsx,mdx}',
     './app/**/*.{js,ts,jsx,tsx,mdx}',
+    './adaptive/**/*.{ts,tsx}',
   ],
   theme: {
     // Five colours: gray for surfaces and text, red for the brand, and

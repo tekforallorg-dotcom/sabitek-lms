@@ -51,7 +51,7 @@ export async function liveDatabase(next: string): Promise<PGlite> {
   return pg
 }
 
-type Answer = { data: any; error: { code?: string; message: string } | null }
+type Answer = { data: any; count?: number; error: { code?: string; message: string } | null }
 
 /** The Supabase client, as far as the server routes under test use it, answered by this database with its own rules. */
 export function clientFor(pg: PGlite, signedIn: () => string | null) {
@@ -64,9 +64,9 @@ export function clientFor(pg: PGlite, signedIn: () => string | null) {
       return { data: null, error: { code, message } }
     }
   }
-  /** `table.*`, and the one joined person the routes ask for. */
+  /** `table.*`, and the person and organisation the routes ask for beside a place on a team. */
   const rowsOf = (table: string) =>
-    table === 'institution_members' ? `(select m.*, jsonb_build_object('status', u.status) as "user" from public.${table} m join public.users u on u.id = m.user_id)` : `public.${table}`
+    table === 'institution_members' ? `(select m.*, jsonb_build_object('status', u.status, 'full_name', u.full_name) as "user", to_jsonb(i) as institution from public.${table} m join public.users u on u.id = m.user_id left join public.institutions i on i.id = m.institution_id)` : `public.${table}`
 
   const from = (table: string) => {
     const values: unknown[] = []
@@ -96,6 +96,13 @@ export function clientFor(pg: PGlite, signedIn: () => string | null) {
       is: (c: string, _null: null) => filter(`${c} is null`),
       ilike: (c: string, v: string) => filter(`${c} ilike ${put(v)}`),
       gt: (c: string, v: unknown) => filter(`${c} > ${put(v)}`),
+      gte: (c: string, v: unknown) => filter(`${c} >= ${put(v)}`),
+      /** "a.is.null,b.gt.value" */
+      or: (any: string) =>
+        filter(`(${any.split(',').map((one) => {
+          const [, column, how, value] = one.match(/^(\w+)\.(is|gt|eq)\.(.*)$/)!
+          return how === 'is' ? `${column} is null` : `${column} ${how === 'gt' ? '>' : '='} ${put(value)}`
+        }).join(' or ')})`),
       in: (c: string, v: unknown[]) => filter(`${c}::text = any (${put(v)}::text[])`),
       order: (c: string) => ((order = `order by ${c}`), chain),
       range: (start: number, end: number) => ((limit = `limit ${end - start + 1} offset ${start}`), chain),
@@ -105,6 +112,8 @@ export function clientFor(pg: PGlite, signedIn: () => string | null) {
       then: async (resolve: (answer: Answer) => unknown, reject: (error: unknown) => unknown) => {
         const where = filters.length ? `where ${filters.join(' and ')}` : ''
         const answer = await ask(write ? write(where) : `select * from ${rowsOf(table)} t ${where} ${order} ${limit}`, values)
+        // Every row that fits: right as long as a test stays under the limit it asks for.
+        if (answer.data) answer.count = answer.data.length
         if (answer.data && one) {
           const [row] = answer.data
           if (one === 'single' && !row) return Promise.resolve({ data: null, error: { code: 'PGRST116', message: 'no row' } }).then(resolve, reject)

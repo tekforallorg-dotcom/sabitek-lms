@@ -12,6 +12,15 @@
 export const STAFF_ROLES = ['institution_admin', 'program_manager', 'facilitator', 'instructor', 'viewer'] as const
 export type StaffRole = (typeof STAFF_ROLES)[number]
 
+const ROLE_NAMES: Record<StaffRole, string> = {
+  institution_admin: 'Admin',
+  program_manager: 'Programme manager',
+  facilitator: 'Facilitator',
+  instructor: 'Instructor',
+  viewer: 'Viewer',
+}
+export const roleName = (role: string): string => ROLE_NAMES[role as StaffRole] ?? role.replace(/_/g, ' ')
+
 const ADMIN = ['institution_admin'] as const
 const MANAGERS = ['institution_admin', 'program_manager'] as const
 const RUNNERS = ['institution_admin', 'program_manager', 'facilitator'] as const

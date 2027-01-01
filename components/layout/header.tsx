@@ -9,7 +9,7 @@ import { isPlatformAdmin } from '@/lib/route-access'
 import NotificationBell from '@/components/layout/NotificationBell'
 // Wallet feature hidden (routes remain; nav entry removed)
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { User, Settings, LogOut, ChevronDown, Sparkles, MonitorCheck } from 'lucide-react'
+import { BookOpen, User, Settings, LogOut, ChevronDown, Sparkles, MonitorCheck } from 'lucide-react'
 
 /* Nav link with animated gradient underline */
 function NavLink({
@@ -44,7 +44,7 @@ function NavLink({
 
 export default function Header() {
   const pathname = usePathname()
-  const { user, userProfile, signOut, displayRole, homeRoute } = useAuth()
+  const { user, userProfile, signOut, displayRole, homeRoute, menu } = useAuth()
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
   const [isFinishing, setIsFinishing] = useState(false)
@@ -85,6 +85,9 @@ export default function Header() {
     return userProfile?.role === 'instructor' ? '/instructor' : '/dashboard'
   }
 
+  // A cohort's own page is still "Cohorts".
+  const isHere = (href: string) => pathname === href || pathname?.startsWith(`${href}/`)
+
   if (pathname?.startsWith('/auth/')) {
     return null
   }
@@ -103,7 +106,10 @@ export default function Header() {
 
           {/* Desktop Navigation */}
           <nav className="hidden md:flex items-center space-x-8">
-            {user && (
+            {user && menu?.map(({ href, label }) => (
+              <NavLink key={href} href={href} active={isHere(href)}>{label}</NavLink>
+            ))}
+            {user && !menu && (
               <>
                 <NavLink href="/courses" active={pathname === '/courses'}>
                   Courses
@@ -200,6 +206,17 @@ export default function Header() {
                             <Settings className="w-4 h-4" />
                             <span>Dashboard</span>
                           </Link>
+
+                          {menu && isInstructor && (
+                            <Link
+                              href="/instructor"
+                              onClick={() => setIsUserMenuOpen(false)}
+                              className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-gray-50 hover:text-red-600 transition-colors"
+                            >
+                              <BookOpen className="w-4 h-4" />
+                              <span>My teaching</span>
+                            </Link>
+                          )}
 
                         </div>
 
@@ -305,7 +322,22 @@ export default function Header() {
                 </div>
               )}
 
-              {user && (
+              {user && menu && (
+                <>
+                  {[...menu, { href: '/profile', label: 'My profile' }].map(({ href, label }) => (
+                    <Link
+                      key={href}
+                      href={href}
+                      aria-current={isHere(href) ? 'page' : undefined}
+                      className={`rounded-xl px-3 py-3 text-base font-medium transition-colors hover:bg-gray-50 ${isHere(href) ? 'text-red-600' : 'text-gray-700'}`}
+                      onClick={() => setIsMenuOpen(false)}
+                    >
+                      {label}
+                    </Link>
+                  ))}
+                </>
+              )}
+              {user && !menu && (
                 <>
                   <Link
                     href="/courses"

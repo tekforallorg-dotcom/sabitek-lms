@@ -5,6 +5,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { homeOf } from '@/lib/route-access'
 import { mostResponsible } from '@/lib/permissions'
 import { loadAreaFacts } from '@/lib/route-access.server'
+import { menuFor } from '@/adaptive/menu.server'
 
 const ROLE_NAMES: Record<string, string> = {
   institution_admin: 'Institution Admin',
@@ -33,7 +34,7 @@ export async function GET(request: NextRequest) {
       loadAreaFacts(user.id),
       supabaseAdmin
         .from('institution_members')
-        .select('role, institution:institutions!inner(name)')
+        .select('role, institution:institutions!inner(id, name, type, status, terminology_pack)')
         .eq('user_id', user.id)
         .eq('status', 'active')
         .order('created_at', { ascending: true }),
@@ -55,6 +56,8 @@ export async function GET(request: NextRequest) {
         ? 'Platform Admin'
         : (school && ROLE_NAMES[school.role]) || (facts.role === 'instructor' ? 'Instructor' : 'Learner'),
       institution_name: school?.institution.name ?? null,
+      // Their own menu, where the new pages are on. null: the menu everybody knows.
+      menu: school ? await menuFor(school.role, school.institution) : null,
     })
   } catch (error) {
     console.error('GET /api/auth/resolve-route error:', error)

@@ -21,6 +21,8 @@ export interface ProviderRequest {
   maxTokens: number
   /** Ignored by providers that do not accept it (Claude). */
   temperature?: number
+  /** The answer has to be json. DeepSeek only; the word and an example must be in the instructions. */
+  json?: boolean
 }
 
 export interface ProviderResult {
@@ -138,6 +140,7 @@ function deepseekBody(req: ProviderRequest, legacy: boolean, stream: boolean) {
     ],
     max_tokens: req.maxTokens,
     temperature: req.temperature ?? 0.7,
+    ...(req.json ? { response_format: { type: 'json_object' } } : {}),
     // The current model reasons before answering unless told not to. These
     // features want the direct answer the old model gave: faster, cheaper,
     // and `max_tokens` stays a limit on the answer itself.
