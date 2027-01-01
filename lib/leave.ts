@@ -7,6 +7,8 @@
 
 const LAST_PERSON = 'sabitek:last-person'
 const NOBODY = 'nobody'
+/** Which password reset is open in this browser; see lib/recovery-cookie.ts. */
+export const RESET_OPEN_COOKIE = 'sabitek-reset-open'
 /** A school's connection can be down at the end of a lesson. */
 const WAIT_MS = 5_000
 
@@ -46,6 +48,18 @@ function dropSessionCookies(browser: Browser): void {
 }
 
 /**
+ * A password somebody was choosing here is not for the next person to choose.
+ * Taking the number away is enough, connection or not: the proof, which scripts
+ * cannot reach, is worth nothing without it. The server is told as well, when
+ * it can be, and ends the proof itself.
+ */
+export function endReset(browser: Pick<Browser, 'document'> = window): void {
+  if (!browser.document.cookie.includes(`${RESET_OPEN_COOKIE}=`)) return
+  browser.document.cookie = `${RESET_OPEN_COOKIE}=; Path=/; Max-Age=0; SameSite=Strict`
+  void fetch('/auth/reset-password/link', { method: 'DELETE', keepalive: true }).catch(() => undefined)
+}
+
+/**
  * Ends the session, then empties the browser. When the sign-in service cannot
  * be reached it reports an error and leaves the session where it is, so the
  * cookies are taken away here whatever it says: nobody who has pressed
@@ -57,6 +71,7 @@ export async function leave(
   waitMs: number = WAIT_MS
 ): Promise<void> {
   left = true
+  endReset(browser)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([endSession(), new Promise((resolve) => (timer = setTimeout(resolve, waitMs)))])
@@ -65,6 +80,7 @@ export async function leave(
   }
   clearTimeout(timer)
   const empty = () => {
+    endReset(browser)
     dropSessionCookies(browser)
     emptyStores(browser)
     try {
@@ -89,6 +105,7 @@ export function arrive(userId: string, returnKey: string, browser: Browser = win
     const last = browser.localStorage.getItem(LAST_PERSON)
     if (last === userId) return
     if (last) emptyStores(browser, [returnKey])
+    if (last && last !== NOBODY) endReset(browser)
     browser.localStorage.setItem(LAST_PERSON, userId)
   } catch {
     // No storage, so nothing of anybody's.

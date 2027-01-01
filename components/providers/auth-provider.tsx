@@ -60,7 +60,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const signOut = async () => {
-    await leave(() => supabase.auth.signOut())
+    // This computer only: whoever left it signed in keeps their own phone.
+    await leave(() => supabase.auth.signOut({ scope: 'local' }))
     enter('/')
   }
 

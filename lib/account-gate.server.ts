@@ -2,7 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { createAccountGate } from '@/lib/account-gate'
 
 /** One per server instance. */
-export const isAccountClosed = createAccountGate(async (userId) => {
+const gate = createAccountGate(async (userId) => {
   const { data, error } = await supabaseAdmin
     .from('users')
     .select('status')
@@ -12,3 +12,7 @@ export const isAccountClosed = createAccountGate(async (userId) => {
   if (error) throw new Error(error.message)
   return data?.status ?? null
 })
+
+export const isAccountClosed = gate
+/** Null when it could not be read: for a route that must not guess. */
+export const closedIfKnown = gate.known

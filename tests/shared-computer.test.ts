@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderPage } from './render-page'
@@ -73,6 +74,34 @@ describe('signing out', () => {
     expect(pc.document.cookie).toBe('theme=dark')
   })
 
+  it('a password being reset here is not for the next one, connection or not', async () => {
+    const asked = vi.fn(async () => { throw new TypeError('offline') })
+    vi.stubGlobal('fetch', asked)
+    for (const go of [
+      async (pc: ReturnType<typeof computer>) => (await load()).leave(async () => { throw new Error('offline') }, pc),
+      // Somebody else signs in, and nobody had signed out.
+      async (pc: ReturnType<typeof computer>) => {
+        const { arrive } = await load()
+        arrive('ada', RETURN, pc)
+        expect(pc.document.cookie).toContain('sabitek-reset-open')
+        arrive('bola', RETURN, pc)
+      },
+    ]) {
+      const pc = computer(['sabitek-reset-open=1', 'theme=dark'])
+      await go(pc)
+      expect(pc.document.cookie).toBe('theme=dark')
+      expect(asked).toHaveBeenLastCalledWith('/auth/reset-password/link', { method: 'DELETE', keepalive: true })
+    }
+    expect(asked).toHaveBeenCalledTimes(2)
+  })
+
+  it('ends this computer only: nobody is signed out of their own phone', () => {
+    for (const file of ['hooks/useAuth.ts', 'components/providers/auth-provider.tsx', 'app/auth/login/page.tsx', 'app/auth/reset-password/page.tsx']) {
+      const calls = readFileSync(file, 'utf8').match(/supabase\.auth\.signOut\([^)]*\)/g)
+      expect([file, calls]).toEqual([file, ["supabase.auth.signOut({ scope: 'local' })"]])
+    }
+  })
+
   it('storage that is blocked does not stop it', async () => {
     const { leave } = await load()
     const pc = computer(['sb-abc-auth-token=x'])
@@ -129,7 +158,7 @@ const auth = vi.hoisted(() => ({
 const session = vi.hoisted(() => ({ id: 'ada' }))
 const went = vi.hoisted(() => [] as string[])
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => auth }))
-vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 't', user: { id: session.id } } } }) } } }))
+vi.mock('@/lib/supabase', () => ({ supabase: { auth: { signOut: async () => ({}), getSession: async () => ({ data: { session: { access_token: 't', user: { id: session.id } } } }) } } }))
 vi.mock('@/lib/enter', () => ({ enter: (path: string) => void went.push(path) }))
 vi.mock('next/navigation', () => ({
   useParams: () => ({ token: 'abc' }),
@@ -253,5 +282,71 @@ describe('the menu at the top', () => {
       expect(page.text()).not.toContain('End of period')
       page.close()
     }
+  })
+})
+
+describe('the page where a new password is chosen', () => {
+  const ADA = { email: 'ada@school.test', id: 'first' }
+  const open = async (link: unknown, fresh: boolean, answers: [number, unknown][]) => {
+    vi.resetModules()
+    const forget = vi.fn()
+    vi.doMock('@/lib/recovery-link', () => ({ RESET_PAGE: '/auth/reset-password', recoveryLink: () => ({ link, problem: null, fresh }), forgetRecoveryLink: forget }))
+    const sent: [string, unknown][] = []
+    vi.stubGlobal('fetch', async (_: string, init: RequestInit = {}) => {
+      sent.push([init.method ?? 'GET', init.body ? JSON.parse(String(init.body)) : undefined])
+      const [status, body] = answers.shift()!
+      return Response.json(body, { status })
+    })
+    vi.stubGlobal('window', { ...window, history: { replaceState: () => {} } })
+    const { default: Page } = await import('@/app/auth/reset-password/page')
+    const page = renderPage(createElement(Page))
+    await settle()
+    return { page, sent, forget }
+  }
+  const choose = async (page: Awaited<ReturnType<typeof open>>['page']) => {
+    page.type('Enter new password', 'new-one')
+    page.type('Confirm new password', 'new-one')
+    await settle()
+    const form = page.all().find((n) => n.type === 'form')!
+    ;(form.props as unknown as { onSubmit: (e: unknown) => void }).onSubmit({ preventDefault: () => {} })
+    await settle()
+  }
+
+  it('names the account, and sends which reset it is showing', async () => {
+    const { page, sent, forget } = await open({ tokenHash: 'h' }, true, [[200, ADA], [409, { error: 'other_link' }]])
+    expect(page.text()).toContain('You are changing the password forada@school.test')
+    expect(forget).toHaveBeenCalled()
+    await choose(page)
+    expect(sent[1]).toEqual(['PUT', { password: 'new-one', id: 'first' }])
+    expect(page.text()).toContain('Another password link was opened in this browser after this one')
+    expect(page.text()).toContain('This password was not changed')
+    page.close()
+  })
+
+  it('loaded again while the first answer was on its way: waits for it', async () => {
+    const { page, sent, forget } = await open({ tokenHash: 'h' }, false, [[400, { error: 'expired' }], [200, ADA]])
+    expect(page.text()).toBe('Checking your link...')
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    expect(page.text()).toContain('ada@school.test')
+    expect(sent.map(([how]) => how)).toEqual(['POST', 'POST'])
+    expect(forget).toHaveBeenCalledTimes(1)
+    page.close()
+  })
+
+  it('nobody could be asked: the link is kept, and can be tried again', async () => {
+    const { page, forget } = await open({ tokenHash: 'h' }, true, [[503, { error: 'busy' }], [200, ADA]])
+    expect(page.text()).toContain('Your link is still good')
+    expect(forget).not.toHaveBeenCalled()
+    page.press('Try again')
+    await settle()
+    expect(page.text()).toContain('ada@school.test')
+    page.close()
+  })
+
+  it('opened in another browser: what to do, in so many words', async () => {
+    const { page } = await open({ code: 'c' }, true, [[400, { error: 'other_browser' }]])
+    expect(page.text()).toContain('This link only works in the browser where you asked for it. Ask for a new link here')
+    expect(page.button('Ask for a new link')).toBeDefined()
+    page.close()
   })
 })

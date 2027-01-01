@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HISTORY_CHARS, mentions, questionKey, recentMessages } from '@/lib/ai/shared-answers'
+import { HISTORY_CHARS, recentMessages } from '@/lib/ai/history'
 import { initialsOf, publicCertificate } from '@/lib/public-certificate'
 import { fake, fakeClient, resetFake } from './fake-supabase'
 
@@ -31,7 +31,6 @@ vi.mock('@/lib/access/course-entitlement', () => ({ canDoCourseWork: async () =>
 vi.mock('@/lib/access/lesson-open', () => ({ isLessonLocked: async () => false }))
 vi.mock('@/lib/access/catalogue.server', () => ({
   catalogueFor: async () => ({ courses: [{ title: 'Only at our school', slug: 'ours' }] }),
-  publicCourses: async () => [{ title: 'For everybody', slug: 'all' }],
 }))
 vi.mock('@/lib/ai', async (original) => ({
   ...(await original<object>()),
@@ -50,57 +49,31 @@ const ask = async (messages: unknown[], lessonId: string | null = 'light') => {
   return answer.text()
 }
 const user = (content: string) => ({ role: 'user', content })
-const bot = (content: string) => ({ role: 'assistant', content })
 
-describe('SabiBot: what is kept for the next pupil', () => {
+describe('SabiBot: nothing is kept for the next pupil', () => {
+  const touched: string[] = []
   beforeEach(() => {
     resetFake()
-    asked.length = written.length = 0
+    asked.length = written.length = touched.length = 0
     fake.userId = 'ada'
+    fake.afterRead = (table) => void touched.push(table)
     fake.tables = {
-      users: [{ id: 'ada', full_name: 'Adaeze Obi', role: 'learner' }, { id: 'teacher', full_name: 'Mr Musa', role: 'instructor' }],
+      users: [{ id: 'ada', full_name: 'Adaeze Obi', role: 'learner' }],
       lessons: [{ id: 'light', title: 'Light', content: 'Plants eat light.', course_id: 'bio' }],
-      qa_cache: [],
+      qa_cache: [{ id: 1, lesson_id: 'light', lang: 'english', question_hash: 'any', answer: 'FROM ANOTHER PUPIL' }],
     }
     vi.stubGlobal('fetch', async (url: string) => Response.json(String(url).endsWith('/memory') ? PERSONAL : {}))
   })
 
-  it('the first question on a lesson is answered, and kept, without knowing who asked', async () => {
-    // The chat's own greeting has the pupil's name in it, and comes first.
-    await ask([bot('Hello Adaeze! How can I help?'), user('What is photosynthesis?')])
-    expect(asked[0].messages).toEqual([user('What is photosynthesis?')])
+  it('a question on a lesson is asked afresh every time, and neither it nor the answer is stored', async () => {
+    const question = 'My friend Chidi has sickle cell, can he do this lesson?'
+    for (let i = 0; i < 2; i++) expect(await ask([user(question)])).toContain('Light makes sugar.')
+    expect(asked).toHaveLength(2)
     expect(asked[0].system).toContain('Plants eat light.')
-    expect(asked[0].system).not.toMatch(/Adaeze|KNOWN STRUGGLES: fractions|Only at our school/)
-    expect(asked[0].system).toContain('For everybody')
-    expect(written).toHaveLength(1)
-    expect(written[0].question_hash).toBe(questionKey('what is photosynthesis'))
-  })
-
-  it('an answer about the pupil is neither kept nor looked up', async () => {
-    fake.tables.qa_cache = ['What next?', 'I am Adaeze, what next?', 'Draft a quiz'].map((question, i) => ({
-      id: i, lesson_id: 'light', lang: 'english', question_hash: questionKey(question), answer: 'FROM THE SHARED LIST',
-    }))
-    const personal: [string, unknown[], string | null, string][] = [
-      ['later in the talk', [user('Hi'), bot('Hello Adaeze'), user('What next?')], 'light', 'ada'],
-      ['not on a lesson', [user('What next?')], null, 'ada'],
-      ['with their name in it', [user('I am Adaeze, what next?')], 'light', 'ada'],
-      ['a teacher', [user('Draft a quiz')], 'light', 'teacher'],
-    ]
-    for (const [name, messages, lesson, who] of personal) {
-      fake.userId = who
-      expect(await ask(messages, lesson), name).not.toContain('FROM THE SHARED LIST')
-    }
-    expect(asked).toHaveLength(4)
-    expect(asked[0].system).toMatch(/Adaeze[^]*KNOWN STRUGGLES: fractions/)
+    expect(asked[0].system).toContain('Adaeze')
+    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(written).toEqual([])
-  })
-
-  it('a kept answer is used again; one kept before today never is', async () => {
-    const row = { id: 1, lesson_id: 'light', lang: 'english', answer: 'KEPT' }
-    fake.tables.qa_cache = [{ ...row, question_hash: questionKey('Why?').replace('v2:', '') }]
-    expect(await ask([user('Why?')])).not.toContain('KEPT')
-    fake.tables.qa_cache = [{ ...row, question_hash: questionKey('Why?') }]
-    expect(await ask([user('why')])).toContain('KEPT')
+    expect(touched).not.toContain('qa_cache')
   })
 })
 
@@ -116,14 +89,6 @@ describe('SabiBot: how much of a talk is sent on', () => {
   it('odd messages do not break it', () => {
     expect(recentMessages([null, { role: 'system', content: { a: 1 } }, 'text'])).toHaveLength(3)
     expect(recentMessages([])).toEqual([])
-  })
-  it('questions in other alphabets are told apart', () => {
-    expect(questionKey('ما هو الضوء؟')).not.toBe(questionKey('ما هو الماء؟'))
-    expect(questionKey('Kí ni ọwọ́?')).not.toBe(questionKey('Kí ni owó?'))
-    expect(questionKey('What is light?')).toBe(questionKey(' what  is LIGHT '))
-  })
-  it('knows a name in a question', () => {
-    expect([mentions('help me, adaeze', 'Adaeze Obi'), mentions('what is light', 'Adaeze Obi'), mentions('anything', null)]).toEqual([true, false, false])
   })
 })
 

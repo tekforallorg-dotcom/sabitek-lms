@@ -235,7 +235,8 @@ export function useAuth(): AuthReturn {
 
   const signOut = async (next = '/') => {
     setBusy(true)
-    await leave(() => supabase.auth.signOut())
+    // This computer only: whoever left it signed in keeps their own phone.
+    await leave(() => supabase.auth.signOut({ scope: 'local' }))
     authStore.signedOut()
     setRouteResolving(false)
     enter(next)

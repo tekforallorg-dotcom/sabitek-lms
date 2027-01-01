@@ -1,6 +1,7 @@
 'use client'
 import { completeSignInName } from '@/lib/class-accounts'
 import { useState, useEffect } from 'react'
+import { endReset } from '@/lib/leave'
 import { rememberReturnPath } from '@/lib/post-auth-redirect'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -46,6 +47,7 @@ export default function LoginPage() {
   useEffect(() => {
     if (!new URLSearchParams(window.location.search).has('closed')) return
     setClosed(true)
+    endReset()
     void supabase.auth.signOut({ scope: 'local' })
   }, [])
 

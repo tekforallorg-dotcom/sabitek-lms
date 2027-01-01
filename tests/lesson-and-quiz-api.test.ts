@@ -216,6 +216,20 @@ describe('opening a lesson', () => {
     expect(JSON.stringify(body)).not.toContain('Body')
   })
 
+  it('when it cannot be read whether the account is open: "try again", with no lesson and no grade', async () => {
+    db.users.push({ id: id(8), status: 'suspended' })
+    broken = 'users'
+    for (const answer of [await open('lesson-1', id(8)), await submit({}, id(8))]) {
+      expect(answer.status).toBe(503)
+      expect(Object.keys(answer.body)).not.toContain('lessons')
+      expect(answer.body.code).not.toBe('account_closed')
+    }
+    expect(db.quiz_attempts).toEqual([])
+    // Nothing was remembered from not knowing.
+    broken = null
+    expect((await open('lesson-1', id(8))).body.code).toBe('account_closed')
+  })
+
   it('refuses in the same order as before', async () => {
     expect((await open('lesson-1', null)).status).toBe(401)
     // (An account's state is remembered for a minute, so this is somebody not seen before.)

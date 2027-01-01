@@ -326,10 +326,22 @@ describe('a public certificate', () => {
     expect(JSON.stringify(answer)).not.toMatch(/80|user_id|verify_token/)
   })
 
+  it('is never kept on the way to anybody, with a name or without', async () => {
+    const { GET } = await route('verify/[certificateNumber]')
+    for (const query of ['', `?t=${SECRET}`]) {
+      const answer = await GET(new NextRequest(`http://made-up.test/${query}`), { params: Promise.resolve({ certificateNumber: 'BIO-1' }) })
+      expect(answer.headers.get('cache-control')).toBe('private, no-store')
+    }
+  })
+
   it('before the new columns are there: initials, whatever is asked', async () => {
     delete db.certificates[0].verify_token
     delete db.certificates[0].instructor_name
-    for (const query of ['', '?t=', '?t=undefined', '?t=null', `?t=${SECRET}`]) expect((await read(query)).named).toBe(false)
+    for (const query of ['', '?t=', '?t=undefined', '?t=null', `?t=${SECRET}`]) {
+      const answer = await read(query)
+      expect([answer.named, answer.holder]).toEqual([false, initialsOf(people.classmate.full_name)])
+      expect(JSON.stringify(answer)).not.toMatch(/80|grade/)
+    }
   })
 })
 
@@ -445,6 +457,8 @@ describe('a closed account', () => {
     const isClosed = createAccountGate(read)
     expect([await isClosed('a'), await isClosed('a')]).toEqual([false, false])
     expect(read).toHaveBeenCalledTimes(2)
+    // Who has to be sure is told that it is not known.
+    expect(await isClosed.known('a')).toBeNull()
     quiet.mockRestore()
   })
 })

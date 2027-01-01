@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { enter } from '@/lib/enter'
 import { leave } from '@/lib/leave'
-import { RESET_PAGE, heldRecoveryLink } from '@/lib/recovery-link'
+import { RESET_PAGE, forgetRecoveryLink, recoveryLink } from '@/lib/recovery-link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -17,26 +17,51 @@ const LINK = `${RESET_PAGE}/link`
 const WHY = {
   none: 'To choose a new password, ask for a link. We send it to your email.',
   expired: 'This link has been used already, or it is too old. Please ask for a new one.',
-  other_browser: 'Open the link on the same computer and in the same browser where you asked for it, or ask for a new one.',
+  other_browser: 'This link only works in the browser where you asked for it. Ask for a new link here, then open that one here too.',
+  unsupported: 'This kind of link does not work here. Please ask for a new one.',
+  other_link: 'Another password link was opened in this browser after this one, so this page was closed. This password was not changed. To change it, please ask for a new link.',
   busy: 'We could not check your link just now. Your link is still good. Please try again in a moment.',
 }
 type Why = keyof typeof WHY
 
-async function checkLink(): Promise<{ email: string } | { why: Why }> {
-  const link = heldRecoveryLink()
-  // A link that did not work also puts an end to an earlier one.
-  if (link && 'failed' in link) {
-    await forgetLink()
-    return { why: 'expired' }
-  }
+/** Whose password it is, from the link and never from who is signed in here, and which reset. */
+interface Opened {
+  email: string
+  id: string
+}
+
+async function checkLink(): Promise<Opened | { why: Why }> {
+  const { link, problem, fresh } = recoveryLink()
+  if (problem) return { why: problem }
   try {
-    const res = link
-      ? await fetch(LINK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(link) })
-      : await fetch(LINK, { cache: 'no-store' })
-    const answer = await res.json()
-    if (res.ok) return { email: answer.email }
-    if (!link && answer.error === 'expired') return { why: 'none' }
-    return { why: answer.error in WHY ? answer.error : 'busy' }
+    if (!link) {
+      const res = await fetch(LINK, { cache: 'no-store' })
+      const answer = await res.json()
+      return res.ok ? answer : { why: answer.error === 'expired' ? 'none' : 'busy' }
+    }
+    // Loaded again before the first answer came: the link is spent, and what it
+    // gave is on its way. `keepalive` lets that first request finish.
+    const waits = fresh ? [0] : [0, 1000, 2500]
+    let why: Why = 'busy'
+    for (const wait of waits) {
+      await new Promise((resolve) => setTimeout(resolve, wait))
+      const res = await fetch(LINK, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(link),
+      })
+      const answer = await res.json()
+      if (res.ok) {
+        forgetRecoveryLink()
+        return answer
+      }
+      why = answer.error in WHY ? answer.error : 'busy'
+      if (why !== 'expired') break
+    }
+    // Still good when nobody could be asked; kept for another try.
+    if (why !== 'busy') forgetRecoveryLink()
+    return { why }
   } catch {
     return { why: 'busy' }
   }
@@ -55,15 +80,14 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
-  /** Whose password it is: from the link, never from who is signed in here. */
-  const [email, setEmail] = useState<string | null>(null)
+  const [opened, setOpened] = useState<Opened | null>(null)
   const [why, setWhy] = useState<Why | null>(null)
 
   const check = useCallback(async () => {
     setWhy(null)
     const answer = await (checking ??= checkLink())
-    if ('email' in answer) setEmail(answer.email)
-    else setWhy(answer.why)
+    if ('why' in answer) setWhy(answer.why)
+    else setOpened(answer)
   }, [])
 
   useEffect(() => {
@@ -97,13 +121,15 @@ export default function ResetPasswordPage() {
       const res = await fetch(LINK, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ password, id: opened?.id }),
       })
       if (!res.ok) {
         const { error: problem } = await res.json()
-        if (problem === 'expired') {
-          setEmail(null)
-          setWhy('expired')
+        if (problem === 'expired' || problem === 'other_link') {
+          setOpened(null)
+          setPassword('')
+          setConfirmPassword('')
+          setWhy(problem)
         } else if (problem === 'weak') setError('That password is too easy to guess. Please choose a longer one.')
         else setError('Your password was not changed. Please try again.')
         setLoading(false)
@@ -121,7 +147,7 @@ export default function ResetPasswordPage() {
     }
   }
 
-  if (!email && !why) {
+  if (!opened && !why) {
     return (
       <SabiPageLoader text="Checking your link..." />
     )
@@ -161,7 +187,7 @@ export default function ResetPasswordPage() {
                 <div className="mx-auto w-16 h-16 bg-red-100 rounded-xl flex items-center justify-center">
                   <AlertCircle className="w-8 h-8 text-red-600" />
                 </div>
-                <CardTitle className="text-2xl font-medium text-gray-900">{why === 'none' ? 'Choose a new password' : why === 'busy' ? 'Please try again' : 'This link does not work'}</CardTitle>
+                <CardTitle className="text-2xl font-medium text-gray-900">{why === 'none' ? 'Choose a new password' : why === 'busy' ? 'Please try again' : why === 'other_link' ? 'This page was closed' : 'This link does not work'}</CardTitle>
                 <CardDescription role="alert" className="text-gray-600">
                   {WHY[why]}
                 </CardDescription>
@@ -310,7 +336,7 @@ export default function ResetPasswordPage() {
               <CardTitle className="text-2xl font-medium text-gray-900">Reset Your Password</CardTitle>
               <CardDescription className="text-gray-600">
                 You are changing the password for<br />
-                <strong className="font-medium text-gray-900 break-all">{email}</strong>
+                <strong className="font-medium text-gray-900 break-all">{opened?.email}</strong>
               </CardDescription>
             </CardHeader>
             <CardContent className="px-6 pb-8">
