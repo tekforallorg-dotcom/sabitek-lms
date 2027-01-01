@@ -1,5 +1,7 @@
 'use client'
+import { useEffect } from 'react'
 import { useAdminAuth } from '@/hooks/useAdminAuth'
+import { useAuth } from '@/hooks/useAuth'
 import GuardWait from '@/components/auth/GuardWait'
 
 /**
@@ -10,6 +12,14 @@ import GuardWait from '@/components/auth/GuardWait'
  */
 export default function AdminGuard({ children }: { children: React.ReactNode }) {
   const { isAdmin, loading, stuck } = useAdminAuth()
+  const { user, refresh } = useAuth()
+  const person = user?.id
+
+  // The profile is kept for as long as the tab is open. Coming into the admin
+  // area it is read again: the account may have been suspended, or let back in.
+  useEffect(() => {
+    if (person) void refresh()
+  }, [person, refresh])
 
   if (loading || !isAdmin) {
     return (

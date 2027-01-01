@@ -128,7 +128,7 @@ function getVerticalActions(t: ReturnType<typeof useTerminology>, teaches: boole
 }
 
 export default function InstitutionDashboardPage() {
-  const { user, userProfile, loading: authLoading } = useAuth()
+  const { user, userProfile, homeRoute, loading: authLoading } = useAuth()
   const router = useRouter()
   const [institution, setInstitution] = useState<Institution | null>(null)
   const [members, setMembers] = useState<InstitutionMember[]>([])
@@ -398,7 +398,11 @@ export default function InstitutionDashboardPage() {
   // Facilitators and instructors have nothing in the main column: no column.
   const hasMainColumn = institution.status === 'approved' && canSeeFigures(userRole)
   const stats = institutionStats(institution.type, totals, t).map((stat) => ({ ...stat, icon: STAT_ICONS[stat.key] }))
-  const quickActions = getVerticalActions(t, userProfile?.role === 'instructor' || isPlatformAdmin(userProfile))
+  const quickActions = getVerticalActions(
+    t,
+    // As the header and the instructor area's guard have it.
+    userProfile?.role === 'instructor' || isPlatformAdmin(userProfile) || homeRoute === '/instructor'
+  )
   const activeInvites = invites.filter((i) => i.status === 'active')
 
   const nameWords = institution.name.trim().split(/\s+/)

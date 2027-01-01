@@ -20,7 +20,8 @@ interface AuthReturn {
   confirmedHomeRoute: string | null
   /** Re-read the profile and home route after the person's role has changed. */
   refresh: () => Promise<string | null>
-  signIn: (email: string, password: string) => Promise<{ error: any }>
+  /** `stayed`: no error, and nowhere to go either: somebody signed out in another tab meanwhile. */
+  signIn: (email: string, password: string) => Promise<{ error: any; stayed?: boolean }>
   signUp: (email: string, password: string, fullName: string, role: string, inviteToken?: string | null) => Promise<{ error: any; needsVerification?: boolean }>
   signOut: () => Promise<void>
 }
@@ -141,7 +142,7 @@ export function useAuth(): AuthReturn {
         if (route === null) {
           setRouteResolving(false)
           setBusy(false)
-          return { error: null }
+          return { error: null, stayed: true }
         }
         // Go back to the page that asked for sign-in, if there was one.
         enter(takeReturnPath() ?? route)

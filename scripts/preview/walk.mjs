@@ -27,7 +27,9 @@ const WALKS = [
   ['bossteacher', '/admin', '/instructor'],
   ['bossonce', '/admin', '/admin'],
 ]
-const WATCH_FOR = 9000
+/** Once there, watched this long: going round in circles starts after arriving. */
+const STAYS_FOR = 6000
+const GIVE_UP = 25_000
 
 /** In one tab, through the sign-in form: each person in turn, signing out between them. */
 const TURNS = [
@@ -35,6 +37,7 @@ const TURNS = [
   [['pupil', '/dashboard'], ['class45', '/instructor'], ['dean', '/institution/dashboard']],
   [['dean', '/institution/dashboard'], ['class45', '/instructor'], ['questions', '/instructor']],
   [['class45', '/instructor'], ['boss', '/admin'], ['class45', '/instructor']],
+  [['bosslater', '/admin']],
 ]
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -57,17 +60,21 @@ async function walk(people, browser, [who, from, to]) {
   await page('Page.navigate', { url: APP + from })
   const trail = []
   let last = {}
-  for (const until = Date.now() + WATCH_FOR; Date.now() < until; await sleep(60)) {
+  const began = Date.now()
+  let there = 0
+  for (; Date.now() - began < GIVE_UP && !(there && Date.now() - there > STAYS_FOR); await sleep(60)) {
     const { result } = await page('Runtime.evaluate', {
       expression: `({ path: location.pathname, waiting: document.querySelector('.sabi-loader-head')?.closest('[class]')?.parentElement?.parentElement?.innerText?.trim().slice(0, 60) ?? (document.querySelector('.sabi-loader-head') ? 'loader' : null), text: (document.querySelector('main') ?? document.body)?.innerText.replace(/\\s+/g, ' ').slice(0, 90) })`,
       returnByValue: true,
     }).catch(() => ({}))
     if (!result?.value) continue
     last = result.value
+    if (last.path !== to || last.waiting) there = 0
+    else there ||= Date.now()
     if (last.path !== 'blank' && trail.at(-1) !== last.path) trail.push(last.path)
   }
   const wrong = last.path !== to ? `ends at ${last.path}, not ${to}` : last.waiting ? `still loading: ${last.waiting}` : trail.length > 3 ? 'goes back and forth' : null
-  console.log(`${wrong ? 'WRONG' : 'ok   '} ${who} ${from}: ${trail.slice(0, 12).join(' > ')}${wrong ? `   [${wrong}]` : ''}   "${last.text}"`)
+  console.log(`${wrong ? 'WRONG' : 'ok   '} ${who} ${from}: ${there ? `${((there - began) / 1000).toFixed(1)}s ` : ''}${trail.slice(0, 12).join(' > ')}${wrong ? `   [${wrong}]` : ''}   "${last.text}"`)
   if (wrong) problems.push(`${who} ${from}: ${wrong}`)
   await browser('Target.disposeBrowserContext', { browserContextId })
 }
@@ -94,6 +101,18 @@ async function takeTurns(people, browser, turns) {
     console.log(`${there ? 'ok   ' : 'WRONG'} ${name}: ${now}`)
     if (!there) { problems.push(`${name}: ${now}`); break }
     await sleep(500)
+    if (who === 'bosslater') {
+      // Suspended while signed in, then back to the admin pages without loading the site again.
+      await fetch(`${DB}/rest/v1/users?id=eq.${people[who].id}`, { method: 'PATCH', body: JSON.stringify({ status: 'suspended' }) })
+      await run(`window.next.router.push('/courses')`)
+      await until(`location.pathname === '/courses'`)
+      await run(`window.next.router.push('/admin')`)
+      await until(`location.pathname === '/dashboard' && !document.querySelector('.sabi-loader-head')`, 15000)
+      const where = await run('location.pathname')
+      console.log(`${where === '/dashboard' ? 'ok   ' : 'WRONG'} suspended while signed in: ${where}`)
+      if (where !== '/dashboard') problems.push(`suspended while signed in: ${where}`)
+      break
+    }
     await run(`[...document.querySelectorAll('header button')].filter((b) => b.offsetParent).at(-1)?.click()`)
     await sleep(300)
     if (!(await press('Logout'))) { problems.push(`${name}: no way to sign out`); break }
@@ -126,7 +145,7 @@ try {
   }
   const browser = await talkTo(address)
   if ('turns'.includes(only)) await Promise.all(TURNS.map((turns) => takeTurns(people, browser, turns)))
-  const walks = WALKS.filter(([who]) => who.includes(only))
+  const walks = only === 'visits' ? WALKS : WALKS.filter(([who]) => who.includes(only))
   for (let i = 0; i < walks.length; i += 6) await Promise.all(walks.slice(i, i + 6).map((each) => walk(people, browser, each)))
 } finally {
   chrome.kill()

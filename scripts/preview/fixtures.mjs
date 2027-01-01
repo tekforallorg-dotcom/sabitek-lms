@@ -203,6 +203,8 @@ export function buildWorld() {
   instructor('bosssuspended', { role: 'learner', is_super_admin: true, status: 'suspended' })
   instructor('bossteacher', { is_super_admin: true, status: 'suspended' })
   instructor('bossonce', { role: 'learner', is_super_admin: true })
+  // Suspended by walk.mjs while signed in.
+  instructor('bosslater', { role: 'learner', is_super_admin: true })
   instructor('pupil', { role: 'learner' })
   // Runs a school and teaches nothing: the instructor's pages are closed to this one.
   db.institution_members.push({ id: id(12), user_id: instructor('head', { role: 'learner', full_name: 'Joy Okoro' }), institution_id: uuid(5, 1), role: 'institution_admin', status: 'active' })

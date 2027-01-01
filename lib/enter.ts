@@ -11,8 +11,9 @@
  */
 
 const SENT = 'sabitek-sent'
-/** Back at a page this soon after being sent away from it: the two disagree. */
-const TOO_SOON_MS = 20_000
+/** Sent to one place more than twice in this time, without getting in anywhere: the site disagrees with itself. */
+const LATELY_MS = 30_000
+const AT_MOST = 2
 
 /** Where this page is being left for. A guard can ask twice before it is gone. */
 let leavingFor: string | null = null
@@ -28,16 +29,19 @@ export function enter(path: string, browser: Browser = window): void {
 }
 
 /**
- * For guards: send this person to their own area. False when they were sent
- * there a moment ago and are back: sending them again would go on for ever, so
- * the guard has to say something instead.
+ * For guards: send this person to their own area. False when that has been tried
+ * and they keep coming back, straight or by way of other pages: it would go on
+ * for ever, so the guard has to say something instead.
  */
 export function sendHome(path: string, browser: Browser = window, now = Date.now()): boolean {
   if (leavingFor === path) return true
   try {
-    const [last, at] = (browser.sessionStorage.getItem(SENT) ?? '').split(' ')
-    if (last === path && now - Number(at) < TOO_SOON_MS) return false
-    browser.sessionStorage.setItem(SENT, `${path} ${now}`)
+    // "path time" for each time somebody was sent on since they last got in.
+    const lately = (browser.sessionStorage.getItem(SENT) ?? '')
+      .split('\n')
+      .filter((sent) => sent && now - Number(sent.split(' ')[1]) < LATELY_MS)
+    if (lately.filter((sent) => sent.split(' ')[0] === path).length >= AT_MOST) return false
+    browser.sessionStorage.setItem(SENT, [...lately, `${path} ${now}`].join('\n'))
   } catch {
     // No storage, so no way to notice going round in circles: stay and say so.
     return false

@@ -84,18 +84,27 @@ describe('sending somebody on', () => {
     went = []
   })
 
-  it('once, and not again when they come straight back', async () => {
-    expect((await load()).sendHome('/instructor', tab(), 1_000)).toBe(true)
-    expect((await load()).sendHome('/instructor', tab(), 3_000)).toBe(false)
-    expect(went).toEqual(['/instructor'])
+  it('twice, and not again when they keep coming back', async () => {
+    const tries = []
+    for (const at of [1_000, 3_000, 5_000, 7_000]) tries.push((await load()).sendHome('/instructor', tab(), at))
+    expect(tries).toEqual([true, true, false, false])
+    expect(went).toEqual(['/instructor', '/instructor'])
+  })
+
+  it('nor when they come back by way of another page', async () => {
+    const tries = []
+    for (const [i, to] of ['/institution/reports', '/dashboard', '/institution/reports', '/dashboard', '/institution/reports'].entries()) {
+      tries.push((await load()).sendHome(to, tab(), 1_000 * (i + 1)))
+    }
+    expect(tries).toEqual([true, true, true, true, false])
   })
 
   it('again when they had arrived, or much later, or somewhere else', async () => {
-    ;(await load()).sendHome('/instructor', tab(), 1_000)
+    for (const at of [1_000, 1_500]) (await load()).sendHome('/instructor', tab(), at)
     ;(await load()).arrived(tab())
     expect((await load()).sendHome('/instructor', tab(), 2_000)).toBe(true)
-    expect((await load()).sendHome('/admin', tab(), 3_000)).toBe(true)
-    expect((await load()).sendHome('/admin', tab(), 30_000)).toBe(true)
+    for (const at of [3_000, 3_500]) expect((await load()).sendHome('/admin', tab(), at)).toBe(true)
+    expect((await load()).sendHome('/admin', tab(), 40_000)).toBe(true)
   })
 
   it('asked twice while the page is still leaving, it goes once and nothing is wrong', async () => {
