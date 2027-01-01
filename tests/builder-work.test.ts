@@ -1,15 +1,19 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { Device } from '@/components/course-builder/device'
 import { adopt, itemsWithDrafts, rehome, Work, type Place } from '@/components/course-builder/work'
 
 /**
  * What happens to typed text, whatever happens around it. First a few stories
- * by hand, then thousands of random ones: type, save, a slow answer, a lost
+ * by hand, then thousands of random ones: type, erase, replace, undo, save, a slow answer, a lost
  * one, leave, come back, another tab, an upload, a draft brought back, a tab
  * closed. After every step two things must be true: nothing typed is gone from
  * the pages, the device and the course together, and nothing is there twice.
  */
 vi.spyOn(console, 'error').mockImplementation(() => {})
+// No two things happen at the same moment: a story goes the same way every time it is told.
+let moment = Date.now()
+const clock = vi.spyOn(Date, 'now').mockImplementation(() => (moment += 1))
+afterAll(() => clock.mockRestore())
 
 interface Form { title: string; text: string }
 interface Row { id: string; title: string; text: string; version: number }
@@ -29,18 +33,21 @@ function computer() {
         tab,
         read: (key) => here.get(key) ?? kept.get(key) ?? null,
         write: (key, text) => {
+          // A tab that is gone does nothing any more.
+          if (!open.has(tab)) return false
           if (world.full) { here.set(key, text); return false }
           here.delete(key); kept.set(key, text)
           return true
         },
         settle: () => { if (!world.full) for (const [key, text] of here) { kept.set(key, text); here.delete(key) } return here.size === 0 },
-        drop: (key) => { here.delete(key); kept.delete(key) },
+        drop: (key) => { if (open.has(tab)) { here.delete(key); kept.delete(key) } },
         keys: () => [...new Set([...here.keys(), ...kept.keys()])],
         look: async () => {},
         isOpen: (one) => open.has(one),
       }
     },
     closed: (device: Device) => { open.delete(device.tab) },
+    isOpen: (device: Device) => open.has(device.tab),
     all: () => [...kept.values()].join('\n'),
   }
   return world
@@ -91,9 +98,20 @@ const START: Form = { title: '', text: '' }
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 type World = { machine: ReturnType<typeof computer>; school: ReturnType<typeof course> }
 const world = (): World => ({ machine: computer(), school: course() })
-const openWork = ({ school }: World, device: Device, row: Row | null, extra: { user?: string; id?: string } = {}) => {
+const openWork = ({ school, machine }: World, device: Device, row: Row | null, extra: { user?: string; id?: string } = {}) => {
+  /** What was sent arrives all the same; its answer finds nobody when the tab is gone. */
+  const heard = async <X,>(ask: () => Promise<X>): Promise<X> => {
+    if (!machine.isOpen(device)) return new Promise(() => {})
+    try {
+      return await ask()
+    } finally {
+      if (!machine.isOpen(device)) await new Promise(() => {})
+    }
+  }
+  const { read, insert, replace } = school.place
+  const place: Place<Form, Row> = { ...school.place, read: (id) => heard(() => read(id)), insert: (id, form) => heard(() => insert(id, form)), replace: (one, form) => heard(() => replace(one, form)) }
   const work = new Work<Form, Row>({
-    device, user: extra.user ?? 'ada', course: 'c1', newItem: 'new', itemOf: (id) => `item-${id}`, place: school.place, row, id: extra.id, start: START,
+    device, user: extra.user ?? 'ada', course: 'c1', newItem: 'new', itemOf: (id) => `item-${id}`, place, row, id: extra.id, start: START,
     known: (id) => { const there = school.rows.get(id); return there ? school.place.formOf(there) : null },
   })
   work.open()
@@ -123,6 +141,42 @@ describe('one thing somebody is writing', () => {
     expect(row().text).toBe('second')
     expect(await work.save()).toBe('saved')
     expect(row().text).toBe('second and third')
+  })
+
+  it('what was put back while something else was being saved is not lost when that arrives', async () => {
+    const { work, school, machine, tab, row } = await begun()
+    work.type({ text: 'second' })
+    school.net.next = 'later'
+    void work.save()
+    await settle()
+    // Undone: as it was before, and as the page still thinks the course is.
+    work.type({ text: 'first' })
+    work.flush()
+    expect(work.unsaved).toBe(true)
+    // The tab is closed, and only then the save arrives.
+    work.write()
+    machine.closed(tab)
+    school.answer()
+    await settle()
+    expect(row().text).toBe('second')
+    const again = openWork({ machine, school }, machine.tab(), row())
+    expect(again.copies.map((copy) => copy.form.text)).toContain('first')
+  })
+
+  it('nor when the next page is opened before it arrives', async () => {
+    const { work, school, machine, tab, row } = await begun()
+    work.type({ text: 'second' })
+    school.net.next = 'lost'
+    await work.save()
+    const landed = row()
+    school.rows.set(work.id, { ...landed, text: 'first', version: 1 })
+    work.type({ text: 'first' })
+    work.flush()
+    machine.closed(tab)
+    // The course still says "first" here, so there is nothing to offer. It is not thrown away for that.
+    openWork({ machine, school }, machine.tab(), row()).close()
+    school.rows.set(work.id, landed)
+    expect(openWork({ machine, school }, machine.tab(), row()).copies.map((copy) => copy.form.text)).toContain('first')
   })
 
   it('left while it is being saved, only what was sent is cleared', async () => {
@@ -303,28 +357,63 @@ async function story(seed: number, steps: number, fullSometimes: boolean) {
   const told: string[] = []
   const typed: string[] = []
   /** Each tab shows one thing. Works that were left can still be saving or waiting for a file. */
-  const tabs: { device: Device; work: Work<Form, Row> }[] = []
+  interface Tab { device: Device; work: Work<Form, Row>; before: Form[]; over?: (Form | null)[] }
+  const tabs: Tab[] = []
   const left: { device: Device; work: Work<Form, Row> }[] = []
   const files: { device: Device; work: Work<Form, Row>; mark: string }[] = []
-  const running: Promise<unknown>[] = []
+  const running: { device: Device; saving: Promise<unknown> }[] = []
+  /** What was sent, and no answer has come. */
+  const unheard = new Map<Work<Form, Row>, Form[]>()
   const newTab = () => {
     const device = machine.tab()
-    tabs.push({ device, work: openWork(w, device, pick([null, ...school.rows.values()])) })
+    tabs.push({ device, before: [], work: openWork(w, device, pick([null, ...school.rows.values()])) })
   }
   newTab()
+  const marksIn = (form: Form) => `${form.title}${form.text}`.match(/#\d+#/g)?.map(String) ?? []
+  const giveUp = (marks: string[]) => { for (let i = typed.length - 1; i >= 0; i--) if (marks.includes(typed[i])) typed.splice(i, 1) }
+  /** Typed over: what is no longer in the form was taken out by the person, and is not looked for any more. */
+  /** Saving, or bringing a draft back, says again what was taken out of the text it was written over. Another page may have put that back since. */
+  const sayAgain = (form: Form, writtenOver: (Form | null)[]) => {
+    const still = marksIn(form)
+    giveUp(writtenOver.flatMap((one) => (one ? marksIn(one) : [])).filter((one) => !still.includes(one)))
+  }
+  const edit = ({ work, before }: Tab, part: Partial<Form>) => {
+    const old = work.form
+    before.push(old)
+    work.type(part)
+    const still = marksIn(work.form)
+    giveUp(marksIn(old).filter((one) => !still.includes(one)))
+  }
 
   for (let step = 0; step < steps; step++) {
     if (tabs.length === 0) newTab()
     const tab = pick(tabs)
     const { work } = tab
     const mark = `#${step}#`
-    const act = pick(['type', 'type', 'type', 'title', 'save', 'save', 'save', 'answer', 'answer', 'wait', 'switch', 'switch', 'tab', 'close', 'crash', 'upload', 'arrive', 'bring', 'bring', 'theirs', 'delete', 'full'])
+    // While something is on its way is when things go wrong: half the time it is then or never.
+    const act = work.state === 'saving' && random() < 0.5 ? pick(['undo', 'undo', 'replace', 'wait', 'crash', 'switch', 'answer']) : pick(['type', 'type', 'type', 'title', 'erase', 'replace', 'undo', 'undo', 'undo', 'save', 'save', 'save', 'answer', 'answer', 'wait', 'switch', 'switch', 'tab', 'close', 'crash', 'upload', 'arrive', 'bring', 'bring', 'theirs', 'delete', 'full'])
     told.push(act)
-    if (act === 'type') { typed.push(mark); work.type({ text: work.form.text + mark }) }
-    if (act === 'title') { typed.push(mark); work.type({ title: work.form.title + mark }) }
+    if (act === 'type') { typed.push(mark); edit(tab, { title: work.form.title || 'A', text: work.form.text + mark }) }
+    if (act === 'title') { typed.push(mark); edit(tab, { title: work.form.title + mark }) }
+    if (act === 'replace') { typed.push(mark); edit(tab, { text: mark }) }
+    if (act === 'erase' && marksIn(work.form).length > 0) edit(tab, { text: work.form.text.replace(pick(marksIn(work.form)), '') })
+    if (act === 'undo' && tab.before.length > 0) {
+      const back = tab.before.splice(Math.floor(random() * tab.before.length)).at(0)!
+      const gone = marksIn(work.form).filter((one) => !marksIn(back).includes(one))
+      work.type(back)
+      giveUp(gone)
+      // Wanted again. Not when it is as it was opened, with nothing under way: then nobody did anything here.
+      const inCourse = [work.saved, ...(unheard.get(work) ?? [])].every((one) => JSON.stringify(one) === JSON.stringify(back))
+      if (inCourse) giveUp(marksIn(back))
+      else for (const one of marksIn(back)) if (!typed.includes(one)) typed.push(one)
+    }
     if (act === 'save') {
-      school.net.next = pick(['now', 'now', 'later', 'lost', 'never'])
-      running.push(work.save())
+      school.net.next = pick(['now', 'now', 'later', 'later', 'later', 'lost', 'never'])
+      sayAgain(work.form, [...tab.before, ...(tab.over ?? []), work.saved])
+      const saving = work.save()
+      if (work.state === 'saving') unheard.set(work, [...(unheard.get(work) ?? []), work.form])
+      // Until it is in the course, or the course has another one, nobody knows what has arrived.
+      running.push({ device: tab.device, saving: saving.then(() => { if (work.state !== 'failed') unheard.delete(work) }) })
       await settle()
       school.net.next = 'now'
     }
@@ -333,7 +422,7 @@ async function story(seed: number, steps: number, fullSometimes: boolean) {
     if (act === 'switch') {
       work.close()
       left.push(tab)
-      tabs[tabs.indexOf(tab)] = { device: tab.device, work: openWork(w, tab.device, pick([null, ...school.rows.values()])) }
+      tabs[tabs.indexOf(tab)] = { device: tab.device, before: [], work: openWork(w, tab.device, pick([null, ...school.rows.values()])) }
     }
     if (act === 'tab' && tabs.length < 3) newTab()
     if (act === 'close' || act === 'crash') {
@@ -356,13 +445,18 @@ async function story(seed: number, steps: number, fullSometimes: boolean) {
       file.work.add((form) => ({ text: form.text + file.mark }))
       file.work.uploading(false)
     }
-    if (act === 'bring' && work.copies.length > 0) work.bringBack(pick(work.copies))
-    if (act === 'theirs' && work.conflict?.now) work.takeTheirs()
+    // The text is drawn anew, and the editor's undo begins again.
+    if (act === 'bring' && work.copies.length > 0) {
+      const copy = pick(work.copies)
+      if (!work.busy) { sayAgain(copy.form, [copy.base, ...copy.sent]); tab.before = []; tab.over = [copy.base, ...copy.sent] }
+      work.bringBack(copy)
+    }
+    if (act === 'theirs' && work.conflict?.now) { if (!work.busy) tab.before = []; work.takeTheirs() }
     if (act === 'delete' && random() < 0.2 && school.rows.size > 1) {
       // Deleted on purpose, with everything in it: no longer looked for. What others typed into it still is.
       const row = pick([...school.rows.values()])
       school.rows.delete(row.id)
-      for (let i = typed.length - 1; i >= 0; i--) if ((row.text + row.title).includes(typed[i])) typed.splice(i, 1)
+      giveUp(marksIn(row))
     }
     if (act === 'full' && fullSometimes) machine.full = !machine.full
     await settle()
@@ -381,7 +475,7 @@ async function story(seed: number, steps: number, fullSometimes: boolean) {
   // In the end every answer comes, every page is left, and what is not in the course can be found by whoever opens it again.
   machine.full = false
   while (school.waiting.length > 0) { school.answer(); await settle() }
-  await Promise.all(running)
+  await Promise.all(running.filter(({ device }) => machine.isOpen(device)).map(({ saving }) => saving))
   for (const file of files) file.work.uploading(false)
   for (const { work } of tabs) work.close()
   for (const { work } of left) work.flush()

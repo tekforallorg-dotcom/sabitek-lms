@@ -6,7 +6,8 @@ import { isModuleQuiz } from '@/lib/lessons/module-quiz'
 import { card, Dot, quietLink } from './parts'
 import type { Lesson, Module } from './types'
 
-export const rowId = (id: string) => `outline-${id}`
+/** A module, its quiz and its lessons can share an id in the database, and not on a page. */
+export const rowId = (kind: 'lesson' | 'quiz' | 'module', id: string) => `outline-${kind}-${id}`
 
 /** One step up or down. It stays in place at the end of the list, so the keyboard does not lose it. */
 function Step({ up, what, off, onPress }: { up: boolean; what: string; off: boolean; onPress: () => void }) {
@@ -72,7 +73,7 @@ export default function Outline(props: OutlineProps) {
           <li key={lesson.id} className="flex items-center gap-1">
             <button
               type="button"
-              id={rowId(lesson.id)}
+              id={rowId(quiz ? 'quiz' : 'lesson', lesson.id)}
               aria-current={chosen || undefined}
               onClick={() => props.onLesson(lesson)}
               className={`flex min-h-12 min-w-0 flex-1 cursor-pointer items-baseline gap-3 rounded-lg px-3 py-3 text-left text-base focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-600 ${chosen ? 'bg-gray-100 text-gray-900' : 'text-gray-700 hover:bg-gray-50'}`}
@@ -127,16 +128,16 @@ export default function Outline(props: OutlineProps) {
       {modules.map((module, i) => {
         const own = lessons.filter((lesson) => lesson.module_id === module.id)
         return (
-          <section key={module.id} aria-labelledby={`module-${module.id}`} className="border-t border-gray-200 p-2">
+          <section key={module.id} aria-labelledby={`${rowId('module', module.id)}-title`} className="border-t border-gray-200 p-2">
             <div className="flex items-center gap-1 pl-3">
-              <h3 id={`module-${module.id}`} className="min-w-0 flex-1 break-words py-3 text-base font-medium text-gray-900">{module.title}</h3>
+              <h3 id={`${rowId('module', module.id)}-title`} className="min-w-0 flex-1 break-words py-3 text-base font-medium text-gray-900">{module.title}</h3>
               {change ? (
                 <>
                   <Step up what={module.title} off={saving || i === 0} onPress={() => props.onMoveModule(module.id, 'up')} />
                   <Step up={false} what={module.title} off={saving || i === modules.length - 1} onPress={() => props.onMoveModule(module.id, 'down')} />
                 </>
               ) : (
-                <button type="button" id={rowId(module.id)} aria-label={`Edit module “${module.title}”`} aria-current={at.moduleId === module.id || undefined} onClick={() => props.onModule(module)} className={`${quietLink} px-3 ${at.moduleId === module.id ? 'text-gray-900 underline' : ''}`}>
+                <button type="button" id={rowId('module', module.id)} aria-label={`Edit module “${module.title}”`} aria-current={at.moduleId === module.id || undefined} onClick={() => props.onModule(module)} className={`${quietLink} px-3 ${at.moduleId === module.id ? 'text-gray-900 underline' : ''}`}>
                   Edit
                 </button>
               )}
@@ -157,8 +158,8 @@ export default function Outline(props: OutlineProps) {
       })}
 
       {loose.length > 0 && (
-        <section aria-labelledby="module-none" className="border-t border-gray-200 p-2">
-          <h3 id="module-none" className="px-3 py-3 text-base font-medium text-gray-900">{modules.length > 0 ? 'Not in a module' : 'Lessons'}</h3>
+        <section aria-labelledby="outline-no-module" className="border-t border-gray-200 p-2">
+          <h3 id="outline-no-module" className="px-3 py-3 text-base font-medium text-gray-900">{modules.length > 0 ? 'Not in a module' : 'Lessons'}</h3>
           {rows(loose)}
         </section>
       )}

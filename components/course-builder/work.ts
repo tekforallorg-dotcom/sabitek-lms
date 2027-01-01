@@ -8,7 +8,9 @@ import { newId, type Device } from './device'
  *
  *   A save that has finished clears what was sent, and nothing else. While the
  *   form differs from what is in the course, it is kept on this device, whole,
- *   until it is saved or somebody deletes it.
+ *   until it is saved or somebody deletes it. While something that was sent is
+ *   unanswered, the course may have it or not: the form is then kept whenever
+ *   it differs from either.
  *
  * It lives longer than the page that shows it: a save or an upload that ends
  * after the page was left still ends here.
@@ -153,9 +155,11 @@ export class Work<T extends object, R> {
   get isNew() {
     return !this.row
   }
-  /** Something here is not in the course. */
+  /** Something here is not in the course, or may not be: what was sent and not answered can still take its place. */
   get differs() {
-    return !same(this.tidy(this.form), this.saved)
+    const form = this.tidy(this.form)
+    // Once the course is known to have another version, that is the one to compare with, and not the one that was opened.
+    return !same(form, this.conflict ? this.conflict.form : this.saved) || this.sent.some((one) => !same(one, form))
   }
   /** Nothing can take the place of the form just now: part of it is on its way. */
   get busy() {
@@ -213,6 +217,7 @@ export class Work<T extends object, R> {
   discard() {
     clearTimeout(this.timer)
     this.form = this.saved
+    this.sent = []
     this.o.device.drop(this.key)
     this.written = null
     for (const copy of this.onThisDevice()) this.o.device.drop(copy.key)
@@ -334,7 +339,7 @@ export class Work<T extends object, R> {
       if (since[field] === typed[field] && same(this.saved[field], sent[field])) this.form[field] = this.saved[field]
     }
 
-    for (const copy of this.onThisDevice()) if (same(copy.form, this.saved)) device.drop(copy.key)
+    for (const copy of this.onThisDevice()) if (same(copy.form, this.saved) && isSettled(copy)) device.drop(copy.key)
     for (const copy of this.cameFrom()) device.drop(copy.key)
     this.from = []
     this.move(this.live ? device.tab : KEPT)
@@ -356,9 +361,9 @@ export class Work<T extends object, R> {
   private placeOfTheirs(): boolean {
     const { now, form, noRoom } = this.conflict!
     if (!now || !form) {
-      // Deleted elsewhere: the same text, as a new one.
+      // Deleted elsewhere: the same text, as a new one. It goes by the old id, which is free now,
+      // so that two pages that both bring it back make one and not two.
       this.row = null
-      this.id = newId()
       this.saved = this.o.start
       this.sent = []
       this.move(this.live ? this.o.device.tab : KEPT)
@@ -477,7 +482,7 @@ export class Work<T extends object, R> {
     this.copies = []
     for (const copy of this.onThisDevice()) {
       // A draft whose save did arrive.
-      const arrived = copy.kind === 'draft' && (same(copy.form, this.saved) || (this.isNew && same(copy.form, this.o.known?.(copy.id))))
+      const arrived = copy.kind === 'draft' && isSettled(copy) && (same(copy.form, this.saved) || (this.isNew && same(copy.form, this.o.known?.(copy.id))))
       if (arrived) this.o.device.drop(copy.key)
       if (arrived || isFrom(this.from, copy) || seen.some((form) => same(form, copy.form))) continue
       seen.push(copy.form)
@@ -491,6 +496,9 @@ export class Work<T extends object, R> {
     for (const listener of this.listeners) listener()
   }
 }
+
+/** Nothing else it sent is still on its way to take its place. A request does not live longer than some minutes. */
+const isSettled = (copy: Copy<unknown>) => copy.sent.every((one) => same(one, copy.form)) || Date.now() - copy.at > 10 * 60_000
 
 const shelfOf = (user: string, course: string, item: string) => `${PREFIX}:${user}:${course}:${item}:`
 

@@ -1,8 +1,9 @@
 import { inTime } from '@/lib/ask-server'
 import { authFetch } from '@/lib/auth-fetch'
-import { isModuleQuiz, orderAfterAll, quizOrderAfterNewLesson, uniqueSlug } from '@/lib/lessons/module-quiz'
+import { MODULE_QUIZ_TYPE, findModuleQuiz, isModuleQuiz, moduleQuizTitle, orderAfterAll, quizOrderAfterNewLesson, uniqueSlug } from '@/lib/lessons/module-quiz'
 import { supabase } from '@/lib/supabase'
 import { generateSlug } from '@/lib/utils'
+import { idFrom } from './device'
 import { faultIn, formOfQuiz, quizToEdit, USUAL_PASS_MARK, type QuizForm, type QuizRow } from './quiz'
 import { formOfCourse, formOfLesson, formOfModule, type Course, type CourseForm, type Lesson, type LessonForm, type Module, type ModuleForm } from './types'
 import { Refused, same, type Place } from './work'
@@ -27,11 +28,15 @@ async function made<R>(ask: PromiseLike<Answer<R>>): Promise<R | null> {
   return data
 }
 
+/** What is there is not the version that was meant. Nothing was changed. */
+class Changed extends Error {}
+
 /** Calls our API. An answer in words is said to the instructor as it is. */
 export async function callApi<R>(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: object): Promise<R> {
   const res = await inTime(authFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }))
   const answer = await res.json().catch(() => null)
   if (!res.ok) {
+    if (res.status === 409) throw new Changed()
     if (res.status < 500 && typeof answer?.error === 'string') throw new Refused('title', answer.error)
     throw new Error(answer?.error || `No usable answer (${res.status})`)
   }
@@ -54,9 +59,19 @@ export const modulePlace = (courseId: string): Place<ModuleForm, Module> => {
     // The same id twice is answered with the module that is there.
     insert: (id, form) => createModule(courseId, id, form),
     async replace(row, form) {
-      const there = await read(row.id)
-      if (!there || !same(formOfModule(there), formOfModule(row))) return null
-      return callApi<Module>(`/api/modules/${row.id}`, 'PATCH', form)
+      let known = row
+      for (let tries = 0; tries < 5; tries++) {
+        try {
+          return await callApi<Module>(`/api/modules/${row.id}`, 'PATCH', { ...form, version: known.updated_at || undefined })
+        } catch (error) {
+          if (!(error instanceof Changed)) throw error
+        }
+        // Its place in the course is part of the version as well. When only that changed, it is still the text that was opened.
+        const there = await read(row.id)
+        if (!there || !same(formOfModule(there), formOfModule(row))) return null
+        known = there
+      }
+      throw new Error('The module would not stay still')
     },
   }
 }
@@ -133,6 +148,41 @@ export const lessonPlace = (course: { id: string }, modules: () => Module[], onM
       return saved
     },
   }
+}
+
+/**
+ * The quiz at the end of a module: the one it has, or a new one. Returns its id.
+ * A new one goes by the id of its module, so that a second press, a lost answer
+ * or another tab finds the same one. Where that one was moved to another module,
+ * the next id comes from the two together, and so on: every page that asks goes
+ * the same way and arrives at the same quiz.
+ */
+export async function quizOfModule(course: { id: string }, module: Module): Promise<string> {
+  const lessons = await must<Lesson[]>(supabase.from('lessons').select('id, slug, module_id, content_type, lesson_order').eq('course_id', course.id) as never)
+  const there = findModuleQuiz(lessons, module.id)
+  if (there) return there.id
+
+  const title = moduleQuizTitle(module.title)
+  for (let id = module.id, tries = 0; tries < 50; tries++) {
+    const row = await made<Lesson>(
+      supabase.from('lessons').insert({
+        id,
+        course_id: course.id,
+        module_id: module.id,
+        title,
+        slug: uniqueSlug(generateSlug(title), lessons.map((one) => one.slug)),
+        content: '',
+        content_type: MODULE_QUIZ_TYPE,
+        lesson_order: orderAfterAll(lessons),
+      }).select('id').single() as never
+    )
+    if (row) return id
+    const taken = await must<Lesson | null>(supabase.from('lessons').select('id, module_id, content_type').eq('id', id).maybeSingle() as never)
+    if (taken && taken.module_id === module.id && isModuleQuiz(taken)) return id
+    // Gone again in between: the same id once more.
+    if (taken) id = idFrom(module.id, taken.id)
+  }
+  throw new Error('No quiz was added')
 }
 
 // ── The course itself ──────────────────────────────────────────────
