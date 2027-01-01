@@ -287,7 +287,7 @@ try {
   check(await a.says('Saved.'), 'the quiz is saved')
   await c.front()
   await c.press('Save quiz')
-  check(await c.says('This quiz was changed somewhere else'), 'a first quiz from another tab does not make a second one')
+  check(await c.says('This quiz was changed somewhere else'), 'a first quiz from another tab does not make a second one', (await c.run('document.body.innerText')).slice(0, 1500))
   await c.press('Use the other version')
   check(await c.says('A draft from today'), 'and both are there')
   check((await read(`quizzes?lesson_id=eq.${(await c.run('location.pathname')).split('/')[3]}`)).length === 1, 'one quiz in the course')

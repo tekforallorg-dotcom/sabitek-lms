@@ -944,6 +944,32 @@ describe('the quiz editor', () => {
     await see('Question 5')
   })
 
+  it('a slow first answer does not take the place of what is being written', async () => {
+    instead = down('quizzes')
+    as('writer')
+    await open(import('@/app/instructor/lessons/[lessonId]/quiz/page'), { params: known({ lessonId: lesson().id }) })
+    await see('We could not open this quiz.')
+    instead = () => undefined
+    let answer = () => {}
+    const wait = new Promise<void>((go) => { answer = go })
+    const real = globalThis.fetch
+    let reads = 0
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+      if (String(input).includes('/rest/v1/quizzes?') && ++reads === 1) await wait
+      return real(input, init)
+    })
+    const again = page!.button('Try again').props.onClick!
+    again()
+    await vi.waitFor(() => expect(reads).toBe(1))
+    again()
+    await see('Question 1')
+    write('Mine')
+    await vi.waitFor(() => expect(question().props.value).toBe('Mine'))
+    answer()
+    await new Promise((done) => setTimeout(done, 100))
+    expect(question().props.value).toBe('Mine')
+  })
+
   it('of two quizzes it opens the one learners get', async () => {
     quizzes()[0].questions = []
     db.quizzes.push({ id: 'second', lesson_id: lesson().id, title: 'Check', questions: [whole('The one they get')], created_at: '2027-01-01T08:00:00Z', updated_at: VERSION })
