@@ -61,7 +61,7 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
     if (!answer.data.understood) return answer.data.why
     turn.current += 1
     const data = answer.data.home
-    if (!take(await onlyTheirs(userId, at, async () => ({ kind: 'ok', data })))) return 'failed'
+    if (!take(await onlyTheirs(userId, at, async () => ({ kind: 'ok', data }), { onScreen: true }))) return 'failed'
     changed.current = true
     setDone({ told: answer.data.told, before: answer.data.before, undoable: !('undo' in body) })
     return 'done'
@@ -72,7 +72,7 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
     post: (path, body) => postAs(userId, path, body),
     reload: async () => {
       const mine = ++turn.current
-      const heard = await onlyTheirs(userId, at, () => getAs<Home>(userId, here()))
+      const heard = await onlyTheirs(userId, at, () => getAs<Home>(userId, here()), { onScreen: true })
       // Something newer is on the page by now.
       return mine === turn.current ? take(heard) : heard.kind !== 'failed'
     },

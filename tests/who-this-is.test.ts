@@ -258,6 +258,64 @@ describe('nothing waits without end', () => {
     expect(drawn!.text()).toContain('We could not open your page.')
   })
 
+  /** Something on the open page that reads its figures again, and nothing else. */
+  const lookAgain: Record<string, () => void> = {
+    '/institution/dashboard': () => drawn!.press('Try again'),
+    '/dashboard': () => drawn!.press('Check for courses'),
+  }
+  /** As they open: with a part that can be read again by hand. */
+  const withAPart = (role: Role, organisation = 'o1') => {
+    const home = figures(role, organisation) as Record<string, any>
+    return role === 'learner'
+      ? { ...home, figures: { next_step: { for: 'learner', step: { kind: 'no_courses', cohort: 'Spring group' }, also: [], today: null, unsure: false } } }
+      : { ...home, plan: { ...home.plan, blocks: [...home.plan.blocks, { id: 'team', size: 'full' }] }, figures: { ...home.figures, team: null } }
+  }
+
+  it.each(pages)('%s: the figures read again are of another role, and the route answer never comes: the old ones go at once, and do not come back', async (_, path, openIt, role) => {
+    world.path = path
+    world.server = { ...all(role), home: () => withAPart(role) }
+    const stop = await openIt()
+    expect(drawn!.text()).toContain('Centre o1')
+    world.server = { ...world.server, 'resolve-route': never, home: () => withAPart(role === 'learner' ? 'learner' : 'program_manager', role === 'learner' ? 'o2' : 'o1') }
+    world.asked.length = 0
+    lookAgain[path]()
+    await settle()
+    expect(drawn!.text()).toBe('LOADING')
+    await vi.advanceTimersByTimeAsync(LIMIT - 1_000)
+    expect(drawn!.text()).toBe('LOADING')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(drawn!.text()).toContain('We could not open your page.')
+    // The page and the screen around it do not both set about it.
+    expect(world.asked).toEqual(['home', 'resolve-route'])
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(drawn!.text()).toContain('We could not open your page.')
+    world.server = all(role, 'o2')
+    drawn!.press('Try again')
+    await settle()
+    stop()
+    expect(drawn!.text()).toContain('Centre o2')
+  })
+
+  it.each(pages)('%s: read again and simply not answered: the page stays as it is', async (_, path, openIt, role) => {
+    world.path = path
+    world.server = { ...all(role), home: () => withAPart(role) }
+    const stop = await openIt()
+    const before = drawn!.all().length
+    seen = ''
+    for (const home of [() => { throw new TypeError('Failed to fetch') }, () => null, never]) {
+      world.server.home = home
+      world.asked.length = 0
+      lookAgain[path]()
+      await vi.advanceTimersByTimeAsync(LIMIT + 1_000)
+      await settle()
+      expect(drawn!.text()).toContain('Centre o1')
+      expect(world.asked).toEqual(['home'])
+    }
+    stop()
+    expect(seen).not.toMatch(/LOADING|We could not open your page/)
+    expect(drawn!.all().length).toBeGreaterThanOrEqual(before)
+  })
+
   it('the limit is one for all of it, not one for each question', async () => {
     world.server = all('institution_admin')
     const stop = await organisation()

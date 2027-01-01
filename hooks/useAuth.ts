@@ -151,7 +151,7 @@ export function confirmedNow(): { userId: string | null; route: string | null; p
   return { userId: user?.id ?? null, route: confirmedHomeRoute, place: confirmedPlace, newPage: !!confirmedMenu, closed: accountClosed }
 }
 
-/** For the organisation guard: what the server just told it about the person who is here. */
+/** What the server just told somebody else about the person who is here: the organisation guard, or a home page by its figures. */
 export const confirmPlace = (userId: string, place: PagePlace | null) => authStore.confirmPlace(userId, place)
 
 export function useAuth(): AuthReturn {

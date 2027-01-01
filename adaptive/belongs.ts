@@ -1,7 +1,7 @@
 'use client'
 import { getAs, here } from '@/adaptive/ask'
 import type { Home, NewHome } from '@/adaptive/home'
-import { confirmedNow, reconfirmHomeRoute } from '@/hooks/useAuth'
+import { confirmedNow, confirmPlace, reconfirmHomeRoute } from '@/hooks/useAuth'
 import { inTime, type Answer } from '@/lib/ask-server'
 import type { PagePlace } from '@/lib/auth-store'
 import { sendHome } from '@/lib/enter'
@@ -32,13 +32,18 @@ export const samePlace = (a: PagePlace | null, b: PagePlace | null) => a?.role =
  * the answer is thrown away, who they are is settled first, then the page is
  * asked for again.
  *
+ * `onScreen`: for a page that has its figures up and only looks again. The
+ * record is then put in doubt at the first disagreement, which takes those
+ * figures away at once. The screen around it opens the page anew, with a limit
+ * of its own: there is nothing left to do here, and it is not done twice.
+ *
  * All of it together, every round and every question in it, has one limit.
  * When that runs out it is a failure like any other, and the page says so.
  */
-export async function onlyTheirs(userId: string, at: HomePath, first: () => Promise<Answer<Home>>): Promise<Heard> {
+export async function onlyTheirs(userId: string, at: HomePath, first: () => Promise<Answer<Home>>, { onScreen = false } = {}): Promise<Heard> {
   const clock = { over: false }
   try {
-    return await inTime(hold(userId, at, first, clock))
+    return await inTime(hold(userId, at, first, clock, onScreen))
   } catch {
     return LOST
   } finally {
@@ -50,10 +55,11 @@ export async function onlyTheirs(userId: string, at: HomePath, first: () => Prom
 const ROUNDS = 3
 const LOST: Heard = { kind: 'failed', status: null }
 
-async function hold(userId: string, at: HomePath, first: () => Promise<Answer<Home>>, clock: { over: boolean }): Promise<Heard> {
+async function hold(userId: string, at: HomePath, first: () => Promise<Answer<Home>>, clock: { over: boolean }, onScreen: boolean): Promise<Heard> {
   let settled = false
   let old = false
   for (let round = 0; round < ROUNDS && !clock.over; round++) {
+    if (onScreen && confirmedNow().place === undefined) return LOST
     if (confirmedNow().place === undefined || (round > 0 && !settled)) {
       const route = await reconfirmHomeRoute()
       if (confirmedNow().closed) return { kind: 'closed' }
@@ -73,6 +79,10 @@ async function hold(userId: string, at: HomePath, first: () => Promise<Answer<Ho
     // The old page is nobody's in particular: it is right when theirs is the old one.
     if (now.place !== undefined && (answer.data.look === 'old' ? !now.newPage : samePlace(placeOf(answer.data), now.place))) {
       return now.place && now.route && now.route !== at ? { kind: 'elsewhere', route: now.route } : { kind: 'home', home: answer.data }
+    }
+    if (onScreen) {
+      if (!clock.over) confirmPlace(userId, placeOf(answer.data))
+      return LOST
     }
   }
   // The switch is being turned, or the server keeps disagreeing with itself.
