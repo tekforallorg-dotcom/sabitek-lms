@@ -12,6 +12,17 @@
 
 export type ProtectedArea = 'admin' | 'instructor' | 'institution'
 
+/**
+ * THE rule for who is a platform admin. The home route, the server's page
+ * rules and the browser's guards all ask here: when one of them had a stricter
+ * rule than the others, a suspended admin was sent to and fro without end.
+ */
+export function isPlatformAdmin(
+  account: { is_super_admin?: boolean | null; status?: string | null } | null | undefined
+): boolean {
+  return account?.is_super_admin === true && account.status === 'active'
+}
+
 /** What we need to know about a user to decide. */
 export interface AreaFacts {
   isSuperAdmin: boolean

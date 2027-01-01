@@ -2,9 +2,9 @@
 import { useState, useSyncExternalStore } from 'react'
 import { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
-import { useRouter } from 'next/navigation'
 import { UserProfile } from '@/types'
 import { takeReturnPath } from '@/lib/post-auth-redirect'
+import { enter } from '@/lib/enter'
 import { createAuthStore, DEFAULT_HOME_ROUTE, type ResolvedRoute } from '@/lib/auth-store'
 
 interface AuthReturn {
@@ -117,7 +117,6 @@ export function useAuth(): AuthReturn {
   // True while THIS caller's sign-in, sign-up or sign-out is running.
   const [busy, setBusy] = useState(false)
   const [routeResolving, setRouteResolving] = useState(false)
-  const router = useRouter()
 
   const signIn = async (email: string, password: string) => {
     try {
@@ -145,9 +144,8 @@ export function useAuth(): AuthReturn {
           return { error: null }
         }
         // Go back to the page that asked for sign-in, if there was one.
-        router.push(takeReturnPath() ?? route)
-        // Keep routeResolving true — the page navigation will unmount this
-        // so we don't need to set it false. If push fails, fall through.
+        enter(takeReturnPath() ?? route)
+        // Keep routeResolving true: the page is being left.
       }
 
       setBusy(false)
@@ -207,7 +205,7 @@ export function useAuth(): AuthReturn {
           return { error: null }
         }
         // Go back to the page that asked for sign-in, if there was one.
-        router.push(takeReturnPath() ?? route)
+        enter(takeReturnPath() ?? route)
       }
 
       setBusy(false)
@@ -224,7 +222,7 @@ export function useAuth(): AuthReturn {
       await supabase.auth.signOut()
       authStore.signedOut()
       setRouteResolving(false)
-      router.push('/')
+      enter('/')
       setBusy(false)
     } catch (error) {
       console.error('Error signing out:', error)

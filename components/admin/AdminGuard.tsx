@@ -1,6 +1,6 @@
 'use client'
 import { useAdminAuth } from '@/hooks/useAdminAuth'
-import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import GuardWait from '@/components/auth/GuardWait'
 
 /**
  * Layout-level admin guard: every /admin route is protected here once,
@@ -9,11 +9,11 @@ import { SabiPageLoader } from '@/components/ui/SabiLoader'
  * useAdminAuth redirects non-admins; we render nothing until it settles.
  */
 export default function AdminGuard({ children }: { children: React.ReactNode }) {
-  const { isAdmin, loading } = useAdminAuth()
+  const { isAdmin, loading, stuck } = useAdminAuth()
 
   if (loading || !isAdmin) {
     return (
-      <SabiPageLoader text="Loading admin..." />
+      <GuardWait text="Loading admin..." stuck={stuck} />
     )
   }
 

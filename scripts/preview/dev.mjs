@@ -7,7 +7,9 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const port = process.env.PREVIEW_PORT || '3199'
-spawn(process.execPath, [fileURLToPath(new URL('../../node_modules/next/dist/bin/next', import.meta.url)), 'dev', '--turbopack', '-H', '127.0.0.1', '-p', port], {
+// "build", then "start": the same as what goes live. Nothing: development.
+const command = process.argv[2] === 'build' ? ['build', '--turbopack'] : [process.argv[2] === 'start' ? 'start' : 'dev', '-H', '127.0.0.1', '-p', port]
+spawn(process.execPath, [fileURLToPath(new URL('../../node_modules/next/dist/bin/next', import.meta.url)), ...command], {
   stdio: 'inherit',
   env: {
     ...process.env,

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { isPlatformAdmin } from '@/lib/route-access'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
 import Image from 'next/image'
@@ -112,11 +113,12 @@ const canSeeFigures = (role: string | null) => role === 'institution_admin' || r
 /**
  * Returns vertical-specific quick action cards.
  */
-function getVerticalActions(t: ReturnType<typeof useTerminology>, institutionType: string) {
+function getVerticalActions(t: ReturnType<typeof useTerminology>, teaches: boolean) {
   const actions = [
     { label: t.program_plural, href: '/institution/programs', icon: Layers },
     { label: t.cohort_plural, href: '/institution/cohorts', icon: Users },
-    { label: t.course_plural, href: '/instructor', icon: BookOpen },
+    // The instructor's own pages: closed to an admin who does not teach.
+    ...(teaches ? [{ label: t.course_plural, href: '/instructor', icon: BookOpen }] : []),
     { label: 'Course Library', href: '/institution/courses', icon: BookOpen },
     { label: 'Reports', href: '/institution/reports', icon: BarChart3 },
     { label: 'Settings', href: '/institution/settings', icon: Settings },
@@ -126,7 +128,7 @@ function getVerticalActions(t: ReturnType<typeof useTerminology>, institutionTyp
 }
 
 export default function InstitutionDashboardPage() {
-  const { user, loading: authLoading } = useAuth()
+  const { user, userProfile, loading: authLoading } = useAuth()
   const router = useRouter()
   const [institution, setInstitution] = useState<Institution | null>(null)
   const [members, setMembers] = useState<InstitutionMember[]>([])
@@ -396,7 +398,7 @@ export default function InstitutionDashboardPage() {
   // Facilitators and instructors have nothing in the main column: no column.
   const hasMainColumn = institution.status === 'approved' && canSeeFigures(userRole)
   const stats = institutionStats(institution.type, totals, t).map((stat) => ({ ...stat, icon: STAT_ICONS[stat.key] }))
-  const quickActions = getVerticalActions(t, institution.type)
+  const quickActions = getVerticalActions(t, userProfile?.role === 'instructor' || isPlatformAdmin(userProfile))
   const activeInvites = invites.filter((i) => i.status === 'active')
 
   const nameWords = institution.name.trim().split(/\s+/)

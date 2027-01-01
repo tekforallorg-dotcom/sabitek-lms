@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { enter } from '@/lib/enter'
 import { toast } from '@/components/ui/toast'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Building2, CheckCircle, XCircle, ArrowRight, Loader2 } from 'lucide-react'
@@ -73,7 +74,7 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
       // moving on, or the guard of the new area would still see the old role
       // and send them back.
       await refresh()
-      router.push(payload.next_route || '/dashboard')
+      enter(payload.next_route || '/dashboard')
     } catch {
       toast.error('Could not accept the invite. Please try again.')
     } finally {

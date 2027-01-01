@@ -3,6 +3,7 @@
 import { useEffect, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { enter } from '@/lib/enter'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import Link from 'next/link'
@@ -64,13 +65,13 @@ function AuthCallbackHandler() {
             setIsProcessing(false)
             const returnTo = takeReturnPath()
             if (returnTo) {
-              router.push(returnTo)
+              enter(returnTo)
             } else if (profile?.is_super_admin) {
-              router.push('/admin')
+              enter('/admin')
             } else if (profile?.role === 'instructor') {
-              router.push('/instructor')
+              enter('/instructor')
             } else {
-              router.push('/dashboard')
+              enter('/dashboard')
             }
           }
           return
@@ -146,13 +147,13 @@ function AuthCallbackHandler() {
             setIsProcessing(false)
             const returnTo = takeReturnPath()
             if (returnTo) {
-              router.push(returnTo)
+              enter(returnTo)
             } else if (profile?.is_super_admin) {
-              router.push('/admin')
+              enter('/admin')
             } else if (profile?.role === 'instructor') {
-              router.push('/instructor')
+              enter('/instructor')
             } else {
-              router.push('/dashboard')
+              enter('/dashboard')
             }
           }
           return
@@ -186,13 +187,13 @@ function AuthCallbackHandler() {
                   setIsProcessing(false)
                   const returnTo = takeReturnPath()
                   if (returnTo) {
-                    router.push(returnTo)
+                    enter(returnTo)
                   } else if (profile?.is_super_admin) {
-                    router.push('/admin')
+                    enter('/admin')
                   } else if (profile?.role === 'instructor') {
-                    router.push('/instructor')
+                    enter('/instructor')
                   } else {
-                    router.push('/dashboard')
+                    enter('/dashboard')
                   }
                 }
               })

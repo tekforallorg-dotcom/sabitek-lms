@@ -197,6 +197,16 @@ export function buildWorld() {
   course({ instructor: people_by_key.suspended.id, title: 'Basic science', modules: modulesOf(1, 3, 'Part'), learners: 3, stops: spread })
   people_by_key.suspended.status = 'suspended'
 
+  // Platform admins: one as it should be, one whose account was suspended, and
+  // one whose own record the browser can read only once (see fake-supabase.mjs).
+  instructor('boss', { role: 'learner', is_super_admin: true })
+  instructor('bosssuspended', { role: 'learner', is_super_admin: true, status: 'suspended' })
+  instructor('bossteacher', { is_super_admin: true, status: 'suspended' })
+  instructor('bossonce', { role: 'learner', is_super_admin: true })
+  instructor('pupil', { role: 'learner' })
+  // Runs a school and teaches nothing: the instructor's pages are closed to this one.
+  db.institution_members.push({ id: id(12), user_id: instructor('head', { role: 'learner', full_name: 'Joy Okoro' }), institution_id: uuid(5, 1), role: 'institution_admin', status: 'active' })
+
   // Never seen on any page: a deleted pupil who had finished and asked a
   // question, and the instructor trying the course out.
   const gone = { id: uuid(9, 9001), full_name: 'Deleted Pupil', role: 'learner', is_super_admin: false, status: 'soft_deleted' }

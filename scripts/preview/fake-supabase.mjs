@@ -19,7 +19,15 @@ const PORT = Number(process.env.PREVIEW_DB_PORT || 54399)
 const { db, people } = buildWorld()
 const halfway = `course_id=eq.${db.courses.find((course) => course.instructor_id === people.halfway.id).id}`
 
+let readOnce = false
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+function sessionOf({ id, email }) {
+  const expires_at = Math.floor(Date.now() / 1000) + 36000
+  const access_token = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: id, exp: expires_at, aud: 'authenticated', role: 'authenticated' })}.${part('made-up')}`
+  return { access_token, refresh_token: 'made-up', token_type: 'bearer', expires_in: 36000, expires_at, user: { id, email, aud: 'authenticated', app_metadata: {}, user_metadata: {} } }
+}
 
 createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${PORT}`)
@@ -41,8 +49,20 @@ createServer(async (request, response) => {
   // "halfway": the courses can be read, and the learners of the first one cannot.
   if (url.pathname.endsWith('/user_progress') && url.search.includes(halfway)) return send({ status: 500, body: { message: 'made-up failure' } })
 
+  // "bossonce": only the browser sends an origin, and only its first read is answered.
+  if (url.pathname.endsWith('/users') && request.headers.origin && url.search.includes(people.bossonce.id)) {
+    if (readOnce) return send({ status: 500, body: { message: 'made-up failure' } })
+    readOnce = true
+  }
+
   let text = ''
   for await (const chunk of request) text += chunk
+  // The sign-in form: a made-up address signs in with anything typed as the password.
+  if (url.pathname === '/auth/v1/logout') return send({ status: 204 })
+  if (url.pathname === '/auth/v1/token') {
+    const user = Object.values(people).find((person) => person.email === JSON.parse(text).email)
+    return user ? send({ status: 200, body: sessionOf(user) }) : send({ status: 400, body: { code: 'invalid_credentials', message: 'Invalid login credentials' } })
+  }
   try {
     send(answer(db, { method: request.method, url, headers: request.headers, body: text ? JSON.parse(text) : undefined }))
   } catch (error) {

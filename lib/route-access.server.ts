@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import type { AreaFacts } from '@/lib/route-access'
+import { isPlatformAdmin, type AreaFacts } from '@/lib/route-access'
 
 /**
  * Load the facts `decideAreaAccess` needs for one user. Uses the service-role
@@ -14,7 +14,7 @@ export async function loadAreaFacts(userId: string): Promise<AreaFacts | null> {
     const [profileRes, membershipRes] = await Promise.all([
       supabaseAdmin
         .from('users')
-        .select('role, is_super_admin')
+        .select('role, is_super_admin, status')
         .eq('id', userId)
         .maybeSingle(),
       supabaseAdmin
@@ -32,10 +32,10 @@ export async function loadAreaFacts(userId: string): Promise<AreaFacts | null> {
       return null
     }
 
-    const profile = profileRes.data as { role: string | null; is_super_admin: boolean | null } | null
+    const profile = profileRes.data as { role: string | null; is_super_admin: boolean | null; status: string | null } | null
 
     return {
-      isSuperAdmin: !!profile?.is_super_admin,
+      isSuperAdmin: isPlatformAdmin(profile),
       role: profile?.role ?? null,
       membershipRoles: ((membershipRes.data || []) as { role: string }[]).map((m) => m.role),
     }

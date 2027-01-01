@@ -1,14 +1,14 @@
 'use client'
 import { useEffect, useState, Suspense } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { enter } from '@/lib/enter'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
 function VerifyEmailContent() {
-  const router = useRouter()
   const searchParams = useSearchParams()
   const [verifying, setVerifying] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -45,7 +45,7 @@ function VerifyEmailContent() {
 
         // Redirect to dashboard after 3 seconds
         setTimeout(() => {
-          router.push('/dashboard')
+          enter('/dashboard')
         }, 3000)
       } catch (err: any) {
         setError(err.message || 'Verification failed')
@@ -54,7 +54,7 @@ function VerifyEmailContent() {
     }
 
     verifyEmail()
-  }, [router])
+  }, [])
 
   if (verifying) {
     return (
