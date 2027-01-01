@@ -239,7 +239,7 @@ describe('the rest of the page', () => {
   })
 
   it('speaks the organisation’s words, and never blames for a day without learning', async () => {
-    db.institutions.find((one) => one.name === 'Lagos Digital Skills Centre')!.type = 'ngo'
+    db.institutions.find((one) => one.slug === 'lagos-skills-2')!.type = 'ngo'
     expect(leadOf(await home('ife'))).toMatchObject({ support: 'Your trainings will appear here when your facilitator adds them.', button: 'Check for trainings' })
     expect(leadOfLearner({ kind: 'no_courses', cohort: 'JSS 1B' }, wordsOf('school')).support).toBe('Your subjects will appear here when your teacher adds them.')
     expect(weekSays(Array(7).fill(false))).toBe('Your days will show here as you learn.')
@@ -268,7 +268,7 @@ describe('what could not be read is never shown as none', () => {
 
 describe('whose page it is', () => {
   const menu = async (who: string) => (await call<{ route: string; menu: { label: string }[] | null }>((await import('@/app/api/auth/resolve-route/route')).GET, who, '/api/auth/resolve-route')).data
-  const centre = '00000005-0000-4000-8000-000000000009'
+  const centre = '00000005-0000-4000-8000-000000000010'
 
   it('switched off, nobody has another page or menu, and nothing is looked up for it', async () => {
     for (const value of [false, undefined, null, 'yes', []]) {

@@ -275,6 +275,9 @@ export function buildWorld() {
     const MARKETING = [['Start', ['What Marketing Is For', 'Writing Posts with AI', 'Planning a Week of Posts']]]
     const ESSENTIALS = [['Start', ['Meet the Tools', 'Everyday Tasks', 'Working Safely', 'Ideas to Try', 'Your Own Plan']]]
     const teacher = people_by_key.trainer.id
+    // Of the same name as the one above, and another: that one's own home stays as it is drawn.
+    const theirs = uuid(5, 10)
+    db.institutions.push({ id: theirs, type: 'training_center', terminology_pack: null, name: 'Lagos Digital Skills Centre', slug: 'lagos-skills-2', status: 'approved' })
     const set = ({ row, lessons }, more) => {
       Object.assign(row, { cover_image_url: '/made-up-cover.jpg', ...more })
       lessons.forEach((lesson, i) => Object.assign(lesson, { duration_minutes: [5, 9, 18, 6, 7][i % 5] }))
@@ -284,10 +287,10 @@ export function buildWorld() {
     const open = [['AI for Beginners: Understanding Artificial Intelligence', AI], ['Digital Marketing with AI', MARKETING], ['Google AI Essentials', ESSENTIALS]]
       .map(([title, modules]) => set(course({ instructor: teacher, title, modules, quizEvery: 99 }), {}))
     const owned = [['AI for Beginners', AI], ['Digital Marketing with AI', MARKETING], ['Google AI Essentials', ESSENTIALS]]
-      .map(([title, modules], i) => set(course({ instructor: teacher, title, modules, quizEvery: i === 0 ? 2 : 99 }), { institution_id: centre, is_free: false, price: 5000 }))
+      .map(([title, modules], i) => set(course({ instructor: teacher, title, modules, quizEvery: i === 0 ? 2 : 99 }), { institution_id: theirs, is_free: false, price: 5000 }))
     const programs = [['Digital Skills programme', owned], ['Evening programme', [owned[2]]], ['Spring programme', []]].map(([name, courses], n) => {
       const program = uuid(13, 50 + n)
-      db.programs.push({ id: program, name, institution_id: centre, status: 'active', visibility: 'private', created_at: ago(40) })
+      db.programs.push({ id: program, name, institution_id: theirs, status: 'active', visibility: 'private', created_at: ago(40) })
       courses.forEach(({ row }, position) => db.program_courses.push({ id: uuid(16, 500 + n * 10 + position), program_id: program, course_id: row.id, position, is_required: true, unlock_rules: null }))
       return program
     })
