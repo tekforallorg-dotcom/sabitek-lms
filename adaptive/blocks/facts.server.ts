@@ -1,84 +1,119 @@
-import { readAll, readAllIn } from '@/lib/read-all'
+import type { Role } from '@/adaptive/contract/types'
+import { initials } from '@/lib/instructor-home/plain'
+import { staffMay, type StaffAction } from '@/lib/permissions'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
-const DAY = 86_400_000
+const WEEK = 7 * 86_400_000
+const FACES = 6
+
+/** Who is asking, from the database. No figure is read without one. */
+export interface Viewer {
+  userId: string
+  role: Role
+  institutionId: string
+}
+
+export interface CohortFacts {
+  id: string
+  name: string
+  program: string
+  start: string | null
+  /** Somebody looks after it from day to day. */
+  led: boolean
+  /** Learners with a place. */
+  places: number
+  /** Of them, those who finished a lesson of this programme in the last seven days. */
+  learned: number
+  /** Of them, those who sign in with a name the organisation made. */
+  logins: number
+  waiting: number
+  waiting_since: string | null
+}
+export interface ProgrammeFacts {
+  id: string
+  name: string
+  status: string
+  start: string | null
+  end: string | null
+  has_courses: boolean
+  has_cohort: boolean
+}
+export interface Summary {
+  programmes: ProgrammeFacts[]
+  cohorts: CohortFacts[]
+  learners: number
+  learned: number
+}
 
 /**
- * What the blocks of one organisation's page are made from, each read once at
- * most and only when a block on the page needs it. A reading that fails fails
- * the blocks that lean on it and no others.
+ * What the blocks of an organisation's page are made from: counted in the
+ * database, read once at most, and only when a block needs it. The right to each
+ * is asked here, where it is read, and not only where the page is put together:
+ * a block listed for the wrong role gets nothing. A facilitator gets the cohorts
+ * they run and no others.
  */
-export function factsOf(institutionId: string, now = Date.now()) {
+export function factsOf(viewer: Viewer, now = Date.now()) {
+  const { institutionId, userId, role } = viewer
+  const may = (action: StaffAction) => staffMay(role, action)
+  const must = (action: StaffAction) => {
+    if (!may(action)) throw new Error(`${role} may not ${action}`)
+  }
   const once = <T>(read: () => Promise<T>) => {
     let asked: Promise<T> | undefined
     return () => (asked ??= read())
   }
 
-  const programs = once(async () =>
-    (await readAll(() => supabaseAdmin.from('programs').select('id, name, status, start_date, end_date').eq('institution_id', institutionId))).filter(
-      ({ status }) => status !== 'archived'
-    )
-  )
-  const cohorts = once(async () => {
-    const mine = await programs()
-    const nameOf = new Map(mine.map(({ id, name }) => [id, name]))
-    const rows = await readAllIn(mine.map(({ id }) => id), (batch) =>
-      supabaseAdmin.from('cohorts').select('id, name, status, start_date, end_date, program_id').in('program_id', batch)
-    )
-    return rows
-      .filter(({ status }) => status === 'active' || status === 'draft')
-      .map((row) => ({ ...row, program: nameOf.get(row.program_id) ?? '' }))
-      // Always the same order: a list that reshuffles has to be read again every time.
-      .sort((a, b) => (a.start_date ?? '9').localeCompare(b.start_date ?? '9') || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  const summary = once(async (): Promise<Summary> => {
+    must('runCohorts')
+    const { data, error } = await supabaseAdmin.rpc('organisation_home', {
+      p_institution: institutionId,
+      p_since: new Date(now - WEEK).toISOString(),
+      ...(role === 'facilitator' ? { p_facilitator: userId } : {}),
+    })
+    if (error) throw new Error(error.message)
+    return data as unknown as Summary
   })
-  const members = once(async () =>
-    readAllIn((await cohorts()).map(({ id }) => id), (batch) =>
+
+  /** Of the people waiting longest. Only the letters leave the server; without them the page is as useful. */
+  const waitingInitials = async (cohort: string): Promise<string[]> => {
+    if (!(await summary()).cohorts.some(({ id }) => id === cohort)) throw new Error('not their cohort')
+    const first = await supabaseAdmin
+      .from('cohort_members')
+      .select('user_id')
+      .eq('cohort_id', cohort)
+      .eq('status', 'pending_approval')
+      .order('applied_at', { ascending: true })
+      .limit(FACES)
+    if (!first.data?.length) return []
+    const { data } = await supabaseAdmin.from('users').select('id, full_name').in('id', first.data.map(({ user_id }) => user_id))
+    return (data ?? []).map(({ full_name }) => initials(full_name ?? '')).filter(Boolean)
+  }
+
+  const team = async () => {
+    must('manageTeam')
+    const [people, invites] = await Promise.all([
       supabaseAdmin
-        .from('cohort_members')
-        .select('id, cohort_id, user_id, status, applied_at, created_at')
-        .in('cohort_id', batch)
-        .in('status', ['active', 'completed', 'pending_approval'])
-    )
-  )
-  const places = once(async () => (await members()).filter(({ status }) => status !== 'pending_approval'))
-  const waiting = once(async () => (await members()).filter(({ status }) => status === 'pending_approval'))
-  const courses = once(async () =>
-    readAllIn((await programs()).map(({ id }) => id), (batch) =>
-      supabaseAdmin.from('program_courses').select('id, program_id, course_id').in('program_id', batch)
-    )
-  )
-  /** The cohorts somebody runs day to day. */
-  const withFacilitator = once(async () => {
-    const ids = (await cohorts()).map(({ id }) => id)
-    const found = new Set<string>()
-    for (let i = 0; i < ids.length; i += 100) {
-      const { data, error } = await supabaseAdmin.from('cohort_facilitators').select('cohort_id').in('cohort_id', ids.slice(i, i + 100)).limit(1000)
-      if (error) throw new Error(error.message)
-      for (const { cohort_id } of data) found.add(cohort_id)
+        .from('institution_members')
+        .select('role, user:users!user_id(full_name)', { count: 'exact' })
+        .eq('institution_id', institutionId)
+        .eq('status', 'active')
+        .order('created_at', { ascending: true })
+        .limit(5),
+      supabaseAdmin
+        .from('institution_invites')
+        .select('id', { count: 'exact', head: true })
+        .eq('institution_id', institutionId)
+        .eq('status', 'ACTIVE')
+        .or(`expires_at.is.null,expires_at.gt.${new Date(now).toISOString()}`),
+    ])
+    if (people.error || invites.error) throw new Error((people.error ?? invites.error)!.message)
+    return {
+      people: people.data.map((one) => ({ role: one.role as string, name: (one.user as { full_name: string | null } | null)?.full_name ?? '' })),
+      total: people.count ?? people.data.length,
+      invited: invites.count ?? 0,
     }
-    return found
-  })
-  /** "cohort:person" for everybody who finished a lesson of their own programme in the last seven days. */
-  const learned = once(async () => {
-    const [all, held, links] = await Promise.all([cohorts(), places(), courses()])
-    const since = new Date(now - 7 * DAY).toISOString()
-    const done = links.length
-      ? await readAllIn(held.map(({ user_id }) => user_id), (batch) =>
-          supabaseAdmin.from('user_progress').select('id, user_id, course_id').in('user_id', batch).gte('completed_at', since)
-        )
-      : []
-    const coursesOf = new Map<string, Set<string>>()
-    for (const { program_id, course_id } of links) coursesOf.set(program_id, (coursesOf.get(program_id) ?? new Set()).add(course_id))
-    const didIn = new Map<string, string[]>()
-    for (const { user_id, course_id } of done) didIn.set(user_id, [...(didIn.get(user_id) ?? []), course_id])
-    const programOf = new Map(all.map(({ id, program_id }) => [id, program_id]))
-    return new Set(
-      held
-        .filter(({ cohort_id, user_id }) => (didIn.get(user_id) ?? []).some((course) => coursesOf.get(programOf.get(cohort_id)!)?.has(course)))
-        .map(({ cohort_id, user_id }) => `${cohort_id}:${user_id}`)
-    )
-  })
-  return { institutionId, now, programs, cohorts, members, places, waiting, courses, withFacilitator, learned }
+  }
+  return { now, may, must, summary, waitingInitials, team }
 }
 export type Facts = ReturnType<typeof factsOf>
 

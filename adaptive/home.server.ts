@@ -1,4 +1,5 @@
 import { factsOf, type Facts } from '@/adaptive/blocks/facts.server'
+import { load as classAccess } from '@/adaptive/blocks/class_access/data.server'
 import { load as myCohorts } from '@/adaptive/blocks/my_cohorts/data.server'
 import { load as nextStep } from '@/adaptive/blocks/next_step/data.server'
 import { load as programmeDates } from '@/adaptive/blocks/programme_dates/data.server'
@@ -9,7 +10,7 @@ import type { Context, Role } from '@/adaptive/contract/types'
 import { allowedBlocks, compose } from '@/adaptive/engine/compose'
 import type { Figures, HomeBlock, HomeFigures, NewHome } from '@/adaptive/home'
 import { say, wordsOf, type Words } from '@/adaptive/packs/words'
-import { choices } from '@/adaptive/store.server'
+import { choices, type Page } from '@/adaptive/store.server'
 import { newHomeFor, READY } from '@/adaptive/switch.server'
 import { mostResponsible } from '@/lib/permissions'
 import { supabaseAdmin } from '@/lib/supabase-admin'
@@ -22,6 +23,7 @@ const LOADERS: { [Block in HomeBlock]: (facts: Facts) => Promise<HomeFigures[Blo
   programme_dates: programmeDates,
   team,
   results,
+  class_access: classAccess,
 }
 
 const WEEK = 7 * 86_400_000
@@ -62,14 +64,17 @@ export interface Device {
 }
 
 export async function contextOf(visit: Visit, { device, slow }: Device, facts: Facts): Promise<Context> {
-  const cohorts = await facts.cohorts().catch(() => [])
+  const cohorts = await facts.summary().then((all) => all.cohorts, () => [])
   const stage = facts.now - Date.parse(visit.since) < WEEK ? 'first_week' : cohorts.length > MANY_COHORTS ? 'busy' : 'regular'
   return { screen: 'home', role: visit.role, organisation: visit.organisation.type, stage, device, slow }
 }
 
-export async function homeOf(visit: Visit, device: Device, facts = factsOf(visit.organisation.id)): Promise<NewHome> {
-  const { organisation, role, words, userId } = visit
-  const [context, chosen] = await Promise.all([contextOf(visit, device, facts), choices(userId, organisation.id, 'home', role)])
+export const pageOf = ({ userId, role, organisation }: Visit): Page => ({ userId, institutionId: organisation.id, screen: 'home', role })
+export const viewerOf = ({ userId, role, organisation }: Visit) => ({ userId, role, institutionId: organisation.id })
+
+export async function homeOf(visit: Visit, device: Device, facts = factsOf(viewerOf(visit))): Promise<NewHome> {
+  const { organisation, role, words } = visit
+  const [context, chosen] = await Promise.all([contextOf(visit, device, facts), choices(pageOf(visit))])
   const plan = compose(context, chosen.organisation, chosen.person)
   const figures = Object.fromEntries(
     await Promise.all(

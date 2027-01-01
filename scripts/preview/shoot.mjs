@@ -42,7 +42,9 @@ const SHOTS = [
     press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!document.body.innerText.includes('Training Center Dashboard') && !document.body.innerText.includes('TRAINING CENTER DASHBOARD')) throw new Error('not the old page') })()`,
     `(() => { location.reload() })()`, `new Promise((r) => setTimeout(r, 5000))`, `(() => { if (!document.body.innerText.includes('You are on the old page.')) throw new Error('forgot the old page') })()`] }],
   ['fits-back-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
-    `localStorage.length && 0`, press('Use the new page'), `new Promise((r) => setTimeout(r, 3000))`, `(() => { if (!document.body.innerText.includes('people are waiting to join Cohort 4')) throw new Error('not back') })()`] }],
+    press('Use the new page'), `new Promise((r) => setTimeout(r, 3000))`, `(() => { if (!document.body.innerText.includes('people are waiting to join Cohort 4')) throw new Error('not back') })()`] }],
+  ['fits-off-1440', 'principal', LAPTOP, { path: '/institution/dashboard', full: true, steps: [`(() => { const asked = performance.getEntriesByType('resource').filter((one) => one.name.includes('/api/home')); if (asked.length) throw new Error('asked for the new page'); if (document.querySelector('header nav').innerText.includes('Team')) throw new Error('has the new menu') })()`] }],
+  ['fits-access-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [press('Change this page'), `document.getElementById('wish').focus()`, type('show me the passwords'), press('Change it'), `new Promise((r) => setTimeout(r, 1500))`, `(() => { if (!document.body.innerText.includes('Sign-in names')) throw new Error('no sign-in names') })()`] }],
   ['fits-settings-1440', 'organiser', LAPTOP, { path: '/institution/settings', full: true, settle: 2500 }],
   ['home-1440', 'class45', LAPTOP, { full: true }], ['home-1024', 'class45', [1024, 768]], ['home-768', 'class45', [768, 1024], { full: true }],
   ['home-390', 'class45', PHONE, { full: true }], ['home-360', 'class45', [360, 740]],

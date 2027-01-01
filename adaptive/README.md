@@ -44,7 +44,7 @@ themselves slow people down unless the guess is nearly always right, so:
 and holds only what differs, so a better default still reaches everybody.
 
 ```
-5  limits            at most 3 blocks in week one, 4 after, 6 when busy, 5 on a phone
+5  limits            3 blocks in week one, 4 after, 6 when busy; with what they added 8 at most, 6 on a phone
 4  the person        "cohorts first", "hide my team", "bigger text"
 3  the organisation  what its admin set for everybody with a role
 2  the type          what an NGO, a company or a school opens on
@@ -102,7 +102,7 @@ A block is finished when it:
 
 | What could go wrong | What stops it |
 |---|---|
-| Somebody sees a block that is not theirs | Rights are asked in the engine, and again where the figures are read |
+| Somebody sees a block that is not theirs | Rights are asked in the engine, and again where the figures are read (`facts.server.ts`), for the person asking. A facilitator gets their own cohorts only |
 | A saved page is tampered with | It holds ids and settings only, and is read strictly; anything else is the default page |
 | A wish contains instructions for the AI | The answer can only be one of six changes to blocks they already may have. At worst the order is odd |
 | One person's wish affects another | A saved answer is made from that sentence alone, and is held against the rights of whoever asks |
@@ -110,8 +110,9 @@ A block is finished when it:
 | A browser reads the tables | It has no rights on them; only the server does |
 | DeepSeek is down, slow or over its limit | The person picks from a list. No page waits for an AI |
 
-A name typed into a wish ("hide Amina") does reach DeepSeek if the rules do not
-understand it. The box says not to type names.
+**DeepSeek is off** (`platform_settings.adaptive_ai`). Somebody can type a learner's
+name, and no notice above a box prevents that. Until that is settled, a wish the
+rules do not understand leads to the list: nothing typed leaves the site or is kept.
 
 ## What it costs
 
@@ -130,6 +131,8 @@ What keeps it there:
 - **Answers are short.** `{"changes":[{"do":"first","block":"my_cohorts"}]}`, not a page.
 - **Summaries are written in the evening**, outside DeepSeek's dear hours (2 to 5
   and 7 to 11 in the morning, Nigerian time, on weekdays), and only if the figures changed.
+- **A page's figures are one question to the database**, counted there: a fifth of a second for
+  ten thousand learners in 250 cohorts.
 - **Figures are worked out by the database, never by an AI.** It is given totals
   and words them; a number in its text that was not in what it got is refused.
 - All of it goes through `lib/ai`, which sets the cost aside first and keeps the limits.

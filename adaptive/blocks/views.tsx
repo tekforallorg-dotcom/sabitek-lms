@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react'
 import type { HomeBlock, HomeFigures } from '@/adaptive/home'
 import type { Words } from '@/adaptive/packs/words'
+import ClassAccess from './class_access/view'
 import MyCohorts from './my_cohorts/view'
 import NextStep from './next_step/view'
 import ProgrammeDates from './programme_dates/view'
@@ -18,6 +19,7 @@ export const VIEWS = {
   programme_dates: ProgrammeDates,
   team: Team,
   results: Results,
+  class_access: ClassAccess,
 } satisfies { [Block in HomeBlock]: View<Block> }
 
 /** By name: which figures belong to which view is settled above. */

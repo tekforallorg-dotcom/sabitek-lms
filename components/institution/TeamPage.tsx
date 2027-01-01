@@ -1,5 +1,7 @@
 'use client'
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useOldPage } from '@/adaptive/old-page'
 import { mainButton, plainLink, Title } from '@/adaptive/ui/parts'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
@@ -51,7 +53,14 @@ async function send<T>(path: string, method: string, body?: object): Promise<T> 
 
 /** Who works here, what each of them does, and asking somebody new. Managers read it; an admin changes it. */
 export default function TeamPage() {
-  const { user } = useAuth()
+  const { user, menu } = useAuth()
+  const wentBack = useOldPage(user?.id)
+  const router = useRouter()
+  // Part of the new pages: where those are off, the team is on the old dashboard.
+  const off = menu === null || wentBack
+  useEffect(() => {
+    if (off) router.replace('/institution/dashboard')
+  }, [off, router])
   const [place, setPlace] = useState<{ id: string; admin: boolean } | null>(null)
   const [members, setMembers] = useState<Member[] | null>(null)
   const [invites, setInvites] = useState<Invite[]>([])
@@ -78,8 +87,8 @@ export default function TeamPage() {
   }, [])
 
   useEffect(() => {
-    if (userId) open()
-  }, [userId, open])
+    if (userId && menu && !off) open()
+  }, [userId, open, menu, off])
 
   const copy = async (link: string) => {
     try {
@@ -100,7 +109,7 @@ export default function TeamPage() {
   }
 
   if (failed) return <ConnectionProblem title="We could not open your team." onRetry={open} />
-  if (!place || !members) return <SabiPageLoader text="Opening your team..." />
+  if (off || !place || !members) return <SabiPageLoader text="Opening your team..." />
 
   return (
     <div className="min-h-screen bg-gray-50">

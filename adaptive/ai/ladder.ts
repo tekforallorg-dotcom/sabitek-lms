@@ -18,8 +18,8 @@ import { onlyTheirs, readAnswer, type Understood } from './gate'
  */
 export interface Helpers {
   shelf: { get(key: string): Promise<Understood | null>; put(key: string, answer: Understood): Promise<void> }
-  /** One request, metered and limited by lib/ai. Throws when it may not or cannot. */
-  ask(instructions: string, wish: string): Promise<string>
+  /** null: switched off. Then nothing anybody typed leaves the site or is kept. Else one request, metered and limited by lib/ai. Throws when it may not or cannot. */
+  ask: ((instructions: string, wish: string) => Promise<string>) | null
   instructions: string
   version: string
 }
@@ -36,6 +36,7 @@ export async function hear(text: string, context: Context, words: Words, helpers
   if (known) return known.length > 0 ? { changes: known, by: 'rules' } : { changes: [], why: 'unclear', by: 'rules' }
   if (PERSONAL.test(text)) return { changes: [], why: 'cannot', by: 'nobody' }
 
+  if (!helpers.ask) return { changes: [], why: 'unclear', by: 'nobody' }
   const wish = plainWish(text)
   // Hashed: the shelf is shared, and nobody should be able to read there what people typed.
   const key = createHash('sha256').update(`${helpers.version}:${context.screen}:${context.role}:${wish}`).digest('hex')

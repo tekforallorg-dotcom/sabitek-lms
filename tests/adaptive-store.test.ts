@@ -10,6 +10,7 @@ import { choices, choose, put, shelf } from '@/adaptive/store.server'
 
 const ADA = '00000000-0000-4000-8000-000000000001'
 const KEY = 'a'.repeat(64)
+const HERS = { userId: ADA, institutionId: null, screen: 'home', role: 'learner' } as const
 let pg: PGlite
 
 beforeAll(async () => {
@@ -26,26 +27,26 @@ afterEach(() => void vi.restoreAllMocks())
 
 describe('what somebody chose', () => {
   it('is kept for that page and that role, and can be undone', async () => {
-    const first = await choose(ADA, 'home', 'learner', [{ do: 'first', block: 'this_week' }])
+    const first = await choose(HERS, [{ do: 'first', block: 'this_week' }])
     expect(first.before).toBeNull()
-    const second = await choose(ADA, 'home', 'learner', [{ do: 'hide', block: 'this_week' }, { do: 'text', to: 'large' }])
+    const second = await choose(HERS, [{ do: 'hide', block: 'this_week' }, { do: 'text', to: 'large' }])
     expect(second.before).toEqual(first.now)
-    expect((await choices(ADA, null, 'home', 'learner')).person).toEqual({ v: 1, changes: [{ do: 'hide', block: 'this_week' }, { do: 'text', to: 'large' }] })
-    expect((await choices(ADA, null, 'home', 'instructor')).person).toBeNull()
-    await put(ADA, 'home', 'learner', second.before!)
-    expect((await choices(ADA, null, 'home', 'learner')).person).toEqual(first.now)
+    expect((await choices(HERS)).person).toEqual({ v: 1, changes: [{ do: 'hide', block: 'this_week' }, { do: 'text', to: 'large' }] })
+    expect((await choices({ ...HERS, role: 'instructor' })).person).toBeNull()
+    await put(HERS, second.before!)
+    expect((await choices(HERS)).person).toEqual(first.now)
   })
 
   it('is the default page when what is saved is not something we wrote', async () => {
     await pg.query(`update adaptive_preferences set preference = '{"v":1,"changes":[{"do":"run","code":"x"}]}' where user_id = $1`, [ADA])
-    expect((await choices(ADA, null, 'home', 'learner')).person).toBeNull()
+    expect((await choices(HERS)).person).toBeNull()
   })
 
   it('does not wipe a choice it could not read', async () => {
     const real = live.client
-    live.client = { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'down' } }) }) }) }) }) }) }
-    await expect(choose(ADA, 'home', 'learner', [{ do: 'less' }])).rejects.toBeTruthy()
-    expect((await choices(ADA, null, 'home', 'learner')).person).toBeNull()
+    live.client = { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ is: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'down' } }) }) }) }) }) }) }) }
+    await expect(choose(HERS, [{ do: 'less' }])).rejects.toBeTruthy()
+    expect((await choices(HERS)).person).toBeNull()
     live.client = real
   })
 })

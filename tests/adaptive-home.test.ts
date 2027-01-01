@@ -4,13 +4,18 @@ import { NextRequest } from 'next/server'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clientFor, liveDatabase, migration } from './live-schema'
 
-const live = vi.hoisted(() => ({ client: null as any, userId: '' as string | null, flag: false as unknown, asked: [] as any[], answer: '' }))
+const live = vi.hoisted(() => ({ client: null as any, userId: '' as string | null, flag: false as unknown, ai: true as unknown, asked: [] as any[], answer: '' }))
 vi.mock('@/lib/supabase-admin', () => ({ supabaseAdmin: { from: (t: string) => live.client.from(t), rpc: (n: string, a: object) => live.client.rpc(n, a), get auth() { return live.client.auth } } }))
-vi.mock('@/lib/feature-flags', () => ({ getFlag: async () => live.flag }))
+vi.mock('@/lib/feature-flags', () => ({ getFlag: async (key: string) => (key === 'adaptive_ai' ? live.ai : live.flag) }))
 vi.mock('@/lib/rate-limit', async (original) => ({ ...(await original<object>()), rateLimit: () => ({ success: true }) }))
 vi.mock('@/lib/ai', () => ({ generateText: async (input: object) => (live.asked.push(input), { text: live.answer }) }))
 
 import { GET, POST } from '@/app/api/home/route'
+import { factsOf } from '@/adaptive/blocks/facts.server'
+import { load as loadClassAccess } from '@/adaptive/blocks/class_access/data.server'
+import { load as loadTeam } from '@/adaptive/blocks/team/data.server'
+import { load as loadResults } from '@/adaptive/blocks/results/data.server'
+import type { Role } from '@/adaptive/contract/types'
 import { leadOf } from '@/adaptive/blocks/next_step/view'
 import { menuFor } from '@/adaptive/menu.server'
 import { wordsOf } from '@/adaptive/packs/words'
@@ -55,7 +60,7 @@ beforeAll(async () => {
   await run(`insert into institution_members (institution_id, user_id, role, status, created_at) values ($1, $2, 'institution_admin', 'active', now() - interval '60 days'), ($1, $3, 'program_manager', 'active', now() - interval '60 days'), ($1, $4, 'facilitator', 'active', now()), ($5, $6, 'institution_admin', 'active', now() - interval '60 days')`, [OURS, ADMIN, MANAGER, HELPER, THEIRS, STRANGER])
 }, 60_000)
 beforeEach(() => {
-  Object.assign(live, { flag: [OURS], answer: '' })
+  Object.assign(live, { flag: [OURS], ai: true, answer: '' })
   live.asked.length = 0
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -136,7 +141,50 @@ describe('the page', () => {
   })
 })
 
+describe('the right to each figure is asked where it is read', () => {
+  const facts = (userId: string, role: Role, institutionId = OURS) => factsOf({ userId, role, institutionId })
+  it('whatever the page was told', async () => {
+    await expect(loadTeam(facts(MANAGER, 'program_manager'))).rejects.toThrow('may not manageTeam')
+    await expect(loadResults(facts(HELPER, 'facilitator'))).rejects.toThrow('may not seeReports')
+    for (const role of ['viewer', 'instructor', 'learner'] as const) await expect(facts(HELPER, role).summary()).rejects.toThrow('may not runCohorts')
+  })
+  it('a facilitator gets the cohorts they run and no others', async () => {
+    await run(`insert into cohorts (id, program_id, name, slug, status) values ($1, $2, 'Cohort 9', 'c9', 'active')`, [id(39), PROGRAM])
+    expect((await facts(ADMIN, 'institution_admin').summary()).cohorts.map((one) => one.name)).toEqual(['Cohort 3', 'Cohort 9'])
+    expect((await facts(HELPER, 'facilitator').summary()).cohorts.map((one) => one.name)).toEqual(['Cohort 3'])
+    await expect(facts(HELPER, 'facilitator').waitingInitials(THEIR_COHORT)).rejects.toThrow('not their cohort')
+    await run('delete from cohorts where id = $1', [id(39)])
+  })
+  it('sign-in names are counted, and neither a name nor a password is sent', async () => {
+    await run(`insert into class_accounts (user_id, institution_id, cohort_id, import_key, name_key) values ($1, $2, $3, $4, 'learner a')`, [learners[0], OURS, COHORT, id(900)])
+    const seen = await loadClassAccess(facts(HELPER, 'facilitator'))
+    expect(seen).toEqual({ rows: [{ id: COHORT, name: 'Cohort 3', logins: 1 }], more: 0, mayMake: false })
+  })
+  it('the counting function is for the server only', async () => {
+    for (const role of ['anon', 'authenticated'])
+      expect((await run(`select has_function_privilege($1, 'public.organisation_home(uuid, timestamptz, uuid)', 'execute') as may`, [role]))[0].may).toBe(false)
+  })
+})
+
 describe('changing it', () => {
+  it('in one organisation leaves the page in another as it was', async () => {
+    await run(`insert into institution_members (institution_id, user_id, role, status, created_at) values ($1, $2, 'institution_admin', 'active', now() - interval '90 days')`, [THEIRS, ADMIN])
+    live.flag = true
+    const there = await change({ changes: [{ do: 'first', block: 'team' }] })
+    expect(there.home.organisation.name).toBe('Other School')
+    await run('delete from institution_members where institution_id = $1 and user_id = $2', [THEIRS, ADMIN])
+    expect(await open()).toMatchObject({ organisation: { name: 'Skills Centre' }, changed: false })
+  })
+
+  it('with the AI off, sends nothing and keeps nothing, and the rules still work', async () => {
+    live.ai = false
+    expect(await change({ wish: 'whichever one Amina keeps asking me about' })).toMatchObject({ understood: false, why: 'unclear' })
+    expect((await change({ wish: 'hide the results' })).told).toBe('“This week” is hidden.')
+    expect(live.asked).toHaveLength(0)
+    expect(await run('select 1 from adaptive_answers')).toHaveLength(0)
+    await change({ undo: null })
+  })
+
   it('moves, hides and undoes, for that person only', async () => {
     const before = order(await open())
     const moved = await change({ changes: [{ do: 'first', block: 'results' }] })

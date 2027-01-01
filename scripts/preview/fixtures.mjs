@@ -245,7 +245,7 @@ export function buildWorld() {
   instructor('trainer', { full_name: 'Trainer Obi' })
   db.institutions.push({ id: centre, type: 'training_center', terminology_pack: null, name: 'Lagos Digital Skills Centre', slug: 'lagos-skills', status: 'approved' })
   db.platform_settings = [{ key: 'adaptive_home', value: [centre], is_public: false }]
-  Object.assign(db, { adaptive_preferences: [], adaptive_defaults: [], adaptive_answers: [], institution_invites: [] })
+  Object.assign(db, { class_accounts: [], adaptive_preferences: [], adaptive_defaults: [], adaptive_answers: [], institution_invites: [] })
   for (const [key, role, full_name] of [['organiser', 'institution_admin', 'Ngozi Okafor'], ['coordinator', 'program_manager', 'Tunde Bello'], ['runner', 'facilitator', 'Amina Sule']])
     db.institution_members.push({ id: id(12), user_id: instructor(key, { role: 'learner', full_name }), institution_id: centre, role, status: 'active', created_at: ago(40) })
   db.institution_invites.push({ id: id(24), institution_id: centre, role: 'facilitator', email: 'new@preview.test', token: 'made-up', status: 'ACTIVE', expires_at: null, use_count: 0, max_uses: 1, created_at: ago(1) })

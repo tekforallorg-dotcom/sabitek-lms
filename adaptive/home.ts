@@ -1,3 +1,4 @@
+import type { ClassAccess } from '@/adaptive/blocks/class_access/data.server'
 import type { NextStep } from '@/adaptive/blocks/next_step/data.server'
 import type { MyCohorts } from '@/adaptive/blocks/my_cohorts/data.server'
 import type { ProgrammeRow } from '@/adaptive/blocks/programme_dates/data.server'
@@ -15,6 +16,7 @@ export interface HomeFigures {
   programme_dates: { rows: ProgrammeRow[]; more: number }
   team: Team
   results: Results
+  class_access: ClassAccess
 }
 export type HomeBlock = keyof HomeFigures
 

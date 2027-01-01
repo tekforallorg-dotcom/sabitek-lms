@@ -228,7 +228,7 @@ function CohortDetailPageContent() {
   const [invites, setInvites] = useState<CohortInvite[]>([])
   const [invitesLoading, setInvitesLoading] = useState(false)
   const [invitesFailed, setInvitesFailed] = useState(false)
-  const [inviteTab, setInviteTab] = useState<'link' | 'qr' | 'csv' | 'class'>('link')
+  const [inviteTab, setInviteTab] = useState<'link' | 'qr' | 'csv' | 'class'>(searchParams.get('with') === 'class' ? 'class' : 'link')
   const [generating, setGenerating] = useState(false)
   const [generateError, setGenerateError] = useState<string | null>(null)
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null)

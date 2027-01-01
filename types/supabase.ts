@@ -85,6 +85,8 @@ export type Database = {
       }
       adaptive_preferences: {
         Row: {
+          id: string
+          institution_id: string | null
           preference: Json
           role: string
           screen: string
@@ -92,6 +94,8 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          id?: string
+          institution_id?: string | null
           preference: Json
           role: string
           screen: string
@@ -99,6 +103,8 @@ export type Database = {
           user_id: string
         }
         Update: {
+          id?: string
+          institution_id?: string | null
           preference?: Json
           role?: string
           screen?: string
@@ -106,6 +112,13 @@ export type Database = {
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "adaptive_preferences_institution_id_fkey"
+            columns: ["institution_id"]
+            isOneToOne: false
+            referencedRelation: "institutions"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "adaptive_preferences_user_id_fkey"
             columns: ["user_id"]
@@ -5684,6 +5697,10 @@ export type Database = {
       }
     }
     Functions: {
+      organisation_home: {
+        Args: { p_facilitator?: string; p_institution: string; p_since: string }
+        Returns: Json
+      }
       account_id_for_email: { Args: { p_email: string }; Returns: string }
       add_milestone: {
         Args: {

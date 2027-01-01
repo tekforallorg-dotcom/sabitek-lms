@@ -55,7 +55,8 @@ export interface ResolvedRoute {
 }
 
 export interface AuthSnapshot {
-  menu: MenuItem[] | null
+  /** Their own menu; null: the usual one; undefined: not known yet. */
+  menu: MenuItem[] | null | undefined
   user: User | null
   userProfile: UserProfile | null
   loading: boolean
@@ -131,7 +132,7 @@ const INITIAL: AuthSnapshot = {
   loading: true,
   displayRole: null,
   institutionName: null,
-  menu: null,
+  menu: undefined,
   homeRoute: null,
   confirmedHomeRoute: null,
 }
@@ -219,7 +220,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
         route: parsed.route,
         displayRole: typeof parsed.displayRole === 'string' ? parsed.displayRole : null,
         institutionName: typeof parsed.institutionName === 'string' ? parsed.institutionName : null,
-        menu: isMenu(parsed.menu) ? parsed.menu : null,
+        menu: isMenu(parsed.menu) ? parsed.menu : parsed.menu === null ? null : undefined,
       }
     } catch {
       return null
@@ -351,7 +352,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               loading: true,
               displayRole: null,
               institutionName: null,
-              menu: null,
+              menu: undefined,
               homeRoute: null,
               confirmedHomeRoute: null,
             }
@@ -361,7 +362,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               homeRoute: remembered.route,
               displayRole: remembered.displayRole,
               institutionName: remembered.institutionName,
-              menu: remembered.menu ?? null,
+              menu: remembered.menu,
             }
           : {}),
       })

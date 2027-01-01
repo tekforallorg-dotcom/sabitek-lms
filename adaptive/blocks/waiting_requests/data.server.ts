@@ -10,12 +10,8 @@ export interface WaitingRow {
 
 /** By cohort, the longest wait first. */
 export async function load(facts: Facts): Promise<WaitingRow[]> {
-  const [cohorts, waiting] = await Promise.all([facts.cohorts(), facts.waiting()])
-  return cohorts
-    .map(({ id, name }) => {
-      const asked = waiting.filter(({ cohort_id }) => cohort_id === id)
-      return { id, name, people: asked.length, since: asked.map((one) => one.applied_at ?? one.created_at ?? '').filter(Boolean).sort()[0] ?? null }
-    })
-    .filter(({ people }) => people > 0)
+  return (await facts.summary()).cohorts
+    .filter(({ waiting }) => waiting > 0)
+    .map(({ id, name, waiting, waiting_since }) => ({ id, name, people: waiting, since: waiting_since }))
     .sort((a, b) => (a.since ?? '9').localeCompare(b.since ?? '9'))
 }

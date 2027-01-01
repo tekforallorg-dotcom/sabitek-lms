@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { isPlatformAdmin } from '@/lib/route-access'
+import { useOldPage } from '@/adaptive/old-page'
 import NotificationBell from '@/components/layout/NotificationBell'
 // Wallet feature hidden (routes remain; nav entry removed)
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -44,7 +45,9 @@ function NavLink({
 
 export default function Header() {
   const pathname = usePathname()
-  const { user, userProfile, signOut, displayRole, homeRoute, menu } = useAuth()
+  const { user, userProfile, signOut, displayRole, homeRoute, menu: theirMenu } = useAuth()
+  const wentBack = useOldPage(user?.id)
+  const menu = wentBack ? null : theirMenu
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
   const [isFinishing, setIsFinishing] = useState(false)

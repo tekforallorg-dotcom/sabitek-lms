@@ -90,6 +90,19 @@ describe('a page, whoever it is for', () => {
     for (const context of everyContext()) expect(ids({ ...context, slow: true }).sort()).toEqual(ids({ ...context, slow: false }).sort())
   })
 
+  it('has an end to it however much is added, the newest wish first, and "show less" means what was added too', () => {
+    const all = blocksFor('home', 'institution_admin').filter((block) => block.zone !== 'lead').map((block) => block.id)
+    const everything = all.map((block): Change => ({ do: 'show', block }))
+    expect(all.length).toBeGreaterThan(5)
+    const phone = ids(at('institution_admin', { device: 'phone' }), everything)
+    expect(phone).toHaveLength(6)
+    expect(phone).not.toContain(all[0])
+    expect(phone).toContain(all.at(-1))
+    expect(ids(at('institution_admin'), [...everything, { do: 'less' }])).toHaveLength(3)
+    expect(ids(at('institution_admin'), [...everything, { do: 'less' }, { do: 'show', block: 'team' }])).toContain('team')
+    for (const context of everyContext()) expect(ids(context, blocksFor(context.screen, context.role).map(({ id: block }) => ({ do: 'show', block }))).length).toBeLessThanOrEqual(context.device === 'phone' ? 6 : 8)
+  })
+
   it('choosing twice keeps the last, and "as it was" forgets everything', () => {
     let chosen = remember(null, [{ do: 'first', block: 'results' }])
     chosen = remember(chosen, [{ do: 'hide', block: 'results' }, { do: 'text', to: 'large' }])

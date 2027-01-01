@@ -28,9 +28,24 @@ const quietly = async (ask: PromiseLike<{ data: any; error: unknown }>): Promise
   }
 }
 
-export async function choices(userId: string, institutionId: string | null, screen: Screen, role: Role) {
+/** Whose choice, and for which page of theirs: one person can have the same role in two organisations. */
+export interface Page {
+  userId: string
+  /** null: somebody who learns on their own. */
+  institutionId: string | null
+  screen: Screen
+  role: Role
+}
+
+const own = ({ userId, institutionId, screen, role }: Page) => {
+  const mine = supabaseAdmin.from('adaptive_preferences').select('preference').eq('user_id', userId).eq('screen', screen).eq('role', role)
+  return (institutionId ? mine.eq('institution_id', institutionId) : mine.is('institution_id', null)).maybeSingle()
+}
+
+export async function choices(page: Page) {
+  const { institutionId, screen, role } = page
   const [person, organisation] = await Promise.all([
-    quietly(supabaseAdmin.from('adaptive_preferences').select('preference').eq('user_id', userId).eq('screen', screen).eq('role', role).maybeSingle()),
+    quietly(own(page)),
     institutionId
       ? quietly(supabaseAdmin.from('adaptive_defaults').select('preference').eq('institution_id', institutionId).eq('screen', screen).eq('role', role).maybeSingle())
       : null,
@@ -39,20 +54,23 @@ export async function choices(userId: string, institutionId: string | null, scre
 }
 
 /** Saves, and gives back what was there before: that is all "Undo" needs. */
-export async function choose(userId: string, screen: Screen, role: Role, changes: Change[]): Promise<{ now: Preference; before: Preference | null }> {
-  const { data, error } = await supabaseAdmin.from('adaptive_preferences').select('preference').eq('user_id', userId).eq('screen', screen).eq('role', role).maybeSingle()
+export async function choose(page: Page, changes: Change[]): Promise<{ now: Preference; before: Preference | null }> {
+  const { data, error } = await own(page)
   // Not read is not the same as nothing there: writing now would wipe what they chose.
   if (error) throw error
   const before = read(data)
   const now = remember(before, changes)
-  await put(userId, screen, role, now)
+  await put(page, now)
   return { now, before }
 }
 
-export async function put(userId: string, screen: Screen, role: Role, preference: Preference): Promise<void> {
+export async function put({ userId, institutionId, screen, role }: Page, preference: Preference): Promise<void> {
   const { error } = await supabaseAdmin
     .from('adaptive_preferences')
-    .upsert({ user_id: userId, screen, role, preference: preferenceSchema.parse(preference), updated_at: new Date().toISOString() }, { onConflict: 'user_id,screen,role' })
+    .upsert(
+      { user_id: userId, institution_id: institutionId, screen, role, preference: preferenceSchema.parse(preference), updated_at: new Date().toISOString() },
+      { onConflict: 'user_id,institution_id,screen,role' }
+    )
   if (error) throw error
 }
 

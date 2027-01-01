@@ -7,18 +7,16 @@ export interface ProgrammeRow {
   end: string | null
   missing: ('courses' | 'cohort')[]
 }
+const SHOWN = 5
 
 export async function load(facts: Facts): Promise<{ rows: ProgrammeRow[]; more: number }> {
-  const [programs, courses, cohorts] = await Promise.all([facts.programs(), facts.courses(), facts.cohorts()])
-  const rows = programs
-    .filter(({ status }) => status !== 'completed')
-    .map(({ id, name, start_date, end_date }): ProgrammeRow => ({
-      id, name, start: start_date, end: end_date,
-      missing: [
-        ...(courses.some(({ program_id }) => program_id === id) ? [] : (['courses'] as const)),
-        ...(cohorts.some(({ program_id }) => program_id === id) ? [] : (['cohort'] as const)),
-      ],
-    }))
-    .sort((a, b) => (a.end ?? '9').localeCompare(b.end ?? '9') || a.name.localeCompare(b.name))
-  return { rows: rows.slice(0, 5), more: Math.max(0, rows.length - 5) }
+  facts.must('managePrograms')
+  const running = (await facts.summary()).programmes.filter(({ status }) => status !== 'completed')
+  return {
+    rows: running.slice(0, SHOWN).map(({ id, name, start, end, has_courses, has_cohort }) => ({
+      id, name, start, end,
+      missing: [...(has_courses ? [] : (['courses'] as const)), ...(has_cohort ? [] : (['cohort'] as const))],
+    })),
+    more: Math.max(0, running.length - SHOWN),
+  }
 }

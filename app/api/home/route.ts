@@ -8,8 +8,9 @@ import { factsOf } from '@/adaptive/blocks/facts.server'
 import { allowedBlocks } from '@/adaptive/engine/compose'
 import { LONGEST_WISH } from '@/adaptive/engine/understand'
 import type { Changed, Home } from '@/adaptive/home'
-import { contextOf, homeOf, visitOf, type Device } from '@/adaptive/home.server'
+import { contextOf, homeOf, pageOf, viewerOf, visitOf, type Device } from '@/adaptive/home.server'
 import { say } from '@/adaptive/packs/words'
+import { aiMayHelp } from '@/adaptive/switch.server'
 import { choose, preferenceSchema, put, shelf } from '@/adaptive/store.server'
 import { generateText } from '@/lib/ai'
 import { requireActiveUser } from '@/lib/api-auth'
@@ -53,14 +54,14 @@ export async function POST(request: NextRequest) {
     const visit = await visitOf(auth.userId)
     if (!visit) return ApiErrors.notFound('This page cannot be changed')
 
-    const { userId, role, words } = visit
+    const { userId, words } = visit
     const device = deviceOf(request)
-    const facts = factsOf(visit.organisation.id)
+    const facts = factsOf(viewerOf(visit))
     const answer = async (said: string, before: Extract<Changed, { understood: true }>['before']) =>
       apiSuccess<Changed>({ understood: true, told: said, before, home: await homeOf(visit, device, facts) })
 
     if ('undo' in parsed.data) {
-      await put(userId, 'home', role, parsed.data.undo ?? { v: 1, changes: [] })
+      await put(pageOf(visit), parsed.data.undo ?? { v: 1, changes: [] })
       return answer('Undone.', null)
     }
 
@@ -72,7 +73,7 @@ export async function POST(request: NextRequest) {
         shelf,
         instructions,
         version: versionOf(instructions),
-        ask: async (system, wish) =>
+        ask: !(await aiMayHelp()) ? null : async (system, wish) =>
           (await generateText({ provider: 'deepseek', attempts: 1, system, prompt: `wish: ${wish}`, maxTokens: 160, temperature: 0, json: true, userId, feature: 'page_wish', role: 'instructor' })).text,
       })
       if (heard.changes.length === 0) return apiSuccess<Changed>({ understood: false, why: heard.why ?? 'unclear' })
@@ -82,7 +83,7 @@ export async function POST(request: NextRequest) {
       changes = parsed.data.changes
       if (changes.some((change) => 'block' in change && !theirs.has(change.block))) return ApiErrors.badRequest('That change is not one we know')
     }
-    const { before } = await choose(userId, 'home', role, changes)
+    const { before } = await choose(pageOf(visit), changes)
     return answer(told(changes, (id) => say(blockCalled(id)!.title, words)), before)
   } catch (error) {
     console.error('Home POST error:', error)

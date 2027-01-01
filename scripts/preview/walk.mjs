@@ -35,6 +35,8 @@ const WALKS = [
   ['writer', '/institution/cohorts', '/instructor'], ['writer', '/instructor/courses/create', '/instructor/courses/create'],
   ['organiser', '/dashboard', '/institution/dashboard'], ['organiser', '/institution/team', '/institution/team'], ['coordinator', '/institution/team', '/institution/team'],
   ['runner', '/institution/dashboard', '/institution/cohorts'], ['runner', '/institution/team', '/institution/cohorts'], ['viewer', '/institution/team', '/institution/reports'],
+  // Where the new pages are off, the team page is as if it were not there.
+  ['principal', '/institution/team', '/institution/dashboard'],
   ['gonestaff', '/institution/cohorts', '/auth/login'], ['newsolo', '/courses', '/courses'], ['classmate', '/courses', '/courses'],
 ]
 /** Once there, watched this long: going round in circles starts after arriving. */

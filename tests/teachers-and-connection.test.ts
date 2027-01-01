@@ -46,7 +46,7 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ user: here.who, userProfile: here.who, loading: false, routeResolving: false, homeRoute: null }),
+  useAuth: () => ({ user: here.who, userProfile: here.who, loading: false, routeResolving: false, homeRoute: null, menu: null }),
   watchPerson: () => {},
 }))
 vi.mock('next/navigation', () => ({

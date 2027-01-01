@@ -78,7 +78,6 @@ export default function ChangePage({ home, ask, onClose }: { home: NewHome; ask:
             />
             <button type="submit" disabled={busy || !wish.trim()} className={`${mainButton} shrink-0 whitespace-nowrap`}>{busy ? 'Changing...' : 'Change it'}</button>
           </div>
-          <p className="mt-2 text-sm text-gray-600">Please do not type anybody&apos;s name here.</p>
         </form>
         <p role="status" className="mt-3 text-base text-gray-900 empty:hidden">{note}</p>
 

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { viewOf } from '@/adaptive/blocks/views'
 import type { Change, Preference } from '@/adaptive/contract/types'
 import type { Changed, Home, HomeBlock, NewHome } from '@/adaptive/home'
+import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
 import { plainLink, Title } from '@/adaptive/ui/parts'
 import OldDashboard from '@/components/institution/OldDashboard'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
@@ -12,12 +13,6 @@ import { answerOf, askServer } from '@/lib/ask-server'
 import { greeting } from '@/lib/instructor-home/plain'
 import { supabase } from '@/lib/supabase'
 import ChangePage from './ChangePage'
-
-/** Whoever went back to the old page on this browser stays there until they say otherwise. */
-const OLD_PAGE = 'sabitek-old-home'
-const chosenOld = (userId: string) => {
-  try { return localStorage.getItem(`${OLD_PAGE}:${userId}`) === '1' } catch { return false }
-}
 
 /** What the page is put together for, besides who is asking. */
 function here(): string {
@@ -28,46 +23,53 @@ function here(): string {
 
 export type Ask = { changes: Change[] } | { wish: string } | { undo: Preference | null }
 
+/** The old page is not kept waiting longer than this to hear whether there is a new one. */
+const PATIENCE_MS = 3_000
+
 /**
  * The organisation's home: the one from before, or the one put together for this
- * person. Any doubt (the switch is off, or the server cannot say) is the old one.
+ * person. Where the new pages are off, nothing more is asked and the old one
+ * opens as it always did. Any doubt is the old one too.
  */
 export default function OrganisationHome() {
-  const { user } = useAuth()
+  const { user, menu } = useAuth()
+  const wentBack = useOldPage(user?.id)
   const [home, setHome] = useState<Home | null>(null)
-  const [old, setOld] = useState(false)
   const userId = user?.id
+  // Decided once: a page does not turn into another under somebody's finger.
+  const isNew = menu === undefined ? null : menu !== null
 
   useEffect(() => {
-    if (!userId) return
+    if (!userId || wentBack || home) return
+    if (isNew === false) return setHome({ look: 'old' })
+    if (isNew === null) {
+      const wait = setTimeout(() => setHome({ look: 'old' }), PATIENCE_MS)
+      return () => clearTimeout(wait)
+    }
     let gone = false
-    const wentBack = chosenOld(userId)
-    setOld(wentBack)
-    if (wentBack) return
     askServer<Home>(here()).then((answer) => {
       if (!gone) setHome(answer.kind === 'ok' ? answer.data : { look: 'old' })
     })
     return () => { gone = true }
-  }, [userId, old])
+  }, [userId, wentBack, isNew, home])
 
-  const choose = (wantsOld: boolean) => {
-    try {
-      if (wantsOld) localStorage.setItem(`${OLD_PAGE}:${userId}`, '1')
-      else localStorage.removeItem(`${OLD_PAGE}:${userId}`)
-    } catch { /* A browser that keeps nothing: for this visit, then. */ }
-    setOld(wantsOld)
+  const choose = (old: boolean) => {
+    setHome(null)
+    chooseOldPage(userId!, old)
     window.scrollTo(0, 0)
   }
 
-  if (old) {
+  if (wentBack) {
     return (
       <>
-        <div className="border-b border-gray-200 bg-white">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 px-4 text-base text-gray-600 sm:px-6 lg:px-8">
-            You are on the old page.
-            <button type="button" className={plainLink} onClick={() => choose(false)}>Use the new page</button>
+        {menu && (
+          <div className="border-b border-gray-200 bg-white">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 px-4 text-base text-gray-600 sm:px-6 lg:px-8">
+              You are on the old page.
+              <button type="button" className={plainLink} onClick={() => choose(false)}>Use the new page</button>
+            </div>
           </div>
-        </div>
+        )}
         <OldDashboard />
       </>
     )

@@ -19,6 +19,8 @@ import { staffMay } from '@/lib/permissions'
 /** How much is on a page. Fewer things at first, and on a phone. */
 const MOST: Record<Context['stage'], number> = { first_week: 3, regular: 4, busy: 6 }
 const MOST_ON_A_PHONE = 5
+/** With everything somebody added. Past this the one they asked for longest ago makes room. */
+const MOST_EVER = { phone: 6, computer: 8 }
 const MOST_CHANGES = 40
 
 const may = (block: BlockManifest, { role }: Context): boolean =>
@@ -37,7 +39,8 @@ export function compose(context: Context, organisation: Preference | null = null
 
   let order = toFront(allowed.map((block) => block.id), starts)
   let text: Plan['text'] = 'normal'
-  let most = context.device === 'phone' ? Math.min(MOST[context.stage], MOST_ON_A_PHONE) : MOST[context.stage]
+  const usual = context.device === 'phone' ? Math.min(MOST[context.stage], MOST_ON_A_PHONE) : MOST[context.stage]
+  let most = usual
   const hidden = new Set<string>()
   const wanted = new Set<string>()
 
@@ -45,10 +48,15 @@ export function compose(context: Context, organisation: Preference | null = null
     if (change.do === 'reset') {
       order = toFront(allowed.map((block) => block.id), starts)
       text = 'normal'
+      most = usual
       hidden.clear()
       wanted.clear()
     } else if (change.do === 'text') text = change.to
-    else if (change.do === 'less') most = 3
+    else if (change.do === 'less') {
+      // Said after adding things, it means those as well. What is added after it is still added.
+      most = 3
+      wanted.clear()
+    }
     // Not theirs, or gone from the catalogue since it was saved: as if it had not been said.
     else if (!order.includes(change.block) || isLead(change.block)) continue
     else if (change.do === 'hide') {
@@ -56,6 +64,7 @@ export function compose(context: Context, organisation: Preference | null = null
       wanted.delete(change.block)
     } else {
       hidden.delete(change.block)
+      wanted.delete(change.block)
       wanted.add(change.block)
       if (change.do === 'first') order = toFront(order, [change.block])
     }
@@ -64,8 +73,8 @@ export function compose(context: Context, organisation: Preference | null = null
   const lead = order.filter(isLead).slice(0, 1)
   const rest = order.filter((id) => !isLead(id) && !hidden.has(id))
   // What was asked for is never what falls off the end.
-  const room = Math.max(most - lead.length, wanted.size)
-  const kept = new Set([...rest.filter((id) => wanted.has(id)), ...rest.filter((id) => !wanted.has(id))].slice(0, room))
+  const room = Math.min(Math.max(most - lead.length, wanted.size), MOST_EVER[context.device] - lead.length)
+  const kept = new Set([...[...wanted].reverse(), ...rest.filter((id) => !wanted.has(id))].slice(0, room))
   const page = rest.filter((id) => kept.has(id))
   // On a slow line pictures come last, unless they were asked for. The order changes, never what is there.
   const late = (id: string) => context.slow && !!blockCalled(id)!.heavy && !wanted.has(id)
