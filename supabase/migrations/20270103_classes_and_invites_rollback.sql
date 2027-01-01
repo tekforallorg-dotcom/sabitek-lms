@@ -1,4 +1,4 @@
--- Undo 20270103_classes_and_invites.sql. Roll the code back first: it calls the
+-- Undo 20270103_classes_and_invites.sql and 20270103_class_seats.sql. Roll the code back first: it calls the
 -- two claim functions and reads cohort_facilitators.
 -- Which facilitator runs which class is lost: after this every facilitator runs
 -- every class of their school again.
