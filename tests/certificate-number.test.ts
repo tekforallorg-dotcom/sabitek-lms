@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   certificateNumberFromParam,
+  certificatePath,
   courseAbbreviation,
   insertWithFreshNumber,
   isCertificateNumberTaken,
@@ -154,7 +155,13 @@ describe('certificate numbers', () => {
     const page = source('app/certificates/[id]/page.tsx')
     // On phones the code's column may grow to fit a wider code; the other two never push it out.
     expect(page).toContain('grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1fr] sm:grid-cols-3')
-    expect(page).toContain('/verify/${encodeURIComponent(certificate.certificate_number)}')
-    expect(page).not.toMatch(/\/verify\/\$\{certificate\??\.certificate_number\}/)
+    expect(page).toContain('${certificatePath(certificate)}`')
+    expect(page).not.toContain('/verify/')
+    expect(source('app/api/certificates/send-email/route.ts')).toContain('https://sabitek.app${escapeHtml(certificatePath(ownedCertificate))}')
+  })
+
+  it("a certificate's own link carries its secret, or the number alone when it has none", () => {
+    expect(certificatePath({ certificate_number: 'SABITEK-ỌA-1', verify_token: 'a-b' })).toBe('/verify/SABITEK-%E1%BB%8CA-1?t=a-b')
+    for (const verify_token of [undefined, null, '']) expect(certificatePath({ certificate_number: 'X-1', verify_token })).toBe('/verify/X-1')
   })
 })

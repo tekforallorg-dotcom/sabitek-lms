@@ -119,7 +119,7 @@ export default function LoginPage() {
       <AuthCard
         title="Sign"
         titleAccent="in"
-        description="Enter your credentials to access your account"
+        description="Enter your email and password"
       >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
           {closed && !error && (
@@ -128,39 +128,45 @@ export default function LoginPage() {
             </p>
           )}
           {error && (
-            <div className="bg-red-50 text-red-600 p-4 rounded-xl text-sm border border-red-100 flex items-start gap-3">
+            <div role="alert" className="bg-red-50 text-red-600 p-4 rounded-xl text-sm border border-red-100 flex items-start gap-3">
               <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0 mt-1" />
               <span>{error}</span>
             </div>
           )}
 
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700">Email Address</label>
+            <label htmlFor="email" className="text-sm font-medium text-gray-700">Email Address</label>
             <div className="relative">
               <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-gray-400" />
               <Input
                 {...register('email')}
+                id="email"
+                aria-invalid={!!errors.email}
+                aria-describedby={errors.email ? 'email-error' : undefined}
                 type="email"
                 placeholder="name@example.com"
                 className={authInputClass}
               />
             </div>
-            {errors.email && <p className="text-red-500 text-sm">{errors.email.message}</p>}
+            {errors.email && <p id="email-error" role="alert" className="text-red-500 text-sm">{errors.email.message}</p>}
           </div>
 
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700">Password</label>
+            <label htmlFor="password" className="text-sm font-medium text-gray-700">Password</label>
             <div className="relative">
               <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-gray-400" />
               <Input
                 {...register('password')}
+                id="password"
+                aria-invalid={!!errors.password}
+                aria-describedby={errors.password ? 'password-error' : undefined}
                 type="password"
                 autoComplete="current-password"
                 placeholder="Enter your password"
                 className={authInputClass}
               />
             </div>
-            {errors.password && <p className="text-red-500 text-sm">{errors.password.message}</p>}
+            {errors.password && <p id="password-error" role="alert" className="text-red-500 text-sm">{errors.password.message}</p>}
           </div>
 
           <div className="flex items-center justify-end">

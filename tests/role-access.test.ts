@@ -1,11 +1,12 @@
 /// <reference types="vite/client" />
 import { NextRequest } from 'next/server'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { createAccountGate, REMEMBER_FOR_MS } from '@/lib/account-gate'
 import { matchSignIn } from '@/lib/account-sign-in'
 import { catalogueScope, type CataloguePerson } from '@/lib/access/catalogue'
+import { initialsOf } from '@/lib/public-certificate'
 import { STAFF_HOME, STAFF_ROLES, staffMayOpen } from '@/lib/permissions'
 
 /**
@@ -14,7 +15,7 @@ import { STAFF_HOME, STAFF_ROLES, staffMayOpen } from '@/lib/permissions'
  * as the owner would say it, so a slip in lib/permissions.ts shows.
  */
 type Row = Record<string, unknown> & { id: string }
-const { db, people } = buildWorld() as unknown as { db: Record<string, Row[]>; people: Record<string, { id: string }> }
+const { db, people } = buildWorld() as unknown as { db: Record<string, Row[]>; people: Record<string, { id: string; full_name: string }> }
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://made-up.test')
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'made-up')
 vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'made-up')
@@ -252,16 +253,40 @@ describe('what the review found', () => {
   })
 })
 
-it('a public certificate says who taught it when it was earned, and nothing more than the page shows', async () => {
-  db.certificates = [{ id: 'cert', certificate_number: 'BIO-1', user_id: people.classmate.id, course_id: own.id, kind: 'course', grade_percentage: 80, issued_at: 'then', revoked_at: null, program_id: null, instructor_name: 'The First Teacher' }]
-  const { GET } = await route('verify/[certificateNumber]')
-  const read = async () => (await ask(GET, null, { params: { certificateNumber: 'BIO-1' } })).body.data
-  expect((await read()).course).toEqual({ title: own.title, instructor: { full_name: 'The First Teacher' } })
-  expect(await read()).not.toHaveProperty('user_id')
-  // Before the column is there, as until now.
-  delete db.certificates[0].instructor_name
-  expect((await read()).course.instructor.full_name).toBe('Writer Ade')
-  db.certificates = []
+describe('a public certificate', () => {
+  const SECRET = '11111111-2222-4333-8444-555555555555'
+  const read = async (query = '') => {
+    const { GET } = await route('verify/[certificateNumber]')
+    return (await ask(GET, null, { path: `/${query}`, params: { certificateNumber: 'BIO-1' } })).body.data
+  }
+  const school = db.institutions.find(({ id }) => id === own.institution_id)!.name
+  const PUBLIC = { certificate_number: 'BIO-1', kind: 'course', title: own.title, issued_at: 'then', revoked_at: null, issued_by: school }
+  beforeEach(() => {
+    db.certificates = [{ id: 'cert', certificate_number: 'BIO-1', user_id: people.classmate.id, course_id: own.id, kind: 'course', grade_percentage: 80, issued_at: 'then', revoked_at: null, program_id: null, instructor_name: 'The First Teacher', verify_token: SECRET }]
+  })
+  afterEach(() => {
+    db.certificates = []
+  })
+
+  it('by its number alone: that it is real, and the initials', async () => {
+    const answer = await read()
+    expect(answer).toEqual({ ...PUBLIC, holder: initialsOf(people.classmate.full_name), named: false, instructor: null })
+    expect(JSON.stringify(answer)).not.toMatch(new RegExp(`${people.classmate.full_name.split(' ')[0]}|80|First Teacher|${SECRET}`))
+    expect(await read('?t=wrong')).toEqual(answer)
+    expect(await read('?t=')).toEqual(answer)
+  })
+
+  it('by its own link: the name and who taught it when it was earned, never the grade', async () => {
+    const answer = await read(`?t=${SECRET}`)
+    expect(answer).toMatchObject({ holder: people.classmate.full_name, named: true, instructor: 'The First Teacher' })
+    expect(JSON.stringify(answer)).not.toMatch(/80|user_id|verify_token/)
+  })
+
+  it('before the new columns are there: initials, whatever is asked', async () => {
+    delete db.certificates[0].verify_token
+    delete db.certificates[0].instructor_name
+    for (const query of ['', '?t=', '?t=undefined', '?t=null', `?t=${SECRET}`]) expect((await read(query)).named).toBe(false)
+  })
 })
 
 describe('pages', () => {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { PUBLIC_CERTIFICATE_COLUMNS, publicCertificate } from '@/lib/public-certificate'
 
 // Light, read-only JSON lookup with no Node-only APIs - safe on the edge.
 export const runtime = 'edge'
@@ -11,11 +12,11 @@ export const runtime = 'edge'
  * so the public /verify page cannot query them with the anon key.
  * This route looks up a single certificate by its exact number with
  * the service role and returns only the fields shown on the public
- * verification page. No listing, no enumeration beyond guessing full
- * certificate numbers.
+ * verification page. Numbers can be guessed, so what the number alone is
+ * answered with names nobody; see lib/public-certificate.ts.
  */
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ certificateNumber: string }> }
 ) {
   const { certificateNumber } = await params
@@ -26,20 +27,7 @@ export async function GET(
 
   const { data, error } = await supabaseAdmin
     .from('certificates')
-    .select(`
-      *,
-      user:users!certificates_user_id_fkey(
-        full_name
-      ),
-      course:courses(
-        title,
-        instructor:users!courses_instructor_id_fkey(full_name)
-      ),
-      program:programs(
-        name,
-        institution:institutions(name)
-      )
-    `)
+    .select(PUBLIC_CERTIFICATE_COLUMNS)
     .eq('certificate_number', certificateNumber)
     .single()
 
@@ -51,19 +39,15 @@ export async function GET(
     return NextResponse.json({ error: 'verification_failed' }, { status: 500 })
   }
 
-  // Verification results are public and rarely change - let the CDN serve
-  // repeat lookups (and shield the DB) while staying reasonably fresh.
-  // Only what the page shows goes out: this answers anybody.
-  const { id, certificate_number, grade_percentage, issued_at, kind, revoked_at, user, course, program } = data
-  // Who taught it when it was earned; somebody else may look after the course by now.
-  const taughtBy = (data as { instructor_name?: string | null }).instructor_name
+  const secret = request.nextUrl.searchParams.get('t')
   return NextResponse.json(
+    { data: publicCertificate(data, secret) },
     {
-      data: {
-        id, certificate_number, grade_percentage, issued_at, kind, revoked_at, user, program,
-        course: course && { ...course, ...(taughtBy && { instructor: { full_name: taughtBy } }) },
+      headers: {
+        // The answer without a name is public and rarely changes: let the CDN
+        // serve repeat lookups. One with a secret is for whoever asked.
+        'Cache-Control': secret ? 'private, no-store' : 'public, s-maxage=300, stale-while-revalidate=3600',
       },
-    },
-    { headers: { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600' } }
+    }
   )
 }

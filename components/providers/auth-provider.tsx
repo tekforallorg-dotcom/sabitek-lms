@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { enter } from '@/lib/enter'
+import { hasLeft, leave } from '@/lib/leave'
 
 interface AuthContextType {
   user: User | null
@@ -40,14 +41,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Listen for auth changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
-        console.log('Auth event:', event)
         setUser(session?.user ?? null)
         setLoading(false)
 
         // An old session that has run out is announced like this too, on any
         // page. The front page and the sign-in pages are right where they are.
         const here = window.location.pathname
-        if (event === 'SIGNED_OUT' && here !== '/' && !here.startsWith('/auth/')) enter('/')
+        // Signed out on this page: whoever did it goes where they are sent.
+        if (event === 'SIGNED_OUT' && !hasLeft() && here !== '/' && !here.startsWith('/auth/')) enter('/')
         // Signing in is followed by whoever did it (useAuth, the callback page):
         // they know where the person was going.
       }
@@ -59,7 +60,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const signOut = async () => {
-    await supabase.auth.signOut()
+    await leave(() => supabase.auth.signOut())
     enter('/')
   }
 

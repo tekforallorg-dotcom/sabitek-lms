@@ -50,7 +50,7 @@ export function ConfirmDialog({ isOpen, onClose, title, message, type = 'confirm
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className="relative bg-white border border-gray-200 rounded-xl shadow-sm max-w-md w-full overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-300">
         <div className={`${bgMap[type]} p-4`}>

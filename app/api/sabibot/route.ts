@@ -1,5 +1,4 @@
 import { NextRequest } from 'next/server'
-import { createHash } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { catalogueFor, publicCourses } from '@/lib/access/catalogue.server'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
@@ -12,8 +11,8 @@ import {
   normalizeDeepseekUsage,
   openChatStream,
   recordAIUsage,
-  type ChatMessage,
 } from '@/lib/ai'
+import { mentions, questionKey, recentMessages } from '@/lib/ai/shared-answers'
 
 // Cost engine (the high-volume surface): capped answers, sliding history
 // window, per-user daily quota, usage metering, and a Q&A reuse cache so
@@ -22,16 +21,7 @@ import {
 // still pays off. The model, the quota and the metering live in lib/ai.
 const MAX_ANSWER_TOKENS = 700
 const INSTRUCTOR_MAX_TOKENS = 1400
-const HISTORY_WINDOW = 8
 const LESSON_CONTEXT_CHARS = 6000
-
-function normalizeQuestion(q: string): string {
-  return q.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim()
-}
-
-function questionHash(q: string): string {
-  return createHash('sha256').update(normalizeQuestion(q)).digest('hex').slice(0, 32)
-}
 
 function stripHtml(html: string): string {
   return html
@@ -634,28 +624,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // ── Course catalog: Sabitek courses get recommended FIRST ──
-    let courseCatalog = ''
-    try {
-      // Only what this person is shown anywhere else: a school's own course is
-      // not named to somebody outside it.
-      const catalogRows = userContext?.userId
-        ? (await catalogueFor(userContext.userId)).courses.slice(0, 30)
-        : (await publicCourses()).slice(0, 30)
-      if (catalogRows.length > 0) {
-        courseCatalog =
-          `\n\nAVAILABLE SABITEK COURSES (when the learner's goal, question, or interest matches any of these, recommend the Sabitek course FIRST, before suggesting any external tool, platform, or resource. Present it as a markdown link in EXACTLY this form: [Course Title](/courses/slug). Recommend at most 2 courses per reply and never invent a course that is not on this list):\n` +
-          catalogRows
-            .map(
-              (c: any) =>
-                `- [${c.title}](/courses/${c.slug}) (${c.difficulty_level || 'all levels'}): ${(c.description || '').replace(/\s+/g, ' ').slice(0, 100)}`
-            )
-            .join('\n')
-      }
-    } catch {
-      // Catalog is an enhancement, never a blocker
-    }
-
     // ── Lesson grounding: fetch the lesson the learner is actually on ──
     let lessonContext = ''
     let lessonRow: { id: string; title: string } | null = null
@@ -685,18 +653,25 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // ── Q&A reuse cache: repeated cohort questions cost zero tokens ──
+    // ── Answers shared between learners: repeated cohort questions cost zero tokens ──
+    // A learner's first question on a lesson is answered from the lesson alone,
+    // without knowing who asked, so the answer can be kept for the next one.
+    // Everything else is personal: never kept, and never looked up.
     const lastUserMsg = messages[messages.length - 1]
-    const isFirstTurn = messages.filter((m: any) => m.role === 'user').length === 1
-    if (lessonRow && isFirstTurn && lastUserMsg?.role === 'user' && lastUserMsg.content) {
+    const isFirstTurn = messages.filter((m: any) => m?.role === 'user').length === 1
+    const question = lastUserMsg?.role === 'user' ? recentMessages([lastUserMsg])[0].content : ''
+    const sharedKey =
+      lessonRow && isFirstTurn && question && userContext.userRole === 'learner' && !mentions(question, profile?.full_name)
+        ? questionKey(question)
+        : null
+    if (lessonRow && sharedKey) {
       try {
-        const hash = questionHash(lastUserMsg.content)
         const { data: cached } = await supabaseAdmin
           .from('qa_cache')
           .select('id, answer, hits')
           .eq('lesson_id', lessonRow.id)
           .eq('lang', language)
-          .eq('question_hash', hash)
+          .eq('question_hash', sharedKey)
           .maybeSingle()
         if (cached?.answer) {
           supabaseAdmin
@@ -725,9 +700,32 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // ── Course catalog: Sabitek courses get recommended FIRST ──
+    let courseCatalog = ''
+    try {
+      // Only what this person is shown anywhere else: a school's own course is
+      // not named to somebody outside it. An answer kept for others names only
+      // the courses everybody may see.
+      const catalogRows = sharedKey
+        ? (await publicCourses()).slice(0, 30)
+        : (await catalogueFor(userContext.userId)).courses.slice(0, 30)
+      if (catalogRows.length > 0) {
+        courseCatalog =
+          `\n\nAVAILABLE SABITEK COURSES (when the learner's goal, question, or interest matches any of these, recommend the Sabitek course FIRST, before suggesting any external tool, platform, or resource. Present it as a markdown link in EXACTLY this form: [Course Title](/courses/slug). Recommend at most 2 courses per reply and never invent a course that is not on this list):\n` +
+          catalogRows
+            .map(
+              (c: any) =>
+                `- [${c.title}](/courses/${c.slug}) (${c.difficulty_level || 'all levels'}): ${(c.description || '').replace(/\s+/g, ' ').slice(0, 100)}`
+            )
+            .join('\n')
+      }
+    } catch {
+      // Catalog is an enhancement, never a blocker
+    }
+
     // ── User memory (streaks, insights, milestones) ──
     let userMemory = null
-    if (userContext?.userId) {
+    if (!sharedKey) {
       try {
         const memoryResponse = await fetch(
           `${appOrigin}/api/sabibot/memory`,
@@ -741,7 +739,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const systemPrompt = buildSystemPrompt(userContext, userMemory, langConfig) + courseCatalog + lessonContext
+    const systemPrompt = buildSystemPrompt(sharedKey ? { userRole: 'learner' } : userContext, userMemory, langConfig) + courseCatalog + lessonContext
 
     // Mark milestone as celebrated if exists
     if (userMemory?.uncelebrated_milestones?.length > 0) {
@@ -759,10 +757,7 @@ export async function POST(request: NextRequest) {
 
     // ── DeepSeek call: stable system prefix + sliding history window ──
     const isInstructor = userContext?.userRole === 'instructor'
-    const windowed: ChatMessage[] = messages.slice(-HISTORY_WINDOW).map((m: any) => ({
-      role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: String(m.content || ''),
-    }))
+    const windowed = recentMessages(sharedKey ? [lastUserMsg] : messages)
 
     const connectionError =
       language === 'pidgin'
@@ -853,15 +848,15 @@ export async function POST(request: NextRequest) {
           await meter()
 
           // Seed the Q&A cache for future learners on this lesson
-          if (lessonRow && isFirstTurn && lastUserMsg?.role === 'user' && lastUserMsg.content && fullContent) {
+          if (lessonRow && sharedKey && fullContent) {
             supabaseAdmin
               .from('qa_cache')
               .upsert(
                 {
                   lesson_id: lessonRow.id,
                   lang: language,
-                  question_hash: questionHash(lastUserMsg.content),
-                  question: String(lastUserMsg.content).slice(0, 500),
+                  question_hash: sharedKey,
+                  question: question.slice(0, 500),
                   answer: fullContent,
                 },
                 { onConflict: 'lesson_id,lang,question_hash' }
@@ -880,12 +875,12 @@ export async function POST(request: NextRequest) {
               body: JSON.stringify({ action: 'update_streak' }),
             }).catch((err) => console.error('Streak update failed:', err))
 
-            if (lastUserMsg?.role === 'user' && lastUserMsg.content && fullContent) {
+            if (question && fullContent) {
               fetch(`${baseUrl}/api/sabibot/extract-insights`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: authHeader },
                 body: JSON.stringify({
-                  messageContent: lastUserMsg.content,
+                  messageContent: question,
                   aiResponse: fullContent,
                 }),
               }).catch((err) => console.error('Insight extraction failed:', err))

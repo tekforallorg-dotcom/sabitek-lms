@@ -71,7 +71,7 @@ Rules:
       const cleanedText = extractedText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
       insights = JSON.parse(cleanedText)
     } catch (error) {
-      console.error('Failed to parse insights:', extractedText)
+      console.error('Failed to parse insights: not JSON')
       return NextResponse.json({ error: 'Invalid JSON from AI' }, { status: 500 })
     }
 

@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase'
 import { fetchPublicProfiles } from '@/lib/public-profiles'
 import { authFetch } from '@/lib/auth-fetch'
 import FunQrCanvas from '@/components/qr/FunQrCanvas'
+import { certificatePath } from '@/lib/certificate-number'
 import { CERTIFICATE_QR_STYLE, qrPngDataUrl } from '@/lib/qr/art'
 import type { jsPDF } from 'jspdf'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
@@ -36,6 +37,8 @@ interface Certificate {
   instructor_name?: string | null
   id: string
   certificate_number: string
+  /** The secret in this certificate's own link. */
+  verify_token?: string | null
   grade_percentage: number
   issued_at: string
   user_id: string
@@ -178,7 +181,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     year: 'numeric'
   }).toUpperCase()
   const verifyUrl = certificate
-    ? `${typeof window !== 'undefined' ? window.location.origin : 'https://sabitek.app'}/verify/${encodeURIComponent(certificate.certificate_number)}`
+    ? `${typeof window !== 'undefined' ? window.location.origin : 'https://sabitek.app'}${certificatePath(certificate)}`
     : ''
 
   // ============================================================
@@ -718,7 +721,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
                       {copied ? <CheckCircle className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copied ? 'Copied!' : 'Copy'}
                     </button>
-                    <Link href={`/verify/${encodeURIComponent(certificate.certificate_number)}`} target="_blank" className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-full text-xs font-medium ring-1 ring-green-600/50 flex items-center gap-1 transition-all">
+                    <Link href={certificatePath(certificate)} target="_blank" className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-full text-xs font-medium ring-1 ring-green-600/50 flex items-center gap-1 transition-all">
                       <ExternalLink className="w-3 h-3" /> View
                     </Link>
                   </div>
@@ -766,7 +769,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
             </div>
 
             <p className="text-xs text-gray-400 mt-3">
-              Anyone with this link can verify your certificate is genuine.
+              Anyone with this link can check that your certificate is genuine and see your name on it.
             </p>
           </div>
 

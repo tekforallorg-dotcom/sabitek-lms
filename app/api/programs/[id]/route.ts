@@ -40,7 +40,6 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.unauthorized()
     }
 
-    console.log('User:', user.id, user.email)
 
     // Step 1: Fetch program with institution only (safe join)
     const { data: program, error } = await supabaseAdmin

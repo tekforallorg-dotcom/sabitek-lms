@@ -40,8 +40,6 @@ export async function GET(request: NextRequest) {
       keywords = [...new Set(keywords)]
     }
 
-    console.log('Keywords for matching:', keywords)
-
     // Only what this person is shown anywhere else.
     const courses = (await catalogueFor(userId)).courses.slice(0, 100)
 
@@ -123,11 +121,6 @@ export async function GET(request: NextRequest) {
       .slice(0, 3) // TOP 3 ONLY
 
     console.log(`Returning ${recommendations.length} recommendations`)
-    console.log('Recommendations:', recommendations.map(r => ({
-      title: r.title,
-      score: r.relevance_score,
-      enrolled: r.is_enrolled
-    })))
 
     return NextResponse.json({
       success: true,

@@ -52,7 +52,6 @@ export default function MaterialsAdminPage() {
       return
     }
 
-    console.log('Current user:', user.id, user.email)
 
     const adminCheck = await isAdmin(user.id)
     console.log('Admin check result:', adminCheck)

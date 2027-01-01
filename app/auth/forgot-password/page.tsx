@@ -215,7 +215,7 @@ export default function ForgotPasswordPage() {
             <CardContent className="px-6 pb-8">
               <form onSubmit={handleForgotPassword} className="space-y-5">
                 {error && (
-                  <div className="bg-red-50 border border-red-100 text-red-600 px-4 py-3 rounded-xl text-sm flex items-center gap-2">
+                  <div role="alert" className="bg-red-50 border border-red-100 text-red-600 px-4 py-3 rounded-xl text-sm flex items-center gap-2">
                     <div className="w-5 h-5 bg-red-100 rounded-full flex items-center justify-center flex-shrink-0">
                       <span className="text-red-600 text-xs">!</span>
                     </div>
@@ -231,6 +231,8 @@ export default function ForgotPasswordPage() {
                     <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                     <Input
                       id="email"
+                      autoComplete="email"
+                      aria-invalid={!!error}
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}

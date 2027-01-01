@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { Resend } from 'resend'
 import { requireUser } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { certificatePath } from '@/lib/certificate-number'
 
 // ~10 MB PDF once base64-decoded; matches the client-side limit.
 const MAX_PDF_BASE64_CHARS = 14_000_000
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
 
     const { data: ownedCertificate } = await supabaseAdmin
       .from('certificates')
-      .select('id')
+      .select('*')
       .eq('certificate_number', String(certificateData.certificateNumber ?? ''))
       .eq('user_id', auth.user.id)
       .maybeSingle()
@@ -139,7 +140,7 @@ export async function POST(req: NextRequest) {
                 <p style="margin: 0 0 12px; color: #6b7280; font-size: 13px;">
                   Anyone can verify your certificate at:
                 </p>
-                <a href="https://sabitek.app/verify/${certificateNumber}" 
+                <a href="https://sabitek.app${escapeHtml(certificatePath(ownedCertificate))}" 
                    style="display: inline-block; background: linear-gradient(135deg, #ef4444, #ec4899); color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px;">
                   Verify Certificate
                 </a>

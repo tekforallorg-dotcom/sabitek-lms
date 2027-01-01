@@ -1,6 +1,8 @@
 'use client'
 import { useEffect, useState, use } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { certificateNumberFromParam } from '@/lib/certificate-number'
+import type { PublicCertificate } from '@/lib/public-certificate'
 import Link from 'next/link'
 import {
   Award,
@@ -17,46 +19,27 @@ import {
 } from 'lucide-react'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 
-interface Certificate {
-  id: string
-  certificate_number: string
-  grade_percentage: number
-  issued_at: string
-  kind?: 'course' | 'program'
-  revoked_at?: string | null
-  user: {
-    full_name: string
-  }
-  course: {
-    title: string
-    instructor: {
-      full_name: string
-    }
-  } | null
-  program?: {
-    name: string
-    institution?: { name: string } | null
-  } | null
-}
-
 export default function VerifyCertificatePage({ params }: { params: Promise<{ certificateNumber: string }> }) {
   const resolvedParams = use(params)
   // The segment arrives percent-encoded; decode it once so it is not encoded twice below.
   const certificateNumber = certificateNumberFromParam(resolvedParams.certificateNumber)
-  const [certificate, setCertificate] = useState<Certificate | null>(null)
+  // The secret from the certificate's own link or QR code, when it has one.
+  const secret = useSearchParams().get('t')
+  const [certificate, setCertificate] = useState<PublicCertificate | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     fetchCertificate()
-  }, [certificateNumber])
+  }, [certificateNumber, secret])
 
   const fetchCertificate = async () => {
     try {
       // Certificates are RLS-protected; verification goes through a
       // service-role API route instead of the anon supabase client.
       const res = await fetch(
-        `/api/verify/${encodeURIComponent(certificateNumber)}`
+        `/api/verify/${encodeURIComponent(certificateNumber)}` + (secret ? `?t=${encodeURIComponent(secret)}` : '')
       )
 
       if (res.status === 404) {
@@ -70,46 +53,11 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
 
       const { data } = await res.json()
 
-      if (data) {
-        // Extract data from Supabase relations (may be arrays or objects)
-        const userData = Array.isArray(data.user) ? data.user[0] : data.user
-        const courseData = Array.isArray(data.course) ? data.course[0] : data.course
-        const instructorData = courseData?.instructor
-          ? (Array.isArray(courseData.instructor) ? courseData.instructor[0] : courseData.instructor)
-          : { full_name: 'Unknown Instructor' }
-
-        const programData = Array.isArray(data.program) ? data.program[0] : data.program
-        const institutionData = programData?.institution
-          ? (Array.isArray(programData.institution) ? programData.institution[0] : programData.institution)
-          : null
-
-        const transformedData: Certificate = {
-          id: data.id,
-          certificate_number: data.certificate_number,
-          grade_percentage: data.grade_percentage,
-          issued_at: data.issued_at,
-          kind: data.kind || 'course',
-          revoked_at: data.revoked_at || null,
-          user: {
-            full_name: userData?.full_name || 'Unknown'
-          },
-          course: courseData
-            ? {
-                title: courseData?.title || 'Unknown Course',
-                instructor: {
-                  full_name: instructorData?.full_name || 'Unknown Instructor'
-                }
-              }
-            : null,
-          program: programData
-            ? { name: programData.name, institution: institutionData }
-            : null
-        }
-        setCertificate(transformedData)
-      }
+      if (data) setCertificate(data)
     } catch (error) {
+      // Not the same as "not found": that would call a good certificate a fake.
       console.error('Error fetching certificate:', error)
-      setNotFound(true)
+      setFailed(true)
     } finally {
       setLoading(false)
     }
@@ -130,8 +78,8 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
     )
   }
 
-  // Not found state
-  if (notFound) {
+  // Not found, or not looked up
+  if (notFound || failed) {
     return (
       <div className="min-h-screen bg-gray-50 relative">
         {/* Backdrop washes */}
@@ -160,29 +108,50 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
               <div className="w-20 h-20 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-4 border-2 border-white/30">
                 <XCircle className="w-10 h-10 text-white" />
               </div>
-              <h1 className="text-2xl font-medium tracking-tight text-white mb-1">Certificate Not Found</h1>
+              <h1 className="text-2xl font-medium tracking-tight text-white mb-1">{failed ? 'Please try again' : 'Certificate Not Found'}</h1>
               <p className="text-red-100 text-sm">Unable to verify this certificate</p>
             </div>
 
             {/* Content */}
             <div className="p-6 text-center">
-              <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 mb-6">
-                <p className="text-red-800 text-sm">
-                  The certificate number <strong className="font-mono">{certificateNumber}</strong> was not found in our records.
+              {failed ? (
+                <p role="alert" className="text-gray-600 text-sm mb-6">
+                  We could not check this certificate just now. That says nothing about whether it is genuine.
                 </p>
-              </div>
+              ) : (
+                <>
+                  <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 mb-6">
+                    <p className="text-red-800 text-sm">
+                      The certificate number <strong className="font-mono">{certificateNumber}</strong> was not found in our records.
+                    </p>
+                  </div>
 
-              <p className="text-gray-600 text-sm mb-6">
-                This could mean the certificate doesn&apos;t exist, was entered incorrectly, or has been revoked.
-              </p>
+                  <p className="text-gray-600 text-sm mb-6">
+                    This could mean the certificate doesn&apos;t exist, was entered incorrectly, or has been revoked.
+                  </p>
+                </>
+              )}
 
               <div className="space-y-3">
-                <Link
-                  href="/"
-                  className="relative overflow-hidden block w-full px-5 py-3 bg-red-600 hover:bg-red-700 text-white rounded-full font-medium ring-1 ring-red-600/50 transition-all"
-                >
-                  Go to Sabitek
-                </Link>
+                {failed ? (
+                  <button
+                    onClick={() => {
+                      setFailed(false)
+                      setLoading(true)
+                      void fetchCertificate()
+                    }}
+                    className="block w-full px-5 py-3 bg-red-600 hover:bg-red-700 text-white rounded-full font-medium transition-all cursor-pointer"
+                  >
+                    Try again
+                  </button>
+                ) : (
+                  <Link
+                    href="/"
+                    className="relative overflow-hidden block w-full px-5 py-3 bg-red-600 hover:bg-red-700 text-white rounded-full font-medium ring-1 ring-red-600/50 transition-all"
+                  >
+                    Go to Sabitek
+                  </Link>
+                )}
                 <p className="text-xs text-gray-500">
                   If you believe this is an error, please contact support.
                 </p>
@@ -314,7 +283,12 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
             {/* Recipient */}
             <div className="text-center mb-6">
               <p className="text-gray-500 text-sm mb-1">Awarded to</p>
-              <h2 className="text-2xl font-medium tracking-tight text-gray-900">{certificate?.user.full_name}</h2>
+              <h2 className="text-2xl font-medium tracking-tight text-gray-900">{certificate?.holder}</h2>
+              {!certificate?.named && (
+                <p className="text-xs text-gray-500 mt-2">
+                  To protect the learner, only their initials are shown here. The full name opens from the certificate&apos;s own link.
+                </p>
+              )}
             </div>
 
             {/* Course Details */}
@@ -324,24 +298,14 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
                   <BookOpen className="w-6 h-6 text-white" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Course Completed</p>
-                  <h3 className="text-lg font-medium tracking-tight text-gray-900 leading-tight">{certificate?.kind === 'program' ? certificate?.program?.name || 'Program' : certificate?.course?.title || 'Course'}</h3>
+                  <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">{certificate?.kind === 'program' ? 'Program completed' : 'Course completed'}</p>
+                  <h3 className="text-lg font-medium tracking-tight text-gray-900 leading-tight">{certificate?.title}</h3>
                 </div>
               </div>
             </div>
 
             {/* Details Grid */}
             <div className="grid grid-cols-2 gap-3 mb-6">
-              <div className="bg-white/70 border border-gray-200 rounded-xl p-4 shadow-sm">
-                <div className="flex items-center gap-2 mb-2">
-                  <div className="w-8 h-8 bg-amber-50 border border-amber-100 rounded-lg flex items-center justify-center">
-                    <Award className="w-4 h-4 text-amber-600" />
-                  </div>
-                  <span className="text-xs text-gray-500">Grade Achieved</span>
-                </div>
-                <p className="text-2xl font-medium tracking-tight text-gray-900">{certificate?.grade_percentage}%</p>
-              </div>
-
               <div className="bg-white/70 border border-gray-200 rounded-xl p-4 shadow-sm">
                 <div className="flex items-center gap-2 mb-2">
                   <div className="w-8 h-8 bg-red-50 border border-gray-200 rounded-lg flex items-center justify-center">
@@ -352,15 +316,27 @@ export default function VerifyCertificatePage({ params }: { params: Promise<{ ce
                 <p className="text-sm font-medium text-gray-900">{formattedDate}</p>
               </div>
 
-              <div className="bg-white/70 border border-gray-200 rounded-xl p-4 col-span-2 shadow-sm">
+              <div className="bg-white/70 border border-gray-200 rounded-xl p-4 shadow-sm">
                 <div className="flex items-center gap-2 mb-2">
                   <div className="w-8 h-8 bg-red-50 border border-gray-200 rounded-lg flex items-center justify-center">
-                    <GraduationCap className="w-4 h-4 text-red-600" />
+                    <Award className="w-4 h-4 text-red-600" />
                   </div>
-                  <span className="text-xs text-gray-500">Course Instructor</span>
+                  <span className="text-xs text-gray-500">Issued by</span>
                 </div>
-                <p className="text-base font-medium text-gray-900">{certificate?.kind === 'program' ? certificate?.program?.institution?.name || 'Sabitek' : certificate?.course?.instructor?.full_name || 'Unknown'}</p>
+                <p className="text-sm font-medium text-gray-900">{certificate?.issued_by}</p>
               </div>
+
+              {certificate?.instructor && (
+                <div className="bg-white/70 border border-gray-200 rounded-xl p-4 col-span-2 shadow-sm">
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className="w-8 h-8 bg-red-50 border border-gray-200 rounded-lg flex items-center justify-center">
+                      <GraduationCap className="w-4 h-4 text-red-600" />
+                    </div>
+                    <span className="text-xs text-gray-500">Course Instructor</span>
+                  </div>
+                  <p className="text-base font-medium text-gray-900">{certificate.instructor}</p>
+                </div>
+              )}
             </div>
 
             {/* Verification Info */}

@@ -28,7 +28,7 @@ function AuthCallbackHandler() {
 
         // Check for error in URL
         if (errorDesc) {
-          console.error('[CALLBACK] Error from Supabase:', errorDesc)
+          console.error('[CALLBACK] The link was refused')
           if (mounted) {
             setError(errorDesc)
             setIsProcessing(false)
@@ -36,17 +36,17 @@ function AuthCallbackHandler() {
           return
         }
 
-        console.log('[CALLBACK] Type:', type, 'Code:', code ? 'present' : 'not present')
-
         // First check if we already have a session (PKCE might have auto-established it)
         const { data: { session: existingSession } } = await supabase.auth.getSession()
 
-        if (existingSession) {
-          console.log('[CALLBACK] Session already exists for:', existingSession.user.email)
+        // The library signs this browser in with the code and takes it out of the
+        // address. Still there: it could not, and whoever is signed in here is
+        // not the person the link was sent to.
+        const notTheirs = !!code && new URLSearchParams(window.location.search).has('code')
 
+        if (existingSession && !notTheirs) {
           // For signup type, show success message
           if (type === 'signup') {
-            console.log('[CALLBACK] Email confirmed! Showing success message')
             if (mounted) {
               setSuccess(true)
               setIsProcessing(false)
@@ -79,21 +79,17 @@ function AuthCallbackHandler() {
 
         // If we have a code, try to exchange it
         if (code) {
-          console.log('[CALLBACK] Exchanging code for session...')
           const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(code)
 
           if (exchangeError) {
-            console.error('[CALLBACK] Exchange error:', exchangeError)
+            console.error('[CALLBACK] Exchange error:', exchangeError.code ?? exchangeError.status)
             if (mounted) {
-              setError('Authentication failed. Please try again.')
+              setError('This link could not sign you in here. Please sign in with your email and password.')
               setIsProcessing(false)
               setTimeout(() => router.push('/auth/login'), 3000)
             }
             return
           }
-
-          console.log('[CALLBACK] Code exchanged successfully!')
-          console.log('[CALLBACK] User:', data.session?.user?.email)
 
           if (!data.session?.user) {
             console.error('[CALLBACK] No session after exchange')
@@ -113,8 +109,6 @@ function AuthCallbackHandler() {
             .single()
 
           if (!profile) {
-            console.log('[CALLBACK] Creating new profile...')
-
             const fullName = data.session.user.user_metadata?.full_name ||
                             data.session.user.user_metadata?.name ||
                             data.session.user.email?.split('@')[0] ||
@@ -134,7 +128,6 @@ function AuthCallbackHandler() {
 
           // Show success message for email confirmation
           if (type === 'signup') {
-            console.log('[CALLBACK] Email confirmed! Showing success message')
             if (mounted) {
               setSuccess(true)
               setIsProcessing(false)
@@ -160,15 +153,10 @@ function AuthCallbackHandler() {
         }
 
         // No code and no session - wait for auth state change
-        console.log('[CALLBACK] No code or session, waiting for auth state...')
 
         // Listen for auth state changes (PKCE flow might establish session)
         const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-          console.log('[CALLBACK] Auth state changed:', event)
-
           if (event === 'SIGNED_IN' && session && mounted) {
-            console.log('[CALLBACK] User signed in:', session.user.email)
-
             // For signup, show success
             if (type === 'signup') {
               setSuccess(true)
@@ -203,7 +191,6 @@ function AuthCallbackHandler() {
         // If nothing happens after 5 seconds, show error
         setTimeout(() => {
           if (mounted && isProcessing) {
-            console.log('[CALLBACK] Timeout - no auth event received')
             setError('Authentication timeout. Please try again.')
             setIsProcessing(false)
             setTimeout(() => router.push('/auth/login'), 3000)
@@ -215,7 +202,7 @@ function AuthCallbackHandler() {
           subscription.unsubscribe()
         }
       } catch (err: any) {
-        console.error('[CALLBACK] Unexpected error:', err)
+        console.error('[CALLBACK] Unexpected error:', err?.name)
         if (mounted) {
           setError('Something went wrong. Please try again.')
           setIsProcessing(false)
