@@ -235,6 +235,7 @@ export function buildWorld() {
   }
   inClass(learner('classmate'), 'active')
   inClass(learner('leaver'), 'removed')
+  db.cohort_members.push({ id: id(15), cohort_id: uuid(14, 2), user_id: learner('waiting'), status: 'pending_approval', created_at: ago(1), applied_at: ago(1) })
   learner('oldsolo', { created_at: '2026-03-01T00:00:00Z' })
   learner('newsolo', { created_at: '2027-02-01T00:00:00Z' })
 

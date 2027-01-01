@@ -219,7 +219,8 @@ function CohortDetailPageContent() {
   const [searchedFor, setSearchedFor] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [openMemberMenu, setOpenMemberMenu] = useState<string | null>(null)
-  const [actionLoading, setActionLoading] = useState<string | null>(null)
+  /** The learners a decision is being saved for: each on their own, so one does not wait for another. */
+  const [deciding, setDeciding] = useState<string[]>([])
 
   // ── Invite Learners panel state ──
   const [invites, setInvites] = useState<CohortInvite[]>([])
@@ -424,7 +425,7 @@ function CohortDetailPageContent() {
   }
 
   const handleMemberAction = async (memberId: string, action: 'approve' | 'reject' | 'remove', reason?: string) => {
-    setActionLoading(memberId)
+    setDeciding((ids) => [...ids, memberId])
     setOpenMemberMenu(null)
     const name = [...filteredMembers, ...(pendingMembers ?? [])].find((m) => m.id === memberId)?.user.full_name || 'The learner'
 
@@ -454,8 +455,10 @@ function CohortDetailPageContent() {
         message: `${name} could not be ${{ approve: 'approved', reject: 'rejected', remove: 'removed' }[action]}. ${why || 'Check your connection.'}`,
         again: () => handleMemberAction(memberId, action, reason),
       })
+      // It may have been saved all the same: show how things are.
+      fetchMembers()
     } finally {
-      setActionLoading(null)
+      setDeciding((ids) => ids.filter((id) => id !== memberId))
     }
   }
 
@@ -803,7 +806,7 @@ function CohortDetailPageContent() {
   }
 
   const decideButtons = (member: CohortMember) => {
-    const busy = actionLoading === member.id
+    const busy = deciding.includes(member.id)
     const name = member.user.full_name || 'this learner'
     return (
       <div className="flex items-center gap-2">
@@ -887,22 +890,22 @@ function CohortDetailPageContent() {
 
       {/* ── Tabs ── */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <nav className="flex items-center gap-2 p-1 bg-gray-50 border border-gray-200 rounded-full w-fit">
+        <nav className="flex items-center gap-1 sm:gap-2 p-1 bg-gray-50 border border-gray-200 rounded-full w-fit max-w-full overflow-x-auto">
           {[
             { id: 'overview', label: 'Overview', icon: Settings, badge: null as number | null },
             { id: 'members', label: 'Members', icon: Users, badge: memberCounts?.all || null },
-            { id: 'invite', label: 'Invite Learners', icon: UserPlus, badge: invites.length > 0 ? invites.length : null },
+            { id: 'invite', label: 'Invite', icon: UserPlus, badge: invites.length > 0 ? invites.length : null },
           ].map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-2 rounded-full px-3 sm:px-4 py-3 sm:py-2 text-xs font-medium whitespace-nowrap flex-shrink-0 transition-colors ${
                 activeTab === tab.id ? 'bg-white text-red-600 shadow-sm ring-1 ring-gray-200' : 'text-gray-500 hover:text-gray-800'
               }`}
             >
-              <tab.icon className="w-4 h-4" />
+              <tab.icon className="hidden sm:block w-4 h-4" />
               {tab.label}
-              {tab.badge !== null && (
+              {tab.badge !== null && !(tab.id === 'members' && pendingCount > 0) && (
                 <span className={`text-xs px-2 py-1 rounded-full font-medium ${
                   activeTab === tab.id ? 'bg-red-50 text-red-600' : 'bg-white/70 text-gray-500'
                 }`}>{tab.badge}</span>
@@ -925,7 +928,7 @@ function CohortDetailPageContent() {
         {decisionFailed && (
           <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-red-50 border border-gray-200 rounded-xl p-4">
             <p className="text-sm text-red-700">{decisionFailed.message}</p>
-            <Button variant="outline" onClick={decisionFailed.again} disabled={actionLoading !== null} className={`h-11 ${secondaryBtn}`}>Try again</Button>
+            <Button variant="outline" onClick={decisionFailed.again} disabled={deciding.length > 0} className={`h-11 ${secondaryBtn}`}>Try again</Button>
           </div>
         )}
 
@@ -969,40 +972,6 @@ function CohortDetailPageContent() {
             </div>
 
             <div className="space-y-6">
-              {cohort.enrollment_mode === 'access_code' && cohort.access_code && (
-                <div className="bg-white rounded-xl border border-gray-200 p-6">
-                  <h3 className="font-medium text-gray-900 mb-4 flex items-center gap-2">
-                    <Key className="w-5 h-5 text-red-500" />Access Code
-                  </h3>
-                  <div className="bg-gray-50 rounded-xl p-4 flex items-center justify-between border border-gray-200">
-                    <code className="text-lg font-mono font-medium text-gray-900">{cohort.access_code}</code>
-                    <Button variant="ghost" size="sm" onClick={copyAccessCode} className="rounded-full hover:bg-red-50"><Copy className="w-4 h-4" /></Button>
-                  </div>
-                  <p className="text-sm text-gray-500 mt-2">Share this code with learners to let them join</p>
-                </div>
-              )}
-              {canManage && <ClassFacilitators cohortId={cohortId} />}
-              <div className="bg-white rounded-xl border border-gray-200 p-6">
-                <h3 className="font-medium text-gray-900 mb-4 flex items-center gap-2">
-                  <UserPlus className="w-5 h-5 text-red-500" />Quick Invite
-                </h3>
-                <form onSubmit={handleInvite} className="space-y-3">
-                  {inviteError && (
-                    <div className="text-sm text-red-600 flex items-center gap-2 bg-red-50 border border-gray-200 p-2 rounded-xl">
-                      <AlertCircle className="w-4 h-4 flex-shrink-0" />{inviteError}
-                    </div>
-                  )}
-                  {inviteSuccess && (
-                    <div className="text-sm text-green-600 flex items-center gap-2 bg-green-50 border border-green-100 p-2 rounded-xl">
-                      <CheckCircle className="w-4 h-4 flex-shrink-0" />{inviteSuccess}
-                    </div>
-                  )}
-                  <Input type="email" placeholder="Email address" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required className="rounded-xl bg-white/70 border-gray-200 placeholder:text-gray-400 focus:border-red-400 focus:ring-red-400" />
-                  <Button type="submit" disabled={inviting || !inviteEmail} className={`w-full ${primaryBtn}`}>
-                    {inviting ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Mail className="w-4 h-4 mr-2" />Send Invite</>}
-                  </Button>
-                </form>
-              </div>
               {pendingCount > 0 && (
                 <div className="bg-white rounded-xl border border-gray-200 p-6">
                   <h3 className="font-medium text-gray-900 mb-3 flex items-center gap-2">
@@ -1040,6 +1009,40 @@ function CohortDetailPageContent() {
                   </div>
                 </div>
               )}
+              {cohort.enrollment_mode === 'access_code' && cohort.access_code && (
+                <div className="bg-white rounded-xl border border-gray-200 p-6">
+                  <h3 className="font-medium text-gray-900 mb-4 flex items-center gap-2">
+                    <Key className="w-5 h-5 text-red-500" />Access Code
+                  </h3>
+                  <div className="bg-gray-50 rounded-xl p-4 flex items-center justify-between border border-gray-200">
+                    <code className="text-lg font-mono font-medium text-gray-900">{cohort.access_code}</code>
+                    <Button variant="ghost" size="sm" onClick={copyAccessCode} className="rounded-full hover:bg-red-50"><Copy className="w-4 h-4" /></Button>
+                  </div>
+                  <p className="text-sm text-gray-500 mt-2">Share this code with learners to let them join</p>
+                </div>
+              )}
+              {canManage && <ClassFacilitators cohortId={cohortId} />}
+              <div className="bg-white rounded-xl border border-gray-200 p-6">
+                <h3 className="font-medium text-gray-900 mb-4 flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-red-500" />Quick Invite
+                </h3>
+                <form onSubmit={handleInvite} className="space-y-3">
+                  {inviteError && (
+                    <div className="text-sm text-red-600 flex items-center gap-2 bg-red-50 border border-gray-200 p-2 rounded-xl">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />{inviteError}
+                    </div>
+                  )}
+                  {inviteSuccess && (
+                    <div className="text-sm text-green-600 flex items-center gap-2 bg-green-50 border border-green-100 p-2 rounded-xl">
+                      <CheckCircle className="w-4 h-4 flex-shrink-0" />{inviteSuccess}
+                    </div>
+                  )}
+                  <Input type="email" placeholder="Email address" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required className="rounded-xl bg-white/70 border-gray-200 placeholder:text-gray-400 focus:border-red-400 focus:ring-red-400" />
+                  <Button type="submit" disabled={inviting || !inviteEmail} className={`w-full ${primaryBtn}`}>
+                    {inviting ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Mail className="w-4 h-4 mr-2" />Send Invite</>}
+                  </Button>
+                </form>
+              </div>
             </div>
           </div>
         )}
@@ -1110,7 +1113,7 @@ function CohortDetailPageContent() {
                     <tbody>
                       {filteredMembers.map((member) => {
                         const mStyle = getMemberStatusStyle(member.status)
-                        const isLoading = actionLoading === member.id
+                        const isLoading = deciding.includes(member.id)
                         const displayDate = member.joined_at || member.invited_at || member.applied_at
                         return (
                           <tr key={member.id} className="border-b border-gray-200 hover:bg-gray-50">

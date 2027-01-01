@@ -95,6 +95,11 @@ describe("a school's people", () => {
     expect(await allowed((await route('cohorts/[id]/members')).GET, other)).toEqual(['principal', 'manager'])
     expect(await allowed((await route('cohorts/[id]')).GET, other)).toEqual(['principal', 'manager'])
 
+    // The programme as well: its classes, and how many.
+    const programme = async (who: string) => (await ask((await route('programs/[id]')).GET, who, { params: { id: PROGRAM } })).body.cohorts.length
+    const counted = async (who: string) => (await ask((await route('programs')).GET, who)).body.programs[0].cohort_count
+    expect([await programme('manager'), await programme('facilitator'), await counted('manager'), await counted('facilitator')]).toEqual([2, 1, 2, 1])
+
     const { GET, PUT } = await route('cohorts/[id]/facilitators')
     expect(await allowed(GET, other)).toEqual(['principal', 'manager'])
     const user_id = (await ask(GET, 'manager', other)).body.facilitators[0].user_id

@@ -33,7 +33,7 @@ const SCHEMA = `
   create table cohorts (id uuid primary key default gen_random_uuid(), program_id uuid references programs (id), name text, slug text, description text, enrollment_mode cohort_enrollment_mode default 'invite_only', seat_limit int,
     access_code text, access_code_expires_at timestamptz, access_code_max_uses int, access_code_uses int, start_date date, end_date date, enrollment_start_date date, enrollment_end_date date, status cohort_status default 'active',
     default_sponsorship sponsorship_type, allow_late_enrollment boolean, send_welcome_email boolean, send_reminder_emails boolean, created_by uuid, created_at timestamptz, updated_at timestamptz, code_expires_at timestamptz, code_max_uses int);
-  create table cohort_members (id uuid primary key default gen_random_uuid(), cohort_id uuid references cohorts (id), user_id uuid references users (id), status cohort_member_status, sponsorship sponsorship_type, applied_at timestamptz, joined_at timestamptz, unique (cohort_id, user_id));
+  create table cohort_members (id uuid primary key default gen_random_uuid(), cohort_id uuid references cohorts (id), user_id uuid references users (id), status cohort_member_status, sponsorship sponsorship_type, applied_at timestamptz, joined_at timestamptz, invited_by uuid, removed_at timestamptz, removed_by uuid, removal_reason text, withdrawn_at timestamptz, withdrawal_reason text, unique (cohort_id, user_id));
   create table program_courses (program_id uuid, course_id uuid);
   create table courses (id uuid primary key default gen_random_uuid(), title text, status course_status, institution_id uuid, instructor_id uuid);
   create table course_purchases (course_id uuid, user_id uuid, status text); create table course_enrollments (course_id uuid, user_id uuid);
@@ -46,10 +46,16 @@ const SCHEMA = `
   create function can_manage_program(p_user_id uuid, p_program_id uuid) returns boolean language sql stable security definer as $$
     select exists (select 1 from institution_members im join programs p on p.institution_id = im.institution_id where im.user_id = p_user_id and p.id = p_program_id and im.status = 'active' and im.role in ('institution_admin', 'program_manager')) $$;
   create function can_manage_cohort(p_user_id uuid, p_cohort_id uuid) returns boolean language plpgsql security definer as $$ begin return false; end $$;
+  create function is_program_member(p_user_id uuid, p_program_id uuid) returns boolean language sql stable security definer as $$
+    select exists (select 1 from institution_members im join programs p on p.institution_id = im.institution_id where im.user_id = p_user_id and p.id = p_program_id and im.status = 'active') $$;
+  create function is_cohort_member(p_user_id uuid, p_cohort_id uuid) returns boolean language sql stable security definer as $$
+    select exists (select 1 from cohort_members where user_id = p_user_id and cohort_id = p_cohort_id and status in ('active', 'completed')) $$;
+  create table class_accounts (user_id uuid, institution_id uuid);
   create function is_platform_admin(p_user_id uuid) returns boolean language sql as $$ select false $$;
   create function can_read_course(p_course uuid, p_user uuid) returns boolean language sql as $$ select false $$;
   grant all on all tables in schema public to anon, authenticated;
-  alter table cohorts enable row level security; create policy see on cohorts for select using (true);
+  alter table cohorts enable row level security; create policy "Program members can view cohorts" on cohorts for select using (is_program_member(auth.uid(), program_id));
+  alter table cohort_invites enable row level security; create policy cohort_invites_select_staff on cohort_invites for select using (true);
   create policy "Cohort managers can update cohorts" on cohorts for update using (can_manage_cohort(auth.uid(), id));
   alter table lesson_questions enable row level security; create policy lesson_questions_ask on lesson_questions for insert with check (user_id = auth.uid());
 `
@@ -109,6 +115,27 @@ describe('a class and its seats', () => {
       run(`insert into cohort_members (cohort_id, user_id, status) values ($1, $2, 'active'), ($1, $3, 'active'), ($1, $4, 'active')`, [CLASS, A, B, C])
     ).rejects.toThrow('class_full')
   })
+  it('the limit does not go below the pupils who are in', async () => {
+    await place(A)
+    await place(B, 'invited')
+    await expect(run('update cohorts set seat_limit = 1 where id = $1', [CLASS])).rejects.toThrow('seats_taken')
+    await run('update cohorts set seat_limit = 5 where id = $1', [CLASS])
+    await run('update cohorts set seat_limit = 2 where id = $1', [CLASS])
+  })
+  it('a pupil with a school sign-in name is put back in their class, or told where they stand', async () => {
+    await run('insert into class_accounts values ($1, $2)', [A, SCHOOL])
+    const back = async () => (await run(`select add_class_account_to_cohort($1, $2, $3, $4, null) r`, [A, CLASS, SCHOOL, HEAD]))[0].r
+    expect([await back(), await back()]).toEqual(['added', 'already_member'])
+    await run(`update cohort_members set status = 'removed', removed_at = now()`)
+    expect(await back()).toBe('added')
+    expect((await run('select status, removed_at from cohort_members'))[0]).toEqual({ status: 'active', removed_at: null })
+    await run(`update cohort_members set status = 'completed'`)
+    expect(await back()).toBe('completed')
+    await run('delete from cohort_members')
+    await place(B)
+    await place(C)
+    expect(await back()).toBe('class_full')
+  })
   it('has no limit when none was set', async () => {
     for (const user of [A, B, C]) await place(user, 'active', CLASS_B)
   })
@@ -159,6 +186,10 @@ describe('a staff invite', () => {
     expect((await run('select status, use_count from institution_invites'))[0]).toEqual({ status: 'EXHAUSTED', use_count: 1 })
     expect((await claimStaff('staff', A)).result).toBe('already_member')
   })
+  it('without an address is for nobody', async () => {
+    await invite(null)
+    expect((await claimStaff('staff', A)).result).toBe('invite_closed')
+  })
   it('waits until the address is confirmed', async () => {
     await invite('p5@school.test')
     await run('update auth.users set email_confirmed_at = null where id = $1', [A])
@@ -200,6 +231,15 @@ describe("a facilitator's classes", () => {
     await give(FACI)
     await run('delete from institution_members where user_id = $1', [FACI])
     expect(await run('select 1 from cohort_facilitators')).toEqual([])
+  })
+  it('are the only ones they can read, with their invites', async () => {
+    await run(`insert into cohort_invites (cohort_id, token) values ($1, 'one'), ($2, 'two')`, [CLASS, CLASS_B])
+    await team(TEACHER, 'instructor')
+    await place(A)
+    const reads = async (who: string) => [(await as(who, 'select name from cohorts order by name')).length, (await as(who, 'select token from cohort_invites')).length]
+    expect([await reads(HEAD), await reads(FACI), await reads(TEACHER), await reads(A)]).toEqual([[2, 2], [0, 0], [0, 0], [1, 0]])
+    await give(FACI)
+    expect(await reads(FACI)).toEqual([1, 1])
   })
   it('can be worked with but not changed by them', async () => {
     await give(FACI)

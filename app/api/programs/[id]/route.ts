@@ -4,7 +4,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateProgramSchema } from '@/lib/validations/program'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { isSchoolOpen } from '@/lib/permissions.server'
+import { isSchoolOpen, classesOfFacilitator } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 
 
@@ -39,8 +39,6 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       console.log('Auth failed:', authError?.message)
       return ApiErrors.unauthorized()
     }
-
-    console.log('User:', user.id, user.email)
 
     // Step 1: Fetch program with institution only (safe join)
     const { data: program, error } = await supabaseAdmin
@@ -82,7 +80,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     // Step 3: Fetch cohorts separately (avoids join failures)
-    const { data: cohorts, error: cohortsError } = await supabaseAdmin
+    const { data: everyCohort, error: cohortsError } = await supabaseAdmin
       .from('cohorts')
       .select(`
         id,
@@ -96,6 +94,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       `)
       .eq('program_id', id)
       .order('created_at', { ascending: false })
+    // A facilitator sees the classes they run; who is not on the team, none.
+    const own = membership?.role === 'facilitator' ? await classesOfFacilitator(user.id) : []
+    const cohorts = (everyCohort ?? []).filter((one) => staffMay(membership?.role, 'manageCohorts') || own.includes(one.id))
 
     if (cohortsError) {
       console.log('Cohorts fetch error (non-fatal):', cohortsError.message)
@@ -129,9 +130,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     return apiSuccess({
       ...program,
-      cohorts: cohorts || [],
+      cohorts,
       program_courses: programCourses,
-      cohort_count: cohorts?.length || 0,
+      cohort_count: cohorts.length,
       can_manage: canManageProgram(membership?.role),
     })
 

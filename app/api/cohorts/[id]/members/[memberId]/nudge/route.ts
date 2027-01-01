@@ -3,6 +3,8 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireInstitutionAdmin } from '@/lib/api-auth'
 import { sendCohortReminderEmail } from '@/lib/email'
 import { mayInCohort } from '@/lib/permissions.server'
+import { notify } from '@/lib/notifications'
+import { isClassEmail } from '@/lib/class-accounts'
 
 /** Manual re-engagement nudge for one cohort member (admin action). */
 export async function POST(
@@ -27,14 +29,24 @@ export async function POST(
       return NextResponse.json({ error: 'You do not run this class' }, { status: 403 })
     }
 
-    const { data: member } = await supabaseAdmin
+    const { data: member, error: memberError } = await supabaseAdmin
       .from('cohort_members')
-      .select('id, user_id, users(email, full_name)')
+      .select('id, user_id, user:users!cohort_members_user_id_fkey(email, full_name)')
       .eq('id', memberId)
       .eq('cohort_id', cohortId)
-      .single()
-    const user = (member as any)?.users
-    if (!user?.email) return NextResponse.json({ error: 'Member has no email' }, { status: 400 })
+      .maybeSingle()
+    if (memberError) throw new Error(memberError.message)
+    if (!member) return NextResponse.json({ error: 'This learner is not in the class any more' }, { status: 404 })
+    const user = member.user
+
+    notify(member.user_id, {
+      type: 'cohort',
+      title: `${cohort.name} is waiting for you`,
+      body: 'Carry on where you stopped.',
+      href: '/dashboard',
+    })
+    // A pupil with a school sign-in name has no mailbox: they see it when they sign in.
+    if (!user?.email || isClassEmail(user.email)) return NextResponse.json({ sent: true })
 
     const result = await sendCohortReminderEmail({
       to: user.email,

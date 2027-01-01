@@ -14,6 +14,16 @@ create policy lesson_questions_ask on public.lesson_questions for insert
   );
 drop function if exists public.may_ask_about(uuid, uuid);
 
+drop policy if exists "Program members can view cohorts" on public.cohorts;
+create policy "Program members can view cohorts" on public.cohorts for select
+  using (
+    exists (select 1 from public.programs p where p.id = cohorts.program_id and public.is_program_member(auth.uid(), p.id))
+    or public.is_cohort_member(auth.uid(), id)
+  );
+drop policy if exists cohort_invites_select_staff on public.cohort_invites;
+create policy cohort_invites_select_staff on public.cohort_invites for select
+  using (public.can_manage_cohort(auth.uid(), cohort_id));
+
 drop policy if exists "Cohort managers can update cohorts" on public.cohorts;
 create policy "Cohort managers can update cohorts" on public.cohorts for update
   using (public.can_manage_cohort(auth.uid(), id));
@@ -45,8 +55,11 @@ drop function if exists public.claim_staff_invite(text, uuid);
 drop function if exists public.claim_cohort_invite(text, uuid);
 drop trigger if exists cohort_keeps_its_seats on public.cohort_members;
 drop function if exists public.cohort_keeps_its_seats();
+drop trigger if exists cohort_seats_cover_its_members on public.cohorts;
+drop function if exists public.cohort_seats_cover_its_members();
 
 commit;
 
 -- courses_check_school keeps its extra check: to go back to the earlier one, run
 -- part 4 of 20270101_role_access.sql again.
+-- (add_class_account_to_cohort keeps its new order of locks; it does the same work.)
