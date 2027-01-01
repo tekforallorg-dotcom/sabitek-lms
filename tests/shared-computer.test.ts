@@ -299,11 +299,12 @@ describe('the page where a new password is chosen', () => {
     })
     vi.stubGlobal('window', { ...window, history: { replaceState: () => {} } })
     const { default: Page } = await import('@/app/auth/reset-password/page')
-    const page = renderPage(createElement(Page))
-    await settle()
-    return { page, sent, forget }
+    return { page: renderPage(createElement(Page)), sent, forget }
   }
-  const choose = async (page: Awaited<ReturnType<typeof open>>['page']) => {
+  type Page = Awaited<ReturnType<typeof open>>['page']
+  /** However busy this computer is. */
+  const shows = (page: Page, text: string) => vi.waitFor(() => expect(page.text()).toContain(text), 4000)
+  const choose = async (page: Page) => {
     page.type('Enter new password', 'new-one')
     page.type('Confirm new password', 'new-one')
     await settle()
@@ -314,20 +315,19 @@ describe('the page where a new password is chosen', () => {
 
   it('names the account, and sends which reset it is showing', async () => {
     const { page, sent, forget } = await open({ tokenHash: 'h' }, true, [[200, ADA], [409, { error: 'other_link' }]])
-    expect(page.text()).toContain('You are changing the password forada@school.test')
+    await shows(page, 'You are changing the password forada@school.test')
     expect(forget).toHaveBeenCalled()
     await choose(page)
     expect(sent[1]).toEqual(['PUT', { password: 'new-one', id: 'first' }])
-    expect(page.text()).toContain('Another password link was opened in this browser after this one')
-    expect(page.text()).toContain('This password was not changed')
+    await shows(page, 'Another password link was opened in this browser after this one')
+    await shows(page, 'This password was not changed')
     page.close()
   })
 
   it('loaded again while the first answer was on its way: waits for it', async () => {
     const { page, sent, forget } = await open({ tokenHash: 'h' }, false, [[400, { error: 'expired' }], [200, ADA]])
     expect(page.text()).toBe('Checking your link...')
-    await new Promise((resolve) => setTimeout(resolve, 1100))
-    expect(page.text()).toContain('ada@school.test')
+    await shows(page, 'ada@school.test')
     expect(sent.map(([how]) => how)).toEqual(['POST', 'POST'])
     expect(forget).toHaveBeenCalledTimes(1)
     page.close()
@@ -335,17 +335,16 @@ describe('the page where a new password is chosen', () => {
 
   it('nobody could be asked: the link is kept, and can be tried again', async () => {
     const { page, forget } = await open({ tokenHash: 'h' }, true, [[503, { error: 'busy' }], [200, ADA]])
-    expect(page.text()).toContain('Your link is still good')
+    await shows(page, 'Your link is still good')
     expect(forget).not.toHaveBeenCalled()
     page.press('Try again')
-    await settle()
-    expect(page.text()).toContain('ada@school.test')
+    await shows(page, 'ada@school.test')
     page.close()
   })
 
   it('opened in another browser: what to do, in so many words', async () => {
     const { page } = await open({ code: 'c' }, true, [[400, { error: 'other_browser' }]])
-    expect(page.text()).toContain('This link only works in the browser where you asked for it. Ask for a new link here')
+    await shows(page, 'This link only works in the browser where you asked for it. Ask for a new link here')
     expect(page.button('Ask for a new link')).toBeDefined()
     page.close()
   })
