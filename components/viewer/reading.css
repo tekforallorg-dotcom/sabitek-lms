@@ -1,0 +1,115 @@
+/*
+ * A text lesson in the learner's page, in the brand's own type and colours
+ * (docs/design-rules.md). styles/lesson-content.css holds the shapes of every
+ * block and is shared with the editor; only colour, weight, type and corners
+ * are set here, and only for reading.
+ */
+.lesson-content.lesson-reading {
+  color: #1f2937;
+  overflow-wrap: break-word;
+}
+.lesson-content.lesson-reading h1,
+.lesson-content.lesson-reading h2,
+.lesson-content.lesson-reading h3,
+.lesson-content.lesson-reading h4 {
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.lesson-content.lesson-reading h2 {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.lesson-content.lesson-reading strong,
+.lesson-content.lesson-reading b,
+.lesson-content.lesson-reading ol > li::marker {
+  font-weight: 500;
+}
+.lesson-content.lesson-reading ul > li::marker,
+.lesson-content.lesson-reading ol > li::marker {
+  color: #6b7280;
+}
+.lesson-content.lesson-reading a:not(.lesson-cta) {
+  color: #dc2626;
+  text-decoration-color: currentColor;
+}
+.lesson-content.lesson-reading mark {
+  border-radius: 0;
+}
+/* Tailwind takes the dots and numbers off every list. */
+.lesson-content.lesson-reading ul {
+  list-style: disc;
+}
+.lesson-content.lesson-reading ol {
+  list-style: decimal;
+}
+.lesson-content.lesson-reading blockquote {
+  border-left: 1px solid #dc2626;
+  font-family: var(--font-serif), ui-serif, Georgia, serif;
+  font-size: 1.375em;
+  line-height: 1.4;
+  color: #111827;
+}
+.lesson-content.lesson-reading hr {
+  max-width: none;
+  background: #e5e7eb;
+}
+.lesson-content.lesson-reading code {
+  background: #f3f4f6;
+  color: #111827;
+  border-color: #e5e7eb;
+}
+.lesson-content.lesson-reading pre {
+  border-radius: 0.75rem;
+}
+.lesson-content.lesson-reading pre code {
+  background: none;
+  color: inherit;
+}
+.lesson-content.lesson-reading th {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: #111827;
+  background: #f9fafb;
+  border-bottom-color: #e5e7eb;
+}
+.lesson-content.lesson-reading td {
+  border-bottom-color: #e5e7eb;
+}
+.lesson-content.lesson-reading tr:hover td {
+  background: none;
+}
+.lesson-content.lesson-reading img,
+.lesson-content.lesson-reading figure.img-full img {
+  border-radius: 0.75rem;
+  box-shadow: none;
+}
+.lesson-content.lesson-reading figcaption {
+  font-size: 0.9375rem;
+  font-style: normal;
+  color: #4b5563;
+}
+.lesson-content.lesson-reading [data-callout] {
+  border-radius: 0.75rem;
+  border-color: #e5e7eb;
+  background: #f9fafb;
+  font-size: 1em;
+}
+.lesson-content.lesson-reading [data-callout='warning'] {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.lesson-content.lesson-reading a.lesson-cta {
+  background: #dc2626;
+  font-weight: 500;
+  font-size: 1rem;
+  box-shadow: none;
+  transition: none;
+}
+.lesson-content.lesson-reading a.lesson-cta:hover {
+  background: #b91c1c;
+  transform: none;
+}

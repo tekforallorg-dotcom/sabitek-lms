@@ -4,7 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/hooks/useAuth'
 import { toast } from '@/components/ui/toast'
 import SabiLoader from '@/components/ui/SabiLoader'
-import { HelpCircle, Send } from 'lucide-react'
+import { plainButton, quietLink } from '@/components/viewer/parts'
 
 interface LessonQuestion {
   id: string
@@ -25,8 +25,8 @@ interface LessonQuestionsProps {
 
 function formatDate(value: string | null) {
   if (!value) return ''
-  return new Date(value).toLocaleDateString('en-US', {
-    month: 'short',
+  return new Date(value).toLocaleDateString('en-GB', {
+    month: 'long',
     day: 'numeric',
     year: 'numeric',
   })
@@ -38,6 +38,7 @@ export default function LessonQuestions({ lessonId, courseId }: LessonQuestionsP
   const [loading, setLoading] = useState(true)
   const [question, setQuestion] = useState('')
   const [sending, setSending] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   const fetchQuestions = useCallback(async () => {
     try {
@@ -49,9 +50,10 @@ export default function LessonQuestions({ lessonId, courseId }: LessonQuestionsP
         .limit(30)
       if (error) throw error
       setQuestions(data || [])
+      setFailed(false)
     } catch {
-      // Table may not exist yet — treat as empty rather than crashing.
-      setQuestions([])
+      // Not read is not the same as none asked.
+      setFailed(true)
     } finally {
       setLoading(false)
     }
@@ -86,68 +88,40 @@ export default function LessonQuestions({ lessonId, courseId }: LessonQuestionsP
   const tooShort = question.trim().length < 5
 
   return (
-    <div className="space-y-4">
-      {/* Ask box */}
-      <div className="space-y-2">
-        <div className="relative">
-          <textarea
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask your instructor about this lesson..."
-            rows={3}
-            maxLength={1000}
-            className="w-full resize-none text-sm bg-white/70 border border-gray-200 focus:border-red-300 focus:ring-2 focus:ring-gray-200 focus:outline-none rounded-xl px-4 py-3 text-gray-800 placeholder:text-gray-400"
-          />
-          <span className="absolute bottom-2.5 right-3 text-xs text-gray-400 tabular-nums">
-            {question.length}/1000
-          </span>
-        </div>
-        <div className="flex justify-end">
-          <button
-            onClick={handleAsk}
-            disabled={tooShort || sending}
-            className="relative overflow-hidden inline-flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white font-medium text-sm rounded-full px-5 py-2 ring-1 ring-red-600/50 transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {sending ? 'Sending...' : 'Ask'}
-          </button>
-        </div>
-      </div>
+    <div>
+      <label htmlFor="ask-instructor" className="mb-2 block text-base text-gray-600">Write what is not clear. Your instructor answers here.</label>
+      <textarea
+        id="ask-instructor"
+        value={question}
+        onChange={(e) => setQuestion(e.target.value)}
+        rows={3}
+        maxLength={1000}
+        className="block w-full rounded-xl border border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-red-600 focus:outline-none focus:ring-1 focus:ring-red-600"
+      />
+      <button type="button" onClick={handleAsk} disabled={tooShort || sending} className={`${plainButton} mt-4`}>{sending ? 'Sending...' : 'Send question'}</button>
 
-      {/* List */}
       {loading ? (
         <SabiLoader text="Loading questions..." size="sm" />
-      ) : questions.length === 0 ? (
-        <div className="text-center py-8">
-          <div className="w-14 h-14 mx-auto bg-red-50 border border-gray-200 rounded-full flex items-center justify-center mb-3">
-            <HelpCircle className="w-7 h-7 text-red-300" />
-          </div>
-          <h3 className="text-sm font-medium text-gray-900 mb-1">No questions yet</h3>
-          <p className="text-xs text-gray-500 max-w-xs mx-auto">
-            Stuck on something in this lesson? Your instructor is one question away.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-3">
+      ) : failed ? (
+        <p role="alert" className="mt-4 text-base text-gray-600">
+          Earlier questions could not be loaded.{' '}
+          <button type="button" onClick={() => { setLoading(true); fetchQuestions() }} className={quietLink}>Try again</button>
+        </p>
+      ) : questions.length > 0 && (
+        <ul className="mt-6 divide-y divide-gray-200 border-t border-gray-200">
           {questions.map((q) => (
-            <div key={q.id} className="bg-gray-50 border border-gray-200 rounded-xl p-4">
-              <p className="text-sm font-medium text-gray-900">{q.question}</p>
-              <p className="text-xs text-gray-400 mt-1">{formatDate(q.created_at)}</p>
-              {q.answer ? (
-                <div className="border-l-2 border-green-200 pl-3 mt-2">
-                  <p className="text-xs tracking-widest text-green-600 font-medium">INSTRUCTOR</p>
-                  <p className="text-sm text-gray-700 mt-1 whitespace-pre-wrap">{q.answer}</p>
-                  <p className="text-xs text-gray-400 mt-1">{formatDate(q.answered_at)}</p>
+            <li key={q.id} className="py-5 last:pb-0">
+              <p className="break-words text-base font-medium text-gray-900">{q.question}</p>
+              <p className="mt-1 text-base text-gray-600">{formatDate(q.created_at)}{q.answer ? '' : ' · No answer yet'}</p>
+              {q.answer && (
+                <div className="mt-3 border-l border-gray-300 pl-4">
+                  <p className="whitespace-pre-wrap break-words text-base text-gray-900">{q.answer}</p>
+                  <p className="mt-1 text-base text-gray-600">Answered {formatDate(q.answered_at)}</p>
                 </div>
-              ) : (
-                <span className="inline-flex items-center gap-2 mt-2 px-3 py-1 text-xs font-medium rounded-full bg-amber-50 text-amber-700 border border-amber-100">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                  awaiting answer
-                </span>
               )}
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   )

@@ -1,10 +1,12 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { List, X, Clock, Check, ArrowRight, GraduationCap, Printer, WifiLow } from 'lucide-react'
+import { X } from 'lucide-react'
 import { cleanLessonHtml } from '@/lib/lessons/clean-html'
 import { holdPictures, showPicture } from '@/lib/lessons/low-data'
 import { useLowData } from '@/hooks/useLowData'
+import { card, quietLink } from './parts'
 import '@/styles/lesson-content.css'
+import './reading.css'
 
 interface TocItem {
   id: string
@@ -13,23 +15,11 @@ interface TocItem {
 }
 
 /**
- * Magazine-style reader for text lessons.
- *
- * Wraps lesson HTML (Tiptap output) with:
- *  - editorial typography via the shared lesson-content stylesheet
- *  - reading-time estimate
- *  - a scroll progress bar
- *  - an "On this page" TOC auto-built from headings (floating rail on
- *    desktop, collapsible pill on mobile)
- *  - figure/caption upgrading (img title -> figcaption) + tap-to-lightbox
+ * A text lesson to read: how long it takes, what is on the page, printing it,
+ * low-data pictures, captions under pictures, and a picture on its own when it
+ * is pressed.
  */
-export default function LessonReader({
-  content,
-  continueHref,
-}: {
-  content: string
-  continueHref?: string | null
-}) {
+export default function LessonReader({ content }: { content: string }) {
   // Written by somebody else: cleaned every time it is shown, never trusted as stored.
   const [lowData, setLowData] = useLowData()
   const html = useMemo(() => {
@@ -38,8 +28,6 @@ export default function LessonReader({
   }, [content, lowData])
   const articleRef = useRef<HTMLDivElement>(null)
   const [toc, setToc] = useState<TocItem[]>([])
-  const [activeId, setActiveId] = useState<string>('')
-  const [progress, setProgress] = useState(0)
   const [tocOpen, setTocOpen] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [readingMinutes, setReadingMinutes] = useState(1)
@@ -94,106 +82,36 @@ export default function LessonReader({
     return () => root.removeEventListener('click', onClick)
   }, [html])
 
-  // Scroll progress + active TOC section
-  useEffect(() => {
-    const onScroll = () => {
-      const root = articleRef.current
-      if (!root) return
-      const rect = root.getBoundingClientRect()
-      const viewport = window.innerHeight
-      const total = rect.height - viewport
-      const scrolled = Math.min(Math.max(-rect.top, 0), Math.max(total, 1))
-      setProgress(total > 0 ? Math.round((scrolled / total) * 100) : rect.top < viewport ? 100 : 0)
-
-      // Active section: last heading above the fold
-      let current = ''
-      for (const item of toc) {
-        const el = document.getElementById(item.id)
-        if (el && el.getBoundingClientRect().top < viewport * 0.3) {
-          current = item.id
-        }
-      }
-      setActiveId(current)
-    }
-    window.addEventListener('scroll', onScroll, { passive: true })
-    onScroll()
-    return () => window.removeEventListener('scroll', onScroll)
-  }, [toc])
-
   const jumpTo = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    document.getElementById(id)?.scrollIntoView({ block: 'start' })
     setTocOpen(false)
   }
 
+  const tool = `${quietLink} !text-gray-600 hover:!text-gray-900`
+
   return (
-    <div className="lesson-print-root relative overflow-hidden bg-white rounded-xl border border-gray-200">
-      <span
-        className="absolute top-0 inset-x-10 h-px bg-gray-200"
-        aria-hidden="true"
-      />
-
-      {/* Progress bar */}
-      <div className="lesson-print-hide sticky top-0 z-20 h-1 bg-red-50">
-        <div
-          className="h-full bg-red-600 transition-[width] duration-150"
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-
-      {/* Reader header: reading time + TOC toggle */}
-      <div className="flex items-center justify-between gap-3 px-5 md:px-8 pt-4">
-        <span className="inline-flex items-center gap-2 text-xs font-medium text-gray-400">
-          <Clock className="w-3.5 h-3.5 text-red-400" />
-          {readingMinutes} min read
-        </span>
-        <div className="flex flex-wrap justify-end items-center gap-2 lesson-print-hide">
-          <button
-            onClick={() => window.print()}
-            title="Print this lesson, or save it as a PDF for when there is no internet"
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-full bg-gray-50 border border-gray-200 text-xs font-medium text-gray-600 hover:text-red-600 transition-colors cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print or save
-          </button>
-          <button
-            onClick={() => setLowData(!lowData)}
-            aria-pressed={lowData}
-            title="Words first. Each picture loads when you tap it."
-            className={`inline-flex items-center gap-2 px-3 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
-              lowData ? 'bg-red-50 border-red-200 text-red-600' : 'bg-gray-50 border-gray-200 text-gray-600 hover:text-red-600'
-            }`}
-          >
-            <WifiLow className="w-3.5 h-3.5" />
+    <div className={`lesson-print-root ${card}`}>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 border-b border-gray-200 px-5 py-1 sm:px-8">
+        <p className="flex min-h-12 items-center text-base text-gray-600">{readingMinutes} min read</p>
+        <div className="lesson-print-hide flex flex-wrap items-center gap-x-6">
+          {toc.length > 1 && (
+            <button type="button" aria-expanded={tocOpen} onClick={() => setTocOpen(!tocOpen)} className={tool}>On this page</button>
+          )}
+          <button type="button" onClick={() => setLowData(!lowData)} aria-pressed={lowData} title="Words first. Each picture loads when you tap it." className={tool}>
             Low data{lowData ? ': on' : ''}
           </button>
-        {toc.length > 1 && (
-          <button
-            onClick={() => setTocOpen(!tocOpen)}
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-full bg-gray-50 border border-gray-200 text-xs font-medium text-gray-600 hover:text-red-600 transition-colors cursor-pointer"
-          >
-            <List className="w-3.5 h-3.5" />
-            On this page
+          <button type="button" onClick={() => window.print()} title="Print this lesson, or save it as a PDF for when there is no internet" className={tool}>
+            Print or save
           </button>
-        )}
         </div>
       </div>
 
-      {/* Collapsible TOC */}
       {tocOpen && toc.length > 1 && (
-        <nav className="lesson-print-hide mx-5 md:mx-8 mt-3 rounded-xl bg-gray-50 border border-gray-200 p-3">
-          <ul className="space-y-1">
+        <nav aria-label="On this page" className="lesson-print-hide border-b border-gray-200 px-5 py-3 sm:px-8">
+          <ul>
             {toc.map((item) => (
               <li key={item.id} style={{ paddingLeft: `${(item.level - 1) * 12}px` }}>
-                <button
-                  onClick={() => jumpTo(item.id)}
-                  className={`text-left text-sm transition-colors cursor-pointer ${
-                    activeId === item.id
-                      ? 'text-red-600 font-medium'
-                      : 'text-gray-600 hover:text-red-600'
-                  }`}
-                >
-                  {item.text}
-                </button>
+                <button type="button" onClick={() => jumpTo(item.id)} className={`${quietLink} text-left`}>{item.text}</button>
               </li>
             ))}
           </ul>
@@ -203,46 +121,9 @@ export default function LessonReader({
       {/* The article */}
       <div
         ref={articleRef}
-        className="lesson-content px-5 md:px-8 py-6 md:py-8 max-w-3xl mx-auto"
+        className="lesson-content lesson-reading px-5 py-6 sm:px-8 sm:py-8"
         dangerouslySetInnerHTML={{ __html: html }}
       />
-
-      {/* ── End-of-lesson recap: lessons end with a moment, not a scroll-stop ── */}
-      {toc.length >= 2 && (
-        <div className="lesson-print-hide mx-5 md:mx-8 mb-6 md:mb-8 max-w-3xl lg:mx-auto">
-          <div className="relative overflow-hidden bg-gray-50 border border-gray-200 rounded-xl p-5 sm:p-6">
-            <span className="absolute top-0 inset-x-8 h-px bg-gray-200" aria-hidden="true" />
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 bg-red-600 rounded-xl flex items-center justify-center">
-                <GraduationCap className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <p className="text-xs font-medium uppercase tracking-[0.2em] text-red-600">Recap</p>
-                <h3 className="font-medium tracking-tight text-gray-900">What you covered</h3>
-              </div>
-            </div>
-            <ul className="space-y-2 mb-1">
-              {toc.map((item) => (
-                <li key={item.id} className="flex items-start gap-3">
-                  <span className="w-5 h-5 rounded-full bg-green-500 flex items-center justify-center flex-shrink-0 mt-1">
-                    <Check className="w-3 h-3 text-white" />
-                  </span>
-                  <span className="text-sm text-gray-700">{item.text}</span>
-                </li>
-              ))}
-            </ul>
-            {continueHref && (
-              <a
-                href={continueHref}
-                className="relative overflow-hidden mt-4 inline-flex items-center gap-2 px-5 py-3 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full ring-1 ring-red-600/50 transition-all cursor-pointer"
-              >
-                Continue to next lesson
-                <ArrowRight className="w-4 h-4" />
-              </a>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Lightbox */}
       {lightboxSrc && (

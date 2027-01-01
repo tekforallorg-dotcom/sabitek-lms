@@ -8,10 +8,15 @@ import { isModuleQuiz } from '@/lib/lessons/module-quiz'
 import type { SanitizedQuiz } from '@/lib/quizzes/sanitize'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
-import { Button } from '@/components/ui/button'
 import PreviewBanner from '@/components/courses/PreviewBanner'
+import CourseOutline from '@/components/viewer/CourseOutline'
+import LessonFrame from '@/components/viewer/LessonFrame'
 import LessonMedia from '@/components/viewer/LessonMedia'
+import { QuizQuestions } from '@/components/viewer/LessonQuiz'
 import LessonReader from '@/components/viewer/LessonReader'
+import { NextPanel, NextStep, Quiet, sentenceClass } from '@/components/viewer/NextStep'
+import { card, inside } from '@/components/viewer/parts'
+import { quizFacts } from '@/components/viewer/steps'
 
 interface PreviewLesson {
   id: string
@@ -24,6 +29,7 @@ interface PreviewLesson {
   pdf_url: string | null
   powerpoint_url: string | null
   lesson_order: number
+  duration_minutes?: number | null
   module_id: string | null
 }
 
@@ -31,12 +37,12 @@ interface LessonData {
   isInstructor: boolean
   course: { title: string }
   lessons: PreviewLesson[]
-  modules: { id: string; order_index: number }[]
+  modules: { id: string; title?: string; order_index: number }[]
   quiz: SanitizedQuiz | null
 }
 
 /** The lesson's own material, drawn by what the pupil's page draws it with. */
-function Material({ lesson, continueHref }: { lesson: PreviewLesson; continueHref: string | null }) {
+function Material({ lesson }: { lesson: PreviewLesson }) {
   switch (lesson.content_type) {
     case 'youtube':
     case 'video':
@@ -44,37 +50,31 @@ function Material({ lesson, continueHref }: { lesson: PreviewLesson; continueHre
     case 'powerpoint':
       return <LessonMedia key={lesson.id} {...lesson} content_type={lesson.content_type} />
     default:
-      return <LessonReader content={lesson.content || ''} continueHref={continueHref} />
+      return <LessonReader content={lesson.content || ''} />
   }
 }
 
 function QuizPreview({ quiz }: { quiz: SanitizedQuiz }) {
+  const [chosen, setChosen] = useState<Record<string, number>>({})
   return (
-    <section className="rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
-      <h2 className="text-lg font-medium text-gray-900">{quiz.title}</h2>
-      <p className="mt-1 text-sm text-gray-600">
-        Pupils need {quiz.pass_percentage}% to pass. They send their answers and get their score at once. Here the
-        answers are not sent.
+    <section className={`${card} ${inside} mt-6`}>
+      <h2 className={sentenceClass}>{quiz.title || 'Quiz'}</h2>
+      <p className="mt-3 text-pretty text-lg text-gray-600">{quizFacts(quiz)}</p>
+      <div className="mt-8">
+        <QuizQuestions questions={quiz.questions} chosen={chosen} onChoose={(id, option) => setChosen((before) => ({ ...before, [id]: option }))} />
+      </div>
+      <p className="mt-8 border-t border-gray-200 pt-6 text-pretty text-base text-gray-600">
+        Learners send their answers here and get their result at once. In this preview nothing is sent.
       </p>
-      {quiz.questions.map((question, index) => (
-        <fieldset key={question.id} className="mt-5">
-          <legend className="text-base font-medium text-gray-900">
-            {index + 1}. {question.question}
-          </legend>
-          {question.options?.map((option, at) => (
-            <label key={at} className="mt-2 flex min-h-11 items-center gap-3 rounded-lg border border-gray-200 px-3 py-2 text-sm">
-              <input type="radio" name={question.id} className="text-red-600 focus:ring-red-500" />
-              {option}
-            </label>
-          ))}
-        </fieldset>
-      ))}
     </section>
   )
 }
 
+const NONE: ReadonlySet<string> = new Set()
+const NO_LOCKS = new Map()
+
 /**
- * One lesson as the class will see it, for the teacher whose course it is. It is
+ * One lesson as the learners will see it, for the instructor whose course it is. It is
  * fed by the lesson page's own loader, and only reads: there is no button here
  * that records progress, an attempt or a note.
  */
@@ -85,6 +85,8 @@ export default function LessonPreviewPage() {
   const userId = user?.id
   const [data, setData] = useState<LessonData | null>(null)
   const [failed, setFailed] = useState(false)
+  // Modules folded or opened by hand. The one of this lesson is open.
+  const [folds, setFolds] = useState<Record<string, boolean>>({})
 
   const load = useCallback(async () => {
     setFailed(false)
@@ -112,46 +114,54 @@ export default function LessonPreviewPage() {
   const lesson = sequence[at]
   if (!data || !lesson) return <SabiPageLoader text="Loading lesson..." />
 
-  const hrefOf = (one: PreviewLesson | undefined) => (one ? `/courses/${params.slug}/preview/${one.slug}` : null)
-  const [before, after] = [hrefOf(sequence[at - 1]), hrefOf(sequence[at + 1])]
-  const plain = 'rounded-full bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+  const open = (one: PreviewLesson) => router.push(`/courses/${params.slug}/preview/${one.slug}`)
+  const [before, after] = [sequence[at - 1], sequence[at + 1]]
+  const all = `/courses/${params.slug}?preview=1`
+  const isOpen = (id: string) => folds[id] ?? id === lesson.module_id
+  const file = !isModuleQuiz(lesson) && !!lesson.content_type && lesson.content_type !== 'text'
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <PreviewBanner slug={params.slug} />
-      <div className="mx-auto max-w-4xl space-y-5 px-4 py-6">
-        <div>
-          <Button variant="outline" className={plain} onClick={() => router.push(`/courses/${params.slug}?preview=1`)}>
-            All lessons
-          </Button>
-          <p className="mt-4 text-sm text-gray-500">{data.course.title}</p>
-          <h1 className="text-2xl font-medium tracking-tight text-gray-900">
-            {isModuleQuiz(lesson) ? lesson.title : `Lesson ${at + 1}: ${lesson.title}`}
-          </h1>
-        </div>
-        {isModuleQuiz(lesson) ? (
-          !data.quiz && (
-            <p className="rounded-xl border border-gray-200 bg-white p-6 text-center text-base text-gray-600">
-              This quiz has no questions yet.
-            </p>
-          )
-        ) : (
-          <Material lesson={lesson} continueHref={after} />
-        )}
-        {data.quiz && <QuizPreview key={data.quiz.id} quiz={data.quiz} />}
-        <div className="flex justify-between gap-3">
-          <Button variant="outline" className={plain} disabled={!before} onClick={() => before && router.push(before)}>
-            Previous
-          </Button>
-          <Button
-            className="rounded-full bg-red-600 font-medium text-white hover:bg-red-700"
-            disabled={!after}
-            onClick={() => after && router.push(after)}
-          >
-            Next
-          </Button>
-        </div>
-      </div>
-    </div>
+    <LessonFrame
+      back={all}
+      banner={<PreviewBanner slug={params.slug} />}
+      place={[`Lesson ${at + 1} of ${sequence.length}`, file && lesson.duration_minutes ? `${lesson.duration_minutes} min` : null].filter(Boolean).join(' · ')}
+      title={lesson.title}
+      count={`0 of ${sequence.length} finished`}
+      outline={(picked) => (
+        <CourseOutline
+          lessons={sequence}
+          modules={data.modules}
+          done={NONE}
+          locks={NO_LOCKS}
+          here={lesson.id}
+          expanded={new Set(data.modules.map(({ id }) => id).filter(isOpen))}
+          onToggle={(id) => setFolds({ ...folds, [id]: !isOpen(id) })}
+          onOpen={(one) => {
+            picked()
+            if (one.id !== lesson.id) open(one)
+          }}
+        />
+      )}
+    >
+      {isModuleQuiz(lesson) ? (
+        !data.quiz && <p className={`${card} ${inside} text-lg text-gray-900`}>This quiz has no questions yet.</p>
+      ) : (
+        <Material lesson={lesson} />
+      )}
+      {data.quiz && <QuizPreview key={data.quiz.id} quiz={data.quiz} />}
+      <NextPanel stage={lesson.id}>
+        <NextStep
+          step={
+            after
+              ? { act: 'next', sentence: 'See the next lesson?', support: `Next: ${after.title}`, button: 'Next lesson' }
+              : { act: 'back', sentence: 'This is the last lesson.', button: 'Back to course' }
+          }
+          onAct={() => (after ? open(after) : router.push(all))}
+          certificateHref={all}
+        >
+          {before && <Quiet onClick={() => open(before)}>Previous lesson</Quiet>}
+        </NextStep>
+      </NextPanel>
+    </LessonFrame>
   )
 }
