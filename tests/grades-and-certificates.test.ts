@@ -38,11 +38,11 @@ let meanwhile: ((method: string, table: string, body: Row) => void) | null
 
 const question = (n: number) => ({ id: `q${n}`, question: `Question ${n}?`, options: ['a', 'b'], correct_answer: 1, explanation: `Because ${n}` })
 const quiz = (n: number, lesson: string, pass: number | null, questions = [question(1), question(2)]) => ({
-  id: id(40 + n), lesson_id: lesson, title: `Quiz ${n}`, pass_percentage: pass, time_limit_minutes: null, questions, created_at: String(n),
+  id: id(40 + n), lesson_id: lesson, title: `Quiz ${n}`, pass_percentage: pass, time_limit_minutes: null, questions, created_at: `2026-01-0${n}T00:00:00Z`, updated_at: `2026-01-0${n}T00:00:00Z`,
 })
 let nextAttempt = 500
 const attempt = (lesson: string, score: number, passed: boolean, user = PUPIL) => ({
-  id: id(nextAttempt++), user_id: user, lesson_id: lesson, course_id: COURSE, score_percentage: score, passed,
+  id: id(nextAttempt++), user_id: user, lesson_id: lesson, course_id: COURSE, score_percentage: score, passed, created_at: '2026-11-01T00:00:00Z',
 })
 const done = (lesson: string, user = PUPIL, course = COURSE) => ({
   id: id(nextAttempt++), user_id: user, lesson_id: lesson, course_id: course, completed_at: '2026-12-01',
@@ -530,11 +530,17 @@ describe('a pass is of the quiz as it is now', () => {
   it('correcting or adding a question keeps it; another quiz in its place does not', async () => {
     const { isPassOf } = await import('@/lib/quizzes/passes.server')
     const answered = ['a', 'b', 'c'].map((question_id) => ({ question_id, is_correct: true }))
-    expect(isPassOf(new Set(['a', 'b', 'c']), answered)).toBe(true)
-    expect(isPassOf(new Set(['a', 'b', 'c', 'd']), answered)).toBe(true)
-    expect(isPassOf(new Set(['x', 'y', 'z']), answered)).toBe(false)
-    expect(isPassOf(new Set(['a', 'x', 'y', 'z']), answered)).toBe(false)
-    // Older attempts that do not say what they answered are taken at their word.
-    expect([isPassOf(new Set(['a']), null), isPassOf(new Set(['a']), [{ is_correct: true }]), isPassOf(undefined, answered)]).toEqual([true, true, true])
+    const quiz = (...ids: string[]) => ({ ids: new Set(ids), changedAt: '2026-06-01T00:00:00Z' })
+    const [BEFORE, AFTER] = ['2026-05-01T00:00:00Z', '2026-07-01T00:00:00Z']
+    expect(isPassOf(quiz('a', 'b', 'c'), answered, BEFORE)).toBe(true)
+    expect(isPassOf(quiz('a', 'b', 'c', 'd'), answered, BEFORE)).toBe(true)
+    expect(isPassOf(quiz('x', 'y', 'z'), answered, AFTER)).toBe(false)
+    expect(isPassOf(quiz('a', 'x', 'y', 'z'), answered, AFTER)).toBe(false)
+    // Questions that cannot be told apart: it counts if the quiz has not been changed since.
+    const nameless = { ids: null, changedAt: '2026-06-01T00:00:00Z' }
+    const positional = [{ question_id: 'q-0', is_correct: true }]
+    expect([isPassOf(nameless, positional, AFTER), isPassOf(nameless, positional, BEFORE)]).toEqual([true, false])
+    expect([isPassOf(quiz('a'), null, AFTER), isPassOf(quiz('a'), [{ is_correct: true }], BEFORE)]).toEqual([true, false])
+    expect(isPassOf(undefined, answered, BEFORE)).toBe(true)
   })
 })

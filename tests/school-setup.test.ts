@@ -208,11 +208,16 @@ describe('approving a school', () => {
     await run(`insert into institutions (id, name, slug, created_by) values ($1, 'Hilltop School', 'hilltop-school', $2)`, [id(60), BOSS])
     // It may be the same one: nothing is made until a person says it is not, however often it is tried.
     for (const action of ['approve', 'finish_setup', 'finish_setup']) {
-      expect(await act(action)).toMatchObject({ provisioned: false, similar: 'Hilltop School' })
+      expect(await act(action)).toMatchObject({ provisioned: false, similar: [{ id: id(60), name: 'Hilltop School' }] })
     }
     expect(await schools()).toHaveLength(1)
-    await act('finish_setup', { separate_school: true })
-    expect((await schools()).map((s) => s.slug)).toEqual(['hilltop-school', 'hilltop-school-1'])
+    // A yes covers what was shown. One that appears meanwhile is shown as well.
+    await run(`insert into institutions (id, name, slug, created_by, contact_email) values ($1, 'Hilltop Annex', 'hilltop-annex', $2, 'head@hilltop.test')`, [id(61), BOSS])
+    const again = await act('finish_setup', { separate_from: [id(60)] })
+    expect(again.similar.map((school: { name: string }) => school.name).sort()).toEqual(['Hilltop Annex', 'Hilltop School'])
+    expect(await schools()).toHaveLength(2)
+    await act('finish_setup', { separate_from: [id(60), id(61)] })
+    expect((await schools()).map((s) => s.slug)).toEqual(['hilltop-annex', 'hilltop-school', 'hilltop-school-1'])
   })
 
   it('not for a closed account, and it says what to do', async () => {

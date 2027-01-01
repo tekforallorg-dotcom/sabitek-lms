@@ -60,8 +60,8 @@ interface Application {
 }
 
 type Setup =
-  /** `similar`: a school that may be this one already. A person says whether it is. */
-  | { ok: false; error: string; similar?: string }
+  /** `similar`: schools that may be this one already. A person says whether one is. */
+  | { ok: false; error: string; similar?: { id: string; name: string }[] }
   /** `userId`: the applicant, or null when somebody else runs the school by now. */
   | { ok: true; institutionId: string; userId: string | null }
 
@@ -78,7 +78,7 @@ const failed = (error: string) => ({ ok: false as const, error })
  *   2. Find or create the school, under the application's own id
  *   3. Give that account its place as the admin
  */
-async function setUpSchool(application: Application, separate: boolean): Promise<Setup> {
+async function setUpSchool(application: Application, notThese: string[]): Promise<Setup> {
   const email = application.email.toLowerCase()
 
   // A school sign-in name is a pupil's, with no mailbox: it cannot own an organisation.
@@ -114,10 +114,12 @@ async function setUpSchool(application: Application, separate: boolean): Promise
   }
   // Before anything is made for them: an earlier release may have made the school
   // without writing that down, or somebody applied twice. Which one it is, is not guessed.
-  if (!school && !separate) {
-    const similar = await schoolLike(application, email, userId)
-    if (similar) {
-      return { ...failed(`There is already a school called ${similar}, which may be this one. Nothing was made.`), similar }
+  if (!school) {
+    const similar = await schoolsLike(application, email, userId)
+    // A yes is for the schools that were shown, not for one that has appeared since.
+    if (similar.some(({ id }) => !notThese.includes(id))) {
+      const names = similar.map(({ name }) => name).join(', ')
+      return { ...failed(`There is already a school called ${names}, which may be this one. Nothing was made.`), similar }
     }
   }
   if (!userId) {
@@ -238,8 +240,8 @@ async function problemWith(userId: string, application: Application, email: stri
   return notMade ? 'Their account could not be made.' : null
 }
 
-/** A school that no application is linked to, of this applicant or of this name. */
-async function schoolLike(application: Application, email: string, userId: string | null): Promise<string | null> {
+/** Every school that no application is linked to, of this applicant or of this name. */
+async function schoolsLike(application: Application, email: string, userId: string | null): Promise<{ id: string; name: string }[]> {
   const schools = () => supabaseAdmin.from('institutions').select('id, name')
   const name = application.organisation_name.trim().replace(/[\\%_]/g, '\\$&')
   const answers = await Promise.all([
@@ -251,14 +253,14 @@ async function schoolLike(application: Application, email: string, userId: strin
     if (error) throw new Error(error.message)
     return data
   })
-  if (found.length === 0) return null
+  if (found.length === 0) return []
   const { data: linked, error } = await supabaseAdmin
     .from('institution_applications')
     .select('institution_id')
     .in('institution_id', found.map((school) => school.id))
   if (error) throw new Error(error.message)
   const taken = new Set(linked.map((other) => other.institution_id))
-  return found.find((school) => !taken.has(school.id))?.name ?? null
+  return [...new Map(found.filter((school) => !taken.has(school.id)).map((school) => [school.id, school])).values()]
 }
 
 async function createSchool(application: Application, userId: string, email: string): Promise<string | null> {
@@ -328,9 +330,9 @@ async function sendWelcome(application: Application, userId: string): Promise<bo
 }
 
 /** Set the school up (again) and, when it is ready, write to its admin. */
-async function setUpAndTell(application: Application, { again = false, separate = false } = {}) {
+async function setUpAndTell(application: Application, { again = false, notThese = [] as string[] } = {}) {
   const school = application.organisation_name
-  const setup = await setUpSchool(application, separate).catch((error): Setup => {
+  const setup = await setUpSchool(application, notThese).catch((error): Setup => {
     console.error('Setting up the school stopped:', error)
     return { ok: false, error: 'Something did not answer.' }
   })
@@ -446,7 +448,7 @@ export async function PATCH(
     if (action === 'finish_setup' || action === 'send_welcome') {
       if (app.status !== 'approved') return ApiErrors.conflict('This application has not been approved.')
       if (action === 'finish_setup') {
-        const result = await setUpAndTell(app, { again: true, separate: validation.data.separate_school === true })
+        const result = await setUpAndTell(app, { again: true, notThese: validation.data.separate_from })
         await audit(action, { institution_id: app.institution_id }, { institution_id: result.institution_id, ready: result.provisioned })
         return apiSuccess(result)
       }
