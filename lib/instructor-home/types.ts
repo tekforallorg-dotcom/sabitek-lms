@@ -109,3 +109,47 @@ export interface Inbox {
   /** There are more than were asked for. */
   more: boolean
 }
+
+/** One learner on the course results page: where they stand, and since when. */
+export interface ResultsLearner extends HomeLearner {
+  joinedAt: string | null
+  /** When they last finished a lesson of this course; null when they never have. */
+  lastFinished: string | null
+}
+
+export interface QuestionResult {
+  /** Its place in the quiz, from 1. */
+  number: number
+  text: string
+  /** Learners whose first try has an answer to it. */
+  answered: number
+  /** Ids of the learners whose first answer to it was wrong. */
+  missed: string[]
+}
+
+/** One lesson's quiz. Everything is counted by learner, never by try. */
+export interface QuizResult {
+  lesson: { id: string; title: string; number: number }
+  /** Learners who have tried it. */
+  tried: number
+  passedFirst: number
+  /** Passed by now, the first time or later. */
+  passed: number
+  /** When the quiz was last saved. */
+  changedAt: string | null
+  /**
+   * How many learners' first tries the questions are counted from: only those
+   * made since the quiz was last saved (see lib/instructor-home/results.ts).
+   */
+  firstTries: number
+  questions: QuestionResult[]
+}
+
+export interface CourseResults {
+  course: HomeCourse
+  words: HomeSelected['words']
+  lessons: HomeLesson[]
+  learners: ResultsLearner[]
+  /** The quizzes that have questions, in the order of the lessons. */
+  quizzes: QuizResult[]
+}

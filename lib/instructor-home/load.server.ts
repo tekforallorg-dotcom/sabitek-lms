@@ -53,7 +53,7 @@ const ROWS_AT_ONCE = 1_000
 const COURSE_COLUMNS =
   'id, title, slug, status, created_at, cover_image_url, instructor_id, institution_id, lessons(count), course_enrollments(count)'
 
-interface CourseRow {
+export interface CourseRow {
   id: string
   title: string
   slug: string
@@ -116,11 +116,25 @@ async function courseFor(viewer: Viewer, courseId: string): Promise<CourseRow> {
   const course = must(
     await supabaseAdmin.from('courses').select(COURSE_COLUMNS).eq('id', courseId).maybeSingle()
   ) as unknown as CourseRow | null
+  return ownOnly(viewer, course)
+}
+
+function ownOnly(viewer: Viewer, course: CourseRow | null): CourseRow {
   if (!course) throw new HomeError('Course not found', 404)
   if (course.instructor_id !== viewer.userId) {
     throw new HomeError('Not your course', 403, COURSE_REFUSED)
   }
   return course
+}
+
+/** The same by the course's address, which no two courses share. */
+export async function courseBySlug(viewer: Viewer, slug: string): Promise<CourseRow> {
+  return ownOnly(
+    viewer,
+    must(
+      await supabaseAdmin.from('courses').select(COURSE_COLUMNS).eq('slug', slug).maybeSingle()
+    ) as unknown as CourseRow | null
+  )
 }
 
 /** Newest first. */
@@ -132,7 +146,7 @@ async function coursesOf(viewer: Viewer): Promise<CourseRow[]> {
 }
 
 /** Everybody who is a learner on one course. The register, and nothing outside it, is about these people. */
-const enrolmentsOf = (course: CourseRow) =>
+export const enrolmentsOf = (course: CourseRow) =>
   readAll((options) =>
     supabaseAdmin
       .from('course_enrollments')
@@ -297,7 +311,7 @@ async function wordsFor(institutionId: string | null): Promise<{ one: string; ma
  * and rows whose lesson is not one of this course's are dropped as they are
  * sorted (the two columns are separate in the database and can disagree).
  */
-async function readCourse(row: CourseRow): Promise<HomeSelected> {
+export async function readCourse(row: CourseRow): Promise<HomeSelected> {
   const [lessonRows, moduleRows, quizRows, enrolments, words, questions, completions, attempts] = await Promise.all([
     readAll((options) =>
       supabaseAdmin.from('lessons').select('id, title, lesson_order, module_id', options).eq('course_id', row.id)
