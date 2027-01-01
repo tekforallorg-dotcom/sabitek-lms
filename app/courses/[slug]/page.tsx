@@ -3,14 +3,16 @@ import { useState, useEffect, useRef } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import Image from 'next/image'
+import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import PreviewBanner from '@/components/courses/PreviewBanner'
 import CourseOutline from '@/components/viewer/CourseOutline'
-import { card, LessonLine, MessageBox, Notice, quietLink, wideButton, type Message } from '@/components/viewer/parts'
+import { actionRow, card, LessonLine, MessageBox, Notice, quietLink, wideButton, type Message } from '@/components/viewer/parts'
 import { courseStep, lockedSentence } from '@/components/viewer/steps'
 import { Title } from '@/adaptive/ui/parts'
+import { signInPath } from '@/lib/post-auth-redirect'
 import { resolveImage } from '@/lib/image-loader'
 import { askServer } from '@/lib/ask-server'
 import { buildLessonSequence, computeLockMap, lessonToContinue, type LockInfo } from '@/lib/lesson-gating'
@@ -68,7 +70,13 @@ interface CourseAccessResult {
 const NONE: ReadonlySet<string> = new Set()
 const NO_LOCKS: ReadonlyMap<string, LockInfo> = new Map()
 
-export default function CourseDetailPage() {
+/** Each person has a page of their own: nothing of the last one is left on it. */
+export default function CoursePage() {
+  const { user } = useAuth()
+  return <CourseDetail key={user?.id ?? 'nobody'} />
+}
+
+function CourseDetail() {
   const params = useParams()
   const router = useRouter()
   const wantsPreview = useSearchParams().get('preview') === '1'
@@ -84,6 +92,12 @@ export default function CourseDetailPage() {
   const [isEnrolled, setIsEnrolled] = useState(false)
   const [loading, setLoading] = useState(true)
   const [enrolling, setEnrolling] = useState(false)
+  /** Enrolled, and the server lets them go on. */
+  const [mayGoOn, setMayGoOn] = useState(true)
+  /** Lessons that are done and whose quiz is not passed. */
+  const [quizzesLeft, setQuizzesLeft] = useState<ReadonlySet<string>>(NONE)
+  /** The certificate they have for this course already. */
+  const [certificateId, setCertificateId] = useState<string | null>(null)
   const [accessResult, setAccessResult] = useState<CourseAccessResult | null>(null)
   const [finishingCourse, setFinishingCourse] = useState(false)
   const [showCongratsModal, setShowCongratsModal] = useState(false)
@@ -114,6 +128,16 @@ export default function CourseDetailPage() {
 
   // Only the latest request counts: an older one may be about another course.
   const latest = useRef(0)
+  // Nor does one that comes back after the page was left, or after somebody else
+  // signed in.
+  const left = useRef(false)
+  useEffect(() => {
+    left.current = false
+    return () => {
+      left.current = true
+      latest.current++
+    }
+  }, [])
   const fetchCourseData = async () => {
     const mine = ++latest.current
     try {
@@ -137,6 +161,24 @@ export default function CourseDetailPage() {
       const data = answer.data
 
       const courseData = data.course
+
+      // Somebody who was enrolled once and has no place now: only the server
+      // knows if they may go on (a cohort that is over still counts), and it says
+      // so by what it hands out of a lesson.
+      let open = true
+      if (user && data.isEnrolled && data.accessResult?.accessType === 'none' && courseData.instructor_id !== user.id) {
+        // The first is never locked behind another.
+        const asked = buildLessonSequence<Lesson>(data.lessons || [], data.modules || [])[0]
+        if (asked) {
+          const lesson = await askServer<{ lessons: { id: string }[] }>(
+            `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(asked.slug)}`
+          )
+          if (mine !== latest.current) return
+          if (lesson.kind === 'failed') return setFailed(true)
+          open = lesson.kind === 'ok' && lesson.data.lessons.some((one) => 'content' in one)
+        }
+      }
+      setMayGoOn(open)
       setCourse(courseData)
 
       const lessonsData = data.lessons || []
@@ -166,8 +208,11 @@ export default function CourseDetailPage() {
         new Set<string>(data.passedLessonIds || [])
       )
       setNextLesson(next)
-      const open = next?.module_id || enrichedModules[0]?.id
-      if (open) setExpandedModules(new Set([open]))
+      const openModule = next?.module_id || enrichedModules[0]?.id
+      if (openModule) setExpandedModules(new Set([openModule]))
+      const passed = new Set<string>(data.passedLessonIds || [])
+      const doneIds = new Set<string>(data.completedLessonIds || [])
+      setQuizzesLeft(new Set<string>((data.quizLessonIds || []).filter((id: string) => doneIds.has(id) && !passed.has(id))))
 
       setIsEnrolled(!!data.isEnrolled)
       if (data.accessResult) {
@@ -210,6 +255,23 @@ export default function CourseDetailPage() {
     }
   }
 
+  // One they have stays theirs, whatever has been added to the course since.
+  const courseId = course?.id
+  const hasDone = doneLessons.size > 0
+  useEffect(() => {
+    if (!user || !courseId || !hasDone) return
+    let gone = false
+    supabase
+      .from('certificates')
+      .select('id')
+      .eq('user_id', user.id)
+      .eq('course_id', courseId)
+      .maybeSingle()
+      // Not read: the button asks for it instead, and Certificates has it too.
+      .then(({ data }) => { if (!gone) setCertificateId(data?.id ?? null) })
+    return () => { gone = true }
+  }, [user, courseId, hasDone])
+
   const toggleModule = (moduleId: string) => {
     setExpandedModules((prev) => {
       const next = new Set(prev)
@@ -247,6 +309,7 @@ export default function CourseDetailPage() {
 
       if (error) throw error
 
+      if (left.current) return
       setIsEnrolled(true)
       toast.success('You are enrolled. You can start now.')
     } catch (error: unknown) {
@@ -271,7 +334,9 @@ export default function CourseDetailPage() {
       // quiz scores with the service role, so certificates cannot be minted
       // or graded from the browser.
       const { data: { session } } = await supabase.auth.getSession()
-      if (!session) {
+      // Never one person's certificate asked for as another.
+      if (left.current) return
+      if (session?.user.id !== user.id) {
         showModal('Error', 'Your session has expired. Please sign in again.', 'error')
         return
       }
@@ -371,6 +436,7 @@ export default function CourseDetailPage() {
     const answer = (sentence: string, label: string, path: string | null) =>
       showModal(sentence, '', 'info', path ? [{ label, onClick: () => { closeModal(); router.push(path) }, variant: 'primary' }, close] : undefined)
 
+    if (access === 'closed') return answer(lead.sentence, '', null)
     if (isSequenceLocked) {
       const first = accessResult?.blocking
       return answer(lead.sentence, 'Go to that course', first ? `/courses/${first.slug}` : null)
@@ -387,6 +453,9 @@ export default function CourseDetailPage() {
     router.push(`/courses/${params.slug}/${preview ? 'preview' : 'lessons'}/${lesson.slug}`)
   }
 
+  const own = !!user && course?.instructor_id === user.id
+  // Not enrolled: whether the database would take it (can_self_enroll has the same rule).
+  const access = preview || (isEnrolled ? mayGoOn || own : accessResult?.hasAccess !== false || isSequenceLocked) ? 'open' : user ? 'closed' : 'unknown'
   const finished = lessons.filter((lesson) => completedLessons.has(lesson.id)).length
   const through = isCohortSponsored && accessResult?.cohort ? [accessResult.cohort.programName, accessResult.cohort.name].filter(Boolean).join(', ') : null
   const lead = courseStep({
@@ -394,6 +463,9 @@ export default function CourseDetailPage() {
     total: lessons.length,
     next: continueWith ? { title: continueWith.title, onlyQuiz: completedLessons.has(continueWith.id) } : null,
     inside: showLessons,
+    access,
+    own,
+    quizzesLeft: preview ? 0 : quizzesLeft.size,
     behind: isSequenceLocked ? { title: accessResult?.blocking?.title ?? null } : null,
     through,
   })
@@ -406,10 +478,17 @@ export default function CourseDetailPage() {
         return continueWith && openLesson(continueWith, false)
       case 'enroll':
         return handleEnroll()
+      case 'sign-in':
+        return router.push(signInPath(`/courses/${params.slug}`))
+      case 'own':
+        return router.push(`/courses/${params.slug}?preview=1`)
+      case 'home':
+        return router.push('/dashboard')
       case 'certificate':
         return handleFinishCourse()
     }
   }
+  const viewCertificate = () => router.push(`/certificates/${certificateId}`)
   const busy = enrolling ? 'Enrolling...' : finishingCourse ? 'Checking your lessons...' : null
 
   if (loading || authLoading) {
@@ -427,7 +506,7 @@ export default function CourseDetailPage() {
   }
 
   if (!course) {
-    return <Notice title="Course not found" text="It may have been taken away, or the link is not right." button="Browse courses" onPress={() => router.push('/courses')} />
+    return <Notice title="Course not found" text="The link may not be right, or the course is only for the members of a cohort. If it is yours, ask the organisation that gave it to you." button="See your courses" onPress={() => router.push(user ? '/dashboard' : '/auth/login')} />
   }
 
   const cover = course.cover_image_url && !coverBroken ? resolveImage(course.cover_image_url) : null
@@ -458,15 +537,15 @@ export default function CourseDetailPage() {
             <h2 className="text-balance break-words text-2xl font-medium leading-tight tracking-tight text-gray-900 sm:text-4xl">{lead.sentence}</h2>
             {showLessons && !isSequenceLocked && <div className="mt-5"><LessonLine done={finished} total={lessons.length} /></div>}
             {lead.support && <p className="mt-4 text-pretty break-words text-lg text-gray-600">{lead.support}</p>}
-            {lead.act && (
-              <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div className={`${actionRow} mt-6`}>
+              {lead.act === 'certificate' && certificateId ? (
+                <button type="button" onClick={viewCertificate} className={wideButton}>View certificate</button>
+              ) : (
                 <button type="button" onClick={doLead} disabled={!!busy} className={wideButton}>{busy ?? lead.button}</button>
-                {/* Only a quiz added since is left, and the certificate may be there already. */}
-                {lead.act === 'lesson' && finished === lessons.length && finished > 0 && (
-                  <button type="button" onClick={handleFinishCourse} disabled={finishingCourse} className={quietLink}>Get certificate</button>
-                )}
-              </div>
-            )}
+              )}
+              {certificateId && lead.act !== 'certificate' && <button type="button" onClick={viewCertificate} className={quietLink}>View certificate</button>}
+              {lead.help && <Link href="/support" className={quietLink}>Get help</Link>}
+            </div>
           </div>
           {cover && (
             // Not on a phone: the button comes first there, and the picture costs data.
@@ -487,8 +566,9 @@ export default function CourseDetailPage() {
                     modules={modules}
                     done={completedLessons}
                     locks={preview ? NO_LOCKS : lockMap}
-                    allLocked={isSequenceLocked}
-                    here={continueWith?.id}
+                    allLocked={isSequenceLocked || access === 'closed'}
+                    quizzesLeft={preview ? NONE : quizzesLeft}
+                    here={access === 'closed' ? null : continueWith?.id}
                     hereSays={finished > 0 ? 'Continue' : 'Start'}
                     expanded={expandedModules}
                     onToggle={toggleModule}

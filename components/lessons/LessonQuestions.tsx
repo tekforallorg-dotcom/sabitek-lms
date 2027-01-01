@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/hooks/useAuth'
 import { toast } from '@/components/ui/toast'
@@ -63,6 +63,13 @@ export default function LessonQuestions({ lessonId, courseId }: LessonQuestionsP
     fetchQuestions()
   }, [fetchQuestions])
 
+  // The next person on this computer is not told about this one's question.
+  const here = useRef(false)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false }
+  }, [])
+
   const handleAsk = async () => {
     const trimmed = question.trim()
     if (trimmed.length < 5 || !user) return
@@ -75,11 +82,12 @@ export default function LessonQuestions({ lessonId, courseId }: LessonQuestionsP
         question: trimmed,
       })
       if (error) throw error
+      if (!here.current) return
       toast.success('Question sent to your instructor')
       setQuestion('')
       await fetchQuestions()
     } catch {
-      toast.error('Could not send. Try again.')
+      if (here.current) toast.error('Could not send. Try again.')
     } finally {
       setSending(false)
     }

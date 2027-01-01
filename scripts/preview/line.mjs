@@ -31,7 +31,7 @@ const step = (ok, what, more = '') => {
 
 try {
   const people = await (await fetch(`${DB}/preview/people`)).json()
-  const [course] = await read('courses?select=id,slug&title=eq.Working with language AI')
+  const [course] = await read('courses?select=id,slug&title=eq.AI for Beginners: Understanding Artificial Intelligence')
   const lessonCalled = async (title) => (await read(`lessons?select=id,slug,title&course_id=eq.${course.id}`)).find((one) => one.title === title)
 
   let target

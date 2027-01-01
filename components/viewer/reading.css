@@ -37,13 +37,6 @@
 .lesson-content.lesson-reading mark {
   border-radius: 0;
 }
-/* Tailwind takes the dots and numbers off every list. */
-.lesson-content.lesson-reading ul {
-  list-style: disc;
-}
-.lesson-content.lesson-reading ol {
-  list-style: decimal;
-}
 .lesson-content.lesson-reading blockquote {
   border-left: 1px solid #dc2626;
   font-family: var(--font-serif), ui-serif, Georgia, serif;
@@ -112,4 +105,8 @@
 .lesson-content.lesson-reading a.lesson-cta:hover {
   background: #b91c1c;
   transform: none;
+}
+/* A heading that is jumped to lands under the header and the line that says where they are. */
+.lesson-content.lesson-reading :is(h1, h2, h3) {
+  scroll-margin-top: 9rem;
 }

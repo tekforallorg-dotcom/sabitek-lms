@@ -28,8 +28,8 @@ const slugOf = (title) => {
   const { id, slug } = MADE_UP.courses.find((course) => course.title === title)
   return { slug, lessons: MADE_UP.lessons.filter((lesson) => lesson.course_id === id).map((lesson) => lesson.slug) }
 }
-const LEARN = `/courses/${slugOf('Working with language AI').slug}`
-const LEARN_LESSON = (n) => slugOf('Working with language AI').lessons[n]
+const LEARN = `/courses/${slugOf('AI for Beginners: Understanding Artificial Intelligence').slug}`
+const LEARN_LESSON = (n) => slugOf('AI for Beginners: Understanding Artificial Intelligence').lessons[n]
 
 /** name, instructor, size, then optionally: path, steps to run, full page */
 const SHOTS = [
@@ -115,6 +115,11 @@ const SHOTS = [
       at('quiz-missing', 'at3', 3, { steps: [...quiz, answers(1, 1), press('Submit answers')], full: false }),
       at('quiz-offline', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 0, 1), `(() => { const real = window.fetch; window.fetch = async (...a) => { if (String(a[0]).includes('/grade')) throw new TypeError('Failed to fetch'); return real(...a) } })()`, press('Submit answers'), wait(1000)], full: false }),
       at('quiz-failed', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 1, 0), press('Submit answers'), wait(2500)] }),
+      at('quiz-late', 'lateQuiz', null), at('quiz-late-lesson', 'lateQuiz', 12), at('empty', 'lateQuiz', 8, { full: false }),
+      at('long', 'lateQuiz', 7, { full: false, steps: [`window.scrollTo(0, 1500)`, wait(300)] }), at('long-open', 'lateQuiz', 7, { full: false, steps: [`window.scrollTo(0, 1500)`, wait(300), press('On this page. You are at')] }),
+      [`learn-paid-${size[0]}`, 'newsolo', size, { path: `/courses/${slugOf('Writing with care').slug}`, full: true }],
+      [`learn-ended-${size[0]}`, 'ended', size, { path: `/courses/${slugOf('Writing with care').slug}`, full: true }],
+      [`learn-ended-lesson-${size[0]}`, 'ended', size, { path: `/courses/${slugOf('Writing with care').slug}/lessons/${slugOf('Writing with care').lessons[0]}` }],
       at('last', 'at12', 12), at('finished', 'at13', 12), at('not-in', 'newsolo', 0), at('folds', 'at0', 0, { steps: [press('My notes'), press('Ask your instructor'), press('Summary of'), press('Ask AI')] }),
       at('locked-tap', 'at3', 3, { steps: [...(size[0] < 700 ? [press('Lessons')] : []), press('Working with text'), press('Finding names')], full: false }),
       at('preview', 'guide', 3, { path: `${LEARN}/preview/${LEARN_LESSON(3)}` }),

@@ -13,14 +13,21 @@ export const plainButton =
   'inline-flex min-h-12 w-full items-center justify-center rounded-full border border-gray-300 bg-white px-6 text-base font-medium text-gray-900 transition-colors hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-50 cursor-pointer sm:w-auto'
 export const quietLink = `${plainLink} min-h-12`
 
+/**
+ * A main button with its quiet links. On a phone the SabiBot button floats over
+ * the right-hand edge, so nothing that has to be pressed reaches under it.
+ */
+export const actionRow = 'flex flex-wrap items-center gap-x-6 gap-y-2 pe-12 sm:pe-0'
+
 /** In place of the page: what is the matter, and the one thing to do. */
-export function Notice({ title, text, button, onPress, alert = false }: { title: string; text?: string; button: string; onPress: () => void; alert?: boolean }) {
+export function Notice({ title, text, button, onPress, alert = false, children }: { title: string; text?: string; button: string; onPress: () => void; alert?: boolean; /** A quiet link under the button. */ children?: ReactNode }) {
   return (
     <div className="min-h-screen bg-gray-50">
       <div role={alert ? 'alert' : undefined} className="mx-auto flex min-h-[70vh] max-w-xl flex-col items-center justify-center px-4 text-center">
         <h1 className="text-balance break-words text-2xl font-medium leading-tight tracking-tight text-gray-900 sm:text-3xl">{title}</h1>
         {text && <p className="mt-3 text-pretty text-lg text-gray-600">{text}</p>}
         <button type="button" onClick={onPress} className={`${mainButton} mt-6`}>{button}</button>
+        {children}
       </div>
     </div>
   )

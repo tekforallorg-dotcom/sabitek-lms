@@ -2,7 +2,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { authFetch } from '@/lib/auth-fetch'
 import { QUIZ_CHANGED } from '@/lib/api-refusals'
 import { askServer, inTime, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
 import { keepQuizDraft, openNotesDrafts, quizDraft, type NotesDrafts } from '@/lib/lessons/drafts'
@@ -18,10 +17,10 @@ import LessonFrame from '@/components/viewer/LessonFrame'
 import LessonMedia, { opensHere } from '@/components/viewer/LessonMedia'
 import LessonNotes from '@/components/viewer/LessonNotes'
 import { QuizForm, QuizResult } from '@/components/viewer/LessonQuiz'
-import LessonReader from '@/components/viewer/LessonReader'
+import LessonReader, { hasSomethingToRead } from '@/components/viewer/LessonReader'
 import { NextPanel, NextStep, Quiet, StepActions } from '@/components/viewer/NextStep'
 import { MessageBox, Notice, type Message } from '@/components/viewer/parts'
-import { lessonStep, lockedSentence, missingAnswer, quizFacts } from '@/components/viewer/steps'
+import { lessonStep, lockedSentence, missingAnswer, NOT_OPEN, quizFacts, WHOM_TO_ASK } from '@/components/viewer/steps'
 import LessonQuestions from '@/components/lessons/LessonQuestions'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
@@ -84,14 +83,24 @@ interface Quiz {
 const CHANGED = 'Your instructor has changed this quiz. Please choose your answers again.'
 const SENT = 'Your answers are still here, but we did not get your result.'
 
-/** The session, renewed if it has run out. Throws when that could not be done: it is not the same as signed out. */
-async function accessToken(): Promise<string | null> {
+/**
+ * This person's own session, renewed if it has run out. Null when they are signed
+ * out, or somebody else has signed in on this computer meanwhile: nothing of one
+ * person is ever sent as another. Throws when it could not be renewed.
+ */
+async function tokenOf(userId: string): Promise<string | null> {
   const { data, error } = await supabase.auth.getSession()
   if (!data.session && error?.name === 'AuthRetryableFetchError') throw error
-  return data.session?.access_token ?? null
+  return data.session?.user.id === userId ? data.session.access_token : null
 }
 
-export default function LessonViewerPage() {
+/** Each person has a page of their own: nothing of the last one is left on it. */
+export default function LessonPage() {
+  const { user } = useAuthContext()
+  return <LessonViewer key={user?.id ?? 'nobody'} />
+}
+
+function LessonViewer() {
   const params = useParams()
   const router = useRouter()
   const { user, loading: authLoading } = useAuthContext()
@@ -108,6 +117,8 @@ export default function LessonViewerPage() {
   const [enrollmentStatus, setEnrollmentStatus] = useState(false)
   // Program sequencing: set when this course is still locked behind an
   // earlier course in the learner's program (deep-link guard).
+  // Enrolled, and the server does not hand out the lesson: the access has ended.
+  const [notOpen, setNotOpen] = useState(false)
   const [programLock, setProgramLock] = useState<{ title: string; slug: string } | null>(null)
   // The lesson whose video or file has been opened on this page.
   const [openedMedia, setOpenedMedia] = useState<string | null>(null)
@@ -188,6 +199,15 @@ export default function LessonViewerPage() {
   // Whose lesson is on screen, and whose is on its way.
   const shownFor = useRef<string | null>(null)
   const askingFor = useRef<string | null>(null)
+  // An answer that comes back after the page was left, or after somebody else
+  // signed in, finds nobody here: it changes nothing and sends nobody anywhere.
+  useEffect(
+    () => () => {
+      shownFor.current = null
+      askingFor.current = null
+    },
+    []
+  )
   // Counts what the pupil has saved from this page. See fetchLessonData.
   const saves = useRef(0)
   // The quiz on screen as it is now, for an answer that was asked for earlier.
@@ -260,6 +280,15 @@ export default function LessonViewerPage() {
         setQuizSubmitted(false)
         setQuizResults(null)
         setQuizMessage(null)
+        // What was on its way for the lesson before is that lesson's.
+        sending.current = false
+        finishing.current = false
+        setSubmitting(false)
+        setSavingFinish(false)
+        setSavingNotes(false)
+        setOpenedMedia(null)
+        setNotOpen(false)
+        closeModal()
       }
 
       // Single consolidated loader: token-verified, service-role, all
@@ -271,7 +300,7 @@ export default function LessonViewerPage() {
       const reply = await askServer(
         `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(String(params.lessonSlug))}`,
         {},
-        accessToken
+        () => tokenOf(user.id)
       )
       // Another lesson, or another pupil, was opened meanwhile.
       if (askingFor.current !== wanted) return
@@ -416,6 +445,11 @@ export default function LessonViewerPage() {
         return
       }
 
+      // The server leaves the lesson's text and files out for somebody who may not
+      // go on with the course. An empty lesson has them, with nothing in them.
+      const opened = (data.lessons || []).find((l: { slug: string }) => l.slug === params.lessonSlug)
+      setNotOpen(!isInstructor && !!data.enrollment && !('content' in opened))
+
       showQuizFrom(serverQuiz, user.id, currentLesson.id, quiet)
       if (serverQuiz) setQuizAttempts(attemptRows.filter((a) => a.lesson_id === currentLesson.id).length)
       shownFor.current = wanted
@@ -494,7 +528,12 @@ export default function LessonViewerPage() {
       return
     }
 
+    // The same check as the notes have: whose lesson is on screen when the answer is in.
+    const shown = shownFor.current
+    const onScreen = () => shownFor.current === shown
+
     const notReached = () =>
+      onScreen() &&
       showModal(
         'Not saved yet',
         'We could not mark this lesson complete. Check your internet connection, then press Try again.',
@@ -513,6 +552,11 @@ export default function LessonViewerPage() {
       )
 
     try {
+      // Saved even if they have opened another lesson since. Not if they have left.
+      if (!(await inTime(() => tokenOf(user.id)))) {
+        if (onScreen()) showModal('Not saved yet', 'You are signed out. Sign in to Sabitek in another tab, then press Mark as finished again.', 'warning')
+        return
+      }
       const { error } = await inTime(async (signal) =>
         supabase
           .from('user_progress')
@@ -533,6 +577,7 @@ export default function LessonViewerPage() {
         console.error('Mark complete error:', error)
         // The database gives every refusal a code. Without one, it was never reached.
         if (!error.code) return notReached()
+        if (!onScreen()) return
         showModal(
           'Not available yet',
           'This lesson cannot be completed yet. You may need to finish the previous lesson, pass its quiz, or complete an earlier course in your program first.',
@@ -546,7 +591,7 @@ export default function LessonViewerPage() {
     }
 
     saves.current++
-    setIsCompleted(true)
+    if (onScreen()) setIsCompleted(true)
     setCompletedLessonIds((prev) => {
       const next = new Set(prev)
       next.add(lesson.id)
@@ -554,15 +599,16 @@ export default function LessonViewerPage() {
     })
 
     // Completing a lesson counts toward the daily goal + streak
-    authFetch('/api/sabibot/memory', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'update_streak' }),
-    }).catch(() => {})
+    askServer(
+      '/api/sabibot/memory',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'update_streak' }) },
+      () => tokenOf(user.id)
+    )
 
     // The lesson is complete whether or not this figure is kept up to date.
     try {
       await inTime(async (signal) => {
+        if (!(await tokenOf(user.id))) return
         const { data: completedLessons, error } = await supabase
           .from('user_progress')
           .select('id')
@@ -626,13 +672,13 @@ export default function LessonViewerPage() {
       setTimeout(() => setNotesSaved(false), 3000)
     } catch (error) {
       console.error('Notes not saved:', error)
-      showModal(
+      if (shownFor.current === shown) showModal(
         'Not saved yet',
         'Your notes are kept on this computer for now. Check your internet connection, then press Save notes again.',
         'error'
       )
     } finally {
-      setSavingNotes(false)
+      if (shownFor.current === shown) setSavingNotes(false)
     }
   }
 
@@ -660,6 +706,9 @@ export default function LessonViewerPage() {
     }
 
     let quizIsOld = false
+    // The same check as the notes have: whose lesson is on screen when the answer is in.
+    const shown = shownFor.current
+    const onScreen = () => shownFor.current === shown
     sending.current = true
     setSubmitting(true)
     setQuizMessage(null)
@@ -675,8 +724,19 @@ export default function LessonViewerPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ lessonId: lesson.id, answers, submissionId, version: quiz.version }),
         },
-        accessToken
+        () => tokenOf(user.id)
       )
+
+      if (!onScreen()) {
+        // Marked all the same. Their own work is finished for them, and the screen
+        // is somebody else's, or another lesson's. Without a result the answers
+        // wait on this computer, as sent, for when they open the lesson again.
+        if (reply.status === 200) {
+          keepQuizDraft(user.id, lesson.id, null)
+          if (reply.body.passed && !isCompleted) await markAsComplete({ quizJustPassed: true })
+        }
+        return
+      }
 
       if (reply.status === 401) {
         setQuizMessage({
@@ -730,14 +790,16 @@ export default function LessonViewerPage() {
       }
     } catch (error) {
       console.error('Error submitting quiz:', error)
-      setQuizMessage({
+      if (onScreen()) setQuizMessage({
         text: `${SENT} ${whatToDo({ status: 0, body: null })} Your answers will only count once.`,
         retry: true,
       })
     } finally {
-      sending.current = false
-      setSubmitting(false)
-      if (quizIsOld) fetchLessonData()
+      if (onScreen()) {
+        sending.current = false
+        setSubmitting(false)
+        if (quizIsOld) fetchLessonData()
+      }
     }
   }
 
@@ -796,7 +858,7 @@ export default function LessonViewerPage() {
         onPress={() => router.push(programLock.slug ? `/courses/${programLock.slug}` : '/courses')}
       />
     ) : (
-      <Notice title="Finish the course before this one to open it." button="See your courses" onPress={() => router.push('/courses')} />
+      <Notice title="Finish the course before this one to open it." button="See your courses" onPress={() => router.push('/dashboard')} />
     )
   }
 
@@ -810,16 +872,20 @@ export default function LessonViewerPage() {
     )
   }
 
+  if (notOpen) {
+    return (
+      <Notice title={NOT_OPEN} text={WHOM_TO_ASK} button="See your courses" onPress={() => router.push('/dashboard')}>
+        <Quiet onClick={() => router.push('/support')}>Get help</Quiet>
+      </Notice>
+    )
+  }
+
   if (!lesson) return null
 
   const currentIndex = lessons.findIndex((l) => l.id === lesson.id)
   const previousLesson = currentIndex > 0 ? lessons[currentIndex - 1] : null
   const nextLesson = currentIndex < lessons.length - 1 ? lessons[currentIndex + 1] : null
   const nextIsOpen = !!nextLesson && !lockMap.get(nextLesson.id)?.locked
-
-  // Nothing left to do but claim the certificate, on the course page.
-  const courseFinished =
-    !!gatingBase && !gatingBase.instructor && !nextLesson && lessons.every((l) => completedLessonIds.has(l.id))
 
   const coursePath = `/courses/${params.slug}`
   const finishedCount = lessons.filter((l) => completedLessonIds.has(l.id)).length
@@ -830,6 +896,14 @@ export default function LessonViewerPage() {
     !nextLesson && gatingBase && !gatingBase.instructor
       ? lessonToContinue(lessons, completedLessonIds, new Set(gatingBase.quizIds), new Set(gatingBase.passedIds))
       : null
+  // Done, with a quiz still to pass: added since, by the instructor.
+  const quizzesLeft = new Set(
+    gatingBase && !gatingBase.instructor
+      ? gatingBase.quizIds.filter((id) => completedLessonIds.has(id) && !gatingBase.passedIds.includes(id))
+      : []
+  )
+  // Nothing left to do but claim the certificate, on the course page.
+  const courseFinished = !!gatingBase && !gatingBase.instructor && !nextLesson && !left && finishedCount === lessons.length
   const hasQuiz = !!quiz && quiz.questions?.length > 0
 
   // The one thing to do next, right after the lesson.
@@ -842,6 +916,8 @@ export default function LessonViewerPage() {
     next: nextLesson && { title: nextLesson.title, locked: !nextIsOpen },
     blocking,
     left: left?.title ?? null,
+    quizzesLeft: quizzesLeft.size,
+    empty: !media && !isQuizLesson && !hasSomethingToRead(lesson.content),
     done: finishedCount,
     total: lessons.length,
     courseFinished,
@@ -911,7 +987,9 @@ export default function LessonViewerPage() {
               busy={step.act === 'finish' && savingPass}
               onAct={doStep}
               certificateHref={coursePath}
-            />
+            >
+              <Quiet onClick={resetQuiz}>Close</Quiet>
+            </StepActions>
           }
           onRetry={() => {
             setSelectedAnswers({})
@@ -970,6 +1048,7 @@ export default function LessonViewerPage() {
 
       <LessonFrame
         back={coursePath}
+        course={course?.title}
         place={[`Lesson ${currentIndex + 1} of ${lessons.length}`, media && lesson.duration_minutes ? `${lesson.duration_minutes} min` : null].filter(Boolean).join(' · ')}
         title={lesson.title}
         count={`${finishedCount} of ${lessons.length} finished`}
@@ -979,6 +1058,7 @@ export default function LessonViewerPage() {
             modules={modules}
             done={completedLessonIds}
             locks={lockMap}
+            quizzesLeft={quizzesLeft}
             here={lesson.id}
             expanded={expandedModules}
             onToggle={toggleModule}

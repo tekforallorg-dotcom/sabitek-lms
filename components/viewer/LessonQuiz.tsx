@@ -1,6 +1,6 @@
 'use client'
 import { Check, X } from 'lucide-react'
-import { inside, quietLink, wideButton } from './parts'
+import { actionRow, inside, quietLink, wideButton } from './parts'
 import { Quiet, sentenceClass } from './NextStep'
 import { missingAnswer, quizFacts, resultSentence } from './steps'
 
@@ -30,7 +30,10 @@ export interface QuizResults {
 const idOf = (question: { id: string }, index: number) => question.id || `q-${index}`
 const ROW = 'flex min-h-12 items-start gap-3 rounded-lg border px-4 py-3 text-base text-gray-900'
 
-/** The questions with their choices. The whole row of a choice can be pressed. */
+/**
+ * The questions with their choices. The whole row of a choice can be pressed.
+ * Nothing is green or red here: those say how an answer was marked.
+ */
 export function QuizQuestions({ questions, chosen, onChoose, disabled, missing }: {
   questions: ShownQuiz['questions']
   chosen: Record<string, number>
@@ -46,16 +49,16 @@ export function QuizQuestions({ questions, chosen, onChoose, disabled, missing }
         return (
           <fieldset key={id} data-question={index} disabled={disabled} className="min-w-0 scroll-mt-24">
             <legend className="mb-4 break-words text-lg font-medium text-gray-900">{index + 1}. {question.question}</legend>
-            {missing === index && <p className="mb-3 text-base font-medium text-red-700">This question still needs an answer.</p>}
+            {missing === index && <p className="mb-3 text-base font-medium text-gray-900">This question still needs an answer.</p>}
             <div className="space-y-2">
               {(question.options ?? []).map((option, at) => (
-                <label key={at} className={`${ROW} cursor-pointer transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-red-600 ${chosen[id] === at ? 'border-red-600 bg-red-50' : 'border-gray-300 hover:bg-gray-50'}`}>
+                <label key={at} className={`${ROW} cursor-pointer transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-gray-900 ${chosen[id] === at ? 'border-gray-700 bg-gray-100 ring-1 ring-gray-700' : 'border-gray-300 hover:bg-gray-50'}`}>
                   <input
                     type="radio"
                     name={`question-${id}`}
                     checked={chosen[id] === at}
                     onChange={() => onChoose(id, at)}
-                    className="mt-1 h-4 w-4 shrink-0 accent-red-600 focus:outline-none"
+                    className="mt-1 h-4 w-4 shrink-0 accent-gray-700 focus:outline-none"
                   />
                   <span className="min-w-0 break-words">{option}</span>
                 </label>
@@ -87,9 +90,9 @@ export function QuizForm({ quiz, attempts, chosen, onChoose, message, sending, o
       <p className="mt-3 text-pretty text-lg text-gray-600">{quizFacts(quiz, attempts)}</p>
       <div className="mt-8"><QuizQuestions questions={quiz.questions} chosen={chosen} onChoose={onChoose} disabled={sending} missing={missing} /></div>
       <div className="mt-8 border-t border-gray-200 pt-6">
-        {message && <p role="alert" className="mb-4 text-pretty break-words text-base font-medium text-red-700">{message.text}</p>}
+        {message && <p role="alert" className="mb-4 text-pretty break-words text-base font-medium text-gray-900">{message.text}</p>}
         <p role="status" className="sr-only">{sending ? 'Saving your answers…' : ''}</p>
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className={actionRow}>
           <button type="button" onClick={onSubmit} disabled={sending} className={wideButton}>
             {sending ? 'Saving your answers…' : message?.retry ? 'Try again' : 'Submit answers'}
           </button>
@@ -122,9 +125,9 @@ export function QuizResult({ quiz, results, chosen, passedBefore, next, onRetry,
           <p className="mt-3 text-pretty text-lg text-gray-600">
             {passedBefore ? 'You passed this quiz before, and that still counts.' : 'Look at the questions marked “Not right” below. You will see the right answers once you pass.'}
           </p>
-          <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
+          <div className={`${actionRow} mt-6`}>
             <button type="button" onClick={onRetry} className={wideButton}>Try again</button>
-            <Quiet onClick={onExplain}>Ask SabiBot to explain what I missed</Quiet>
+            <Quiet onClick={onExplain}>Ask SabiBot what I missed</Quiet>
             <Quiet onClick={onClose}>Close</Quiet>
           </div>
         </>

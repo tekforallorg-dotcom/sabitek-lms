@@ -123,6 +123,7 @@ export default function LessonPreviewPage() {
   return (
     <LessonFrame
       back={all}
+      course={data.course.title}
       banner={<PreviewBanner slug={params.slug} />}
       place={[`Lesson ${at + 1} of ${sequence.length}`, file && lesson.duration_minutes ? `${lesson.duration_minutes} min` : null].filter(Boolean).join(' · ')}
       title={lesson.title}

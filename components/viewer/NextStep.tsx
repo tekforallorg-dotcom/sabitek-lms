@@ -1,7 +1,7 @@
 'use client'
 import Link from 'next/link'
 import { useEffect, useRef, type ReactNode } from 'react'
-import { card, inside, quietLink, wideButton } from './parts'
+import { actionRow, card, inside, quietLink, wideButton } from './parts'
 import type { Step } from './steps'
 
 export const sentenceClass = 'text-balance break-words text-2xl font-medium leading-tight tracking-tight text-gray-900 focus:outline-none sm:text-3xl'
@@ -44,7 +44,7 @@ export function StepActions({ step, support, busy, onAct, certificateHref, child
   return (
     <>
       {support && <p className="mt-3 text-pretty break-words text-lg text-gray-600">{support}</p>}
-      <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
+      <div className={`${actionRow} mt-6`}>
         {step.act === 'certificate' ? (
           // Not fetched ahead: nothing competes with the lesson for a slow line.
           <Link href={certificateHref} prefetch={false} className={wideButton}>{step.button}</Link>

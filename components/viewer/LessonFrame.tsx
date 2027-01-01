@@ -7,8 +7,10 @@ import { card, quietLink, Sheet } from './parts'
  * A lesson and what is around it: the way back, where they are, the lesson in a
  * reading column, and the course's lessons beside it, or behind a button on a phone.
  */
-export default function LessonFrame({ back, place, title, count, outline, banner, children }: {
+export default function LessonFrame({ back, course, place, title, count, outline, banner, children }: {
   back: string
+  /** The course's name: somebody may be in two. */
+  course?: string
   /** "Lesson 5 of 13 · 12 min" */
   place: string
   title: string
@@ -30,7 +32,8 @@ export default function LessonFrame({ back, place, title, count, outline, banner
             <Link href={back} prefetch={false} className={quietLink}>Back to course</Link>
             <button type="button" onClick={() => setOpen(true)} className={`${quietLink} rounded-full border border-gray-200 bg-white px-5 lg:hidden`}>Lessons</button>
           </div>
-          <header className="mb-6 mt-4">
+          <header className="mb-6 mt-2">
+            {course && <p className="break-words text-lg text-gray-900">{course}</p>}
             <p className="text-lg text-gray-600">{place}</p>
             <h1 className="mt-1 text-balance break-words text-3xl font-medium leading-tight tracking-tight text-gray-900 sm:text-4xl">{title}</h1>
           </header>

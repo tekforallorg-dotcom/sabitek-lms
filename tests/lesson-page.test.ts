@@ -5,13 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** The lesson page in a browser stand-in, with the server's answers made up here. */
 
-const { router, auth, params, progress, session, notes, toasts, saveNote } = vi.hoisted(() => ({
+const { router, auth, params, progress, writes, session, notes, toasts, saveNote } = vi.hoisted(() => ({
   saveNote: vi.fn(),
   router: { push: vi.fn() },
   auth: { user: { id: 'ada' } as { id: string } | null, loading: false },
   params: { slug: 'maths', lessonSlug: 'one' },
-  progress: { error: null as null | { code: string; message: string }, hangs: false },
-  session: { get: async () => ({ data: { session: { access_token: 't' } as { access_token: string } | null }, error: null as null | { name: string } }) },
+  progress: { error: null as null | { code: string; message: string }, hangs: false, waits: null as null | Promise<void> },
+  /** What was written down as finished, and for whom. */
+  writes: [] as unknown[],
+  session: { get: async () => ({ data: { session: null as { access_token: string; user: { id: string } } | null }, error: null as null | { name: string } }) },
   notes: { saved: [] as string[], error: null as null | { code: string; message: string } },
   toasts: [] as string[],
 }))
@@ -42,13 +44,19 @@ vi.mock('@/lib/supabase', () => {
       if (name === 'lesson_notes' && !notes.error) notes.saved.push(words!)
       return chain
     }
-    for (const step of ['upsert', 'eq', 'not', 'select', 'abortSignal', 'single', 'maybeSingle']) chain[step] = () => chain
+    for (const step of ['eq', 'not', 'select', 'abortSignal', 'single', 'maybeSingle']) chain[step] = () => chain
     chain.update = write
+    chain.upsert = (row: unknown) => {
+      if (name === 'user_progress') writes.push(row)
+      return chain
+    }
     chain.insert = write
     chain.then = (done: (answer: unknown) => void) => {
       if (progress.hangs) return
       if (name === 'lesson_notes') return done({ data: notes.saved.length ? { id: 1 } : null, error: notes.error })
-      done({ data: [], error: progress.error })
+      const answer = () => done({ data: [], error: progress.error })
+      if (progress.waits) void progress.waits.then(answer)
+      else answer()
     }
     return chain
   }
@@ -79,9 +87,10 @@ beforeEach(() => {
   sent = []
   router.push.mockClear()
   auth.user = { id: 'ada' }
-  Object.assign(progress, { error: null, hangs: false })
+  Object.assign(progress, { error: null, hangs: false, waits: null })
+  writes.length = 0
   Object.assign(notes, { saved: [], error: null })
-  session.get = async () => ({ data: { session: { access_token: 't' } }, error: null })
+  session.get = async () => ({ data: { session: auth.user && { access_token: `${auth.user.id}-token`, user: auth.user } }, error: null })
   toasts.length = 0
   localStorage.clear()
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://ours.supabase.co')
@@ -598,6 +607,132 @@ describe('the end of the course', () => {
   })
 })
 
+describe('two people, one after the other, on one computer', () => {
+  const passed = () => Response.json({ score: 100, passed: true, correctAnswers: 2, totalQuestions: 2, results: [] })
+  const completions = () => sent.filter((call) => call.url.includes('memory'))
+  const handIn = async () => {
+    await draw()
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit answers')
+  }
+
+  it('a result that comes back after the switch is not shown to the next person, and nothing is done in their name', async () => {
+    let arrive!: () => void
+    gradeAnswer = () => new Promise((done) => (arrive = () => done(passed())))
+    await handIn()
+    await announce('bola')
+    const before = box.innerHTML
+    await act(async () => arrive())
+    expect(box.innerHTML).toBe(before)
+    expect(box.textContent).toContain('Pass this quiz to finish the lesson.')
+    expect(box.textContent).not.toMatch(/You passed|Next lesson|Saving/)
+    expect(writes).toEqual([])
+    expect(completions()).toEqual([])
+    expect(kept()).toEqual([])
+  })
+
+  it('answers without a result stay with the one who gave them', async () => {
+    let fail!: (why: Error) => void
+    gradeAnswer = () => new Promise((_, no) => (fail = no))
+    await handIn()
+    await announce('bola')
+    await act(async () => fail(new TypeError('Failed to fetch')))
+    expect(box.textContent).not.toContain('Your answers are still here')
+    await press('Take the quiz')
+    expect(chosen()).toEqual([-1, -1])
+    await announce('ada')
+    expect(chosen()).toEqual([1, 0])
+    expect(button('Try again')).toBeTruthy()
+  })
+
+  it('a lesson marked as finished after the switch is not finished for the next person', async () => {
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await draw()
+    let arrive!: () => void
+    progress.waits = new Promise((done) => (arrive = done))
+    await press('Mark as finished')
+    await announce('bola')
+    await act(async () => arrive())
+    expect(box.textContent).toContain('Finished reading this lesson?')
+    expect(button('Mark as finished').disabled).toBe(false)
+    expect(box.textContent).not.toContain('Get certificate')
+    expect(completions()).toEqual([])
+  })
+
+  it('a completion that fails after the switch says nothing to the next person', async () => {
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await draw()
+    let arrive!: () => void
+    progress.waits = new Promise((done) => (arrive = done))
+    progress.error = { code: '', message: 'TypeError: Failed to fetch' }
+    await press('Mark as finished')
+    await announce('bola')
+    await act(async () => arrive())
+    expect(box.querySelector('dialog')).toBeNull()
+  })
+
+  it('a lesson asked for by the one before sends nobody anywhere', async () => {
+    let arrive!: () => void
+    lessonAnswer = () => new Promise((done) => (arrive = () => done(Response.json({ code: 'lesson_not_found' }, { status: 404 }))))
+    await draw()
+    lessonAnswer = async () => Response.json(payload())
+    await announce('bola')
+    await act(async () => arrive())
+    expect(router.push).not.toHaveBeenCalled()
+    expect(box.textContent).toContain('Hello')
+  })
+
+  it('somebody else signed in, in another tab: the answers are not sent as theirs', async () => {
+    await draw()
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    session.get = async () => ({ data: { session: { access_token: 'bola-token', user: { id: 'bola' } } }, error: null })
+    await press('Submit answers')
+    expect(grades()).toHaveLength(0)
+    expect(main().querySelector('[role=alert]')!.textContent).toContain('You are signed out.')
+  })
+
+  it('the same person in another lesson: the result is saved for the lesson it is of, and not shown on this one', async () => {
+    let arrive!: () => void
+    gradeAnswer = () => new Promise((done) => (arrive = () => done(passed())))
+    await handIn()
+    const other = { ...payload().lessons[0], id: 'l2', title: 'Two', slug: 'two', lesson_order: 2, content: '<p>Second</p>' }
+    lessonAnswer = async () => Response.json(payload({ quiz: null, lessons: [payload().lessons[0], other], completedLessonIds: [] }))
+    params.lessonSlug = 'two'
+    await announce()
+    params.lessonSlug = 'one'
+    await act(async () => arrive())
+    expect(writes).toEqual([expect.objectContaining({ user_id: 'ada', lesson_id: 'l1' })])
+    expect(main().textContent).not.toContain('You passed')
+    expect(main().textContent).toContain('Finished reading this lesson?')
+  })
+})
+
+describe('what the server does not hand out', () => {
+  it('a place that has ended: says so, and offers no lesson', async () => {
+    const [{ content: _, ...without }] = payload().lessons
+    lessonAnswer = async () => Response.json(payload({ lessons: [without], quiz: null }))
+    await draw()
+    expect(box.textContent).toContain('This course is not open to you at the moment.')
+    expect(box.textContent).not.toContain('Mark as finished')
+    await press('See your courses')
+    expect(router.push).toHaveBeenLastCalledWith('/dashboard')
+  })
+
+  it('a lesson nobody has written yet says that, and can be passed over', async () => {
+    for (const content of ['', null, '<p></p>', '<p>&nbsp;</p>']) {
+      lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }, { content }))
+      await reopen()
+      expect(box.textContent).toContain('This lesson has no text yet.')
+      expect(box.textContent).not.toContain('min read')
+      expect(button('Mark as finished')).toBeTruthy()
+    }
+  })
+})
+
 describe('the one thing to do next', () => {
   const [one] = payload().lessons
   const two = { ...one, id: 'l2', title: 'Two', slug: 'two', lesson_order: 2, content: '' }
@@ -652,6 +787,27 @@ describe('the one thing to do next', () => {
     // Nothing that works in the page: it is not asked for.
     await show({ quiz: null, quizLessonIds: [], lessons: [{ ...video, youtube_url: null }, two] })
     expect(now()).toEqual(['Finished watching this lesson?', 'Mark as finished'])
+  })
+
+  it('a passed result can be closed, and the quiz taken again', async () => {
+    await show({})
+    await press('Take the quiz')
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit answers')
+    await press('Close')
+    expect(now()).toEqual(['You’ve finished this lesson.', 'Next lesson'])
+    expect(button('Take the quiz again')).toBeTruthy()
+  })
+
+  it('no certificate while a quiz that was added since is not passed', async () => {
+    params.lessonSlug = 'three'
+    await show({ quiz: null, quizLessonIds: ['l1'], completedLessonIds: ['l1', 'l2', 'l3'] })
+    params.lessonSlug = 'one'
+    expect(now()).toEqual(['All lessons completed. One quiz remains.', 'Continue learning'])
+    expect(box.textContent).not.toContain('Get certificate')
+    await press('Continue learning')
+    expect(router.push).toHaveBeenLastCalledWith('/courses/maths/lessons/one')
   })
 
   it('failed: how many, and how many it takes; a pass from before still counts', async () => {
