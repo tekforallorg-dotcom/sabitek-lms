@@ -7,10 +7,11 @@ import { isLessonLocked } from '@/lib/access/lesson-open'
 import { getRequestUser } from '@/lib/api-auth'
 import {
   AIError,
+  AIQuotaError,
   checkAIQuota,
   normalizeDeepseekUsage,
   openChatStream,
-  recordAIUsage,
+  type QuotaDecision,
 } from '@/lib/ai'
 import { mentions, questionKey, recentMessages } from '@/lib/ai/shared-answers'
 
@@ -22,6 +23,23 @@ import { mentions, questionKey, recentMessages } from '@/lib/ai/shared-answers'
 const MAX_ANSWER_TOKENS = 700
 const INSTRUCTOR_MAX_TOKENS = 1400
 const LESSON_CONTEXT_CHARS = 6000
+
+/** What the chat says when there is no answer because of the daily limit. */
+function limitReply(quota: QuotaDecision, language: string): Response {
+  const pidgin = language === 'pidgin'
+  const reply =
+    !quota.ok && quota.reason === 'try_again'
+      ? { content: pidgin ? 'Abeg, I no fit answer now now. Try again for one minute.' : 'I cannot answer just now. Please try again in a minute.' }
+      : !quota.ok && quota.reason === 'daily_budget'
+        ? { content: pidgin ? 'You don use all your AI for today. E go reset tomorrow.' : 'You have used all your AI for today. It resets tomorrow.', quota_exceeded: true }
+        : {
+            content: pidgin
+              ? `You don use all your ${quota.limit} SabiBot messages for today. E go reset tomorrow. See you then!`
+              : `You have used all ${quota.limit} SabiBot messages for today. Your allowance resets tomorrow. See you then!`,
+            quota_exceeded: true,
+          }
+  return new Response(JSON.stringify(reply), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
 
 function stripHtml(html: string): string {
   return html
@@ -610,18 +628,10 @@ export async function POST(request: NextRequest) {
     const language = userContext?.preferredLanguage || 'english'
     const langConfig = LANGUAGE_CONFIGS[language as keyof typeof LANGUAGE_CONFIGS] || LANGUAGE_CONFIGS.english
 
-    // ── Daily quota (metered per user; fails open if metering is down) ──
+    // ── Daily quota: a first look. What the answer may cost is set aside when it is asked for ──
     if (userContext?.userId) {
       const quota = await checkAIQuota(userContext.userId, 'sabibot', userContext.userRole || 'learner')
-      if (!quota.ok) {
-        const quotaMsg = language === 'pidgin'
-          ? `You don use all your ${quota.limit} SabiBot messages for today. E go reset tomorrow — see you then!`
-          : `You have used all ${quota.limit} SabiBot messages for today. Your allowance resets tomorrow — see you then!`
-        return new Response(
-          JSON.stringify({ content: quotaMsg, quota_exceeded: true }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
+      if (!quota.ok) return limitReply(quota, language)
     }
 
     // ── Lesson grounding: fetch the lesson the learner is actually on ──
@@ -765,17 +775,21 @@ export async function POST(request: NextRequest) {
         : 'I apologize, but I cannot connect to the AI service right now. Please try again later.'
 
     let upstream: Response
-    let model: string
+    let settle: Awaited<ReturnType<typeof openChatStream>>['settle']
     try {
       const opened = await openChatStream({
+        userId: userContext.userId,
+        feature: 'sabibot',
+        role: userContext.userRole,
         system: systemPrompt,
         messages: windowed,
         maxTokens: isInstructor ? INSTRUCTOR_MAX_TOKENS : MAX_ANSWER_TOKENS,
         temperature: 0.7,
       })
       upstream = opened.response
-      model = opened.model
+      settle = opened.settle
     } catch (error) {
+      if (error instanceof AIQuotaError) return limitReply(error.decision, language)
       console.error('SabiBot AI error:', error instanceof AIError ? `${error.kind}: ${error.message}` : error)
       return new Response(JSON.stringify({ content: connectionError }), {
         status: 200,
@@ -806,12 +820,7 @@ export async function POST(request: NextRequest) {
         const meter = async () => {
           if (metered) return
           metered = true
-          await recordAIUsage({
-            userId: userContext?.userId ?? null,
-            feature: 'sabibot',
-            model,
-            usage: normalizeDeepseekUsage(usage),
-          })
+          await settle(normalizeDeepseekUsage(usage))
         }
 
         try {

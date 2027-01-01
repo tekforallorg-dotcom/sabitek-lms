@@ -12,11 +12,27 @@ const db = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   selectError: null as { message: string } | null,
   insertError: null as { message: string } | null,
+  /** What the database answers to each function; missing until the migration has been run. */
+  functions: {} as Record<string, (args: Record<string, unknown>) => { data?: unknown; error?: { message: string } }>,
+  called: [] as Array<[string, Record<string, unknown>]>,
+  released: [] as unknown[],
 }))
 
 vi.mock('@/lib/supabase-admin', () => ({
   supabaseAdmin: {
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      db.called.push([name, args])
+      const answer = db.functions[name]
+      if (!answer) return { data: null, error: { code: 'PGRST202', message: 'no such function' } }
+      return { data: null, error: null, ...answer(args) }
+    },
     from: () => ({
+      delete: () => ({
+        eq: async (_: string, id: unknown) => {
+          db.released.push(id)
+          return { error: null }
+        },
+      }),
       insert: async (row: Record<string, unknown>) => {
         db.inserts.push(row)
         return { error: db.insertError }
@@ -36,6 +52,7 @@ import {
   AIError,
   AI_MODELS,
   DAILY_TOKEN_BUDGET,
+  MAX_REQUEST_CHARS,
   checkAIQuota,
   decideQuota,
   estimateCostUsd,
@@ -98,6 +115,8 @@ beforeEach(() => {
   db.rows = []
   db.selectError = null
   db.insertError = null
+  db.functions = {}
+  db.called.length = db.released.length = 0
   resetProviderState()
   vi.stubEnv('DEEPSEEK_API_KEY', 'test-deepseek')
   vi.stubEnv('GEMINI_API_KEY', 'test-gemini')
@@ -392,9 +411,109 @@ describe('daily limits', () => {
     })
   })
 
-  it('lets the call through if the usage table cannot be read', async () => {
+  it('says try again, and asks nobody, when the limit cannot be checked', async () => {
     db.selectError = { message: 'timeout' }
-    expect((await checkAIQuota('user-1', 'sabibot')).ok).toBe(true)
+    const decision = await checkAIQuota('user-1', 'sabibot')
+    expect(decision).toMatchObject({ ok: false, reason: 'try_again' })
+    expect(quotaMessage(decision)).toContain('try again')
+
+    const calls = stubFetch([deepseekReply('no')])
+    await expect(generateText({ prompt: 'hi', maxTokens: 50, userId: 'user-1' })).rejects.toMatchObject({
+      name: 'AIQuotaError',
+      status: 503,
+    })
+    db.functions.reserve_ai_use = () => ({ error: { message: 'timeout' } })
+    await expect(generateText({ prompt: 'hi', maxTokens: 50, userId: 'user-1' })).rejects.toMatchObject({ status: 503 })
+    expect(calls).toHaveLength(0)
+  })
+})
+
+describe('what a call may use is set aside first', () => {
+  const ask = (more: object = {}) =>
+    generateText({ prompt: 'hi', maxTokens: 50, userId: 'user-1', feature: 'lesson_summary', attempts: 2, ...more })
+  const named = (name: string) => db.called.filter(([called]) => called === name).map(([, args]) => args)
+  let next = 0
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 500 })
+    next = 0
+    db.functions.reserve_ai_use = () => ({ data: { ok: true, id: `r${++next}`, used: 0 } })
+    db.functions.settle_ai_use = () => ({})
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('with the limit for their role, and settled with what it used', async () => {
+    stubFetch([deepseekReply('hello')])
+    await ask({ role: 'instructor' })
+    expect(named('reserve_ai_use')).toEqual([
+      { p_user_id: 'user-1', p_feature: 'lesson_summary', p_tokens: 552, p_call_limit: 60, p_token_budget: DAILY_TOKEN_BUDGET },
+    ])
+    expect(named('settle_ai_use')).toEqual([
+      { p_id: 'r1', p_user_id: 'user-1', p_feature: 'lesson_summary', p_model: AI_MODELS.deepseek, p_input: 60, p_cached: 40, p_output: 20 },
+    ])
+    expect(db.inserts).toEqual([])
+  })
+
+  it('a text in any language is set aside in full: a letter can be three bytes', async () => {
+    stubFetch([deepseekReply('hello')])
+    await ask({ prompt: 'ọọọ' })
+    expect(named('reserve_ai_use')[0].p_tokens).toBe(9 + 50 + 500)
+  })
+
+  it('a second try is set aside by itself, and a refused one is given back', async () => {
+    stubFetch([{ status: 503, text: 'overloaded' }, deepseekReply('rescued')])
+    await ask()
+    expect(db.released).toEqual(['r1'])
+    expect(named('settle_ai_use').map((a) => a.p_id)).toEqual(['r2'])
+  })
+
+  it('one that got no answer may have been used: it is left to run out', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('socket hang up')
+    })
+    await expect(ask({ attempts: 1 })).rejects.toMatchObject({ kind: 'unavailable' })
+    expect(db.released).toEqual([])
+    expect(named('settle_ai_use')).toEqual([])
+  })
+
+  it.each([
+    ['feature_limit', 429, '20'],
+    ['daily_budget', 429, 'limit'],
+    ['busy', 503, 'try again'],
+  ])('refused by %s: nobody is asked, no other provider either', async (reason, status, words) => {
+    db.functions.reserve_ai_use = () => ({ data: { ok: false, reason, used: 20 } })
+    const calls = stubFetch([deepseekReply('no')])
+    const error = await ask({ fallback: ['gemini'] }).catch((e) => e)
+    expect(error).toMatchObject({ name: 'AIQuotaError', status })
+    expect(error.message).toContain(words)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('recording what was used is tried twice', async () => {
+    let failed = false
+    db.functions.settle_ai_use = () => (failed ? {} : ((failed = true), { error: { message: 'timeout' } }))
+    stubFetch([deepseekReply('hello')])
+    expect((await ask()).text).toBe('hello')
+    expect(named('settle_ai_use')).toHaveLength(2)
+  })
+
+  it('too long a request is refused before anything is set aside', async () => {
+    const calls = stubFetch([deepseekReply('no')])
+    const long = 'x'.repeat(MAX_REQUEST_CHARS)
+    await expect(ask({ system: 'y', prompt: long })).rejects.toMatchObject({ kind: 'rejected' })
+    await expect(
+      openChatStream({ userId: 'user-1', feature: 'sabibot', system: 'y', messages: [{ role: 'user', content: long }], maxTokens: 1 })
+    ).rejects.toMatchObject({ kind: 'rejected' })
+    expect(db.called).toEqual([])
+    expect(calls).toHaveLength(0)
+  })
+
+  it('a chat is settled when its answer has ended', async () => {
+    stubFetch([{ text: 'data: [DONE]\n\n' }])
+    const chat = await openChatStream({ userId: 'user-1', feature: 'sabibot', role: 'learner', messages: [{ role: 'user', content: 'hi' }], maxTokens: 700 })
+    expect(named('reserve_ai_use')[0]).toMatchObject({ p_call_limit: 30, p_tokens: 1202 })
+    expect(named('settle_ai_use')).toEqual([])
+    await chat.settle({ inputTokens: 5, cacheReadTokens: 0, outputTokens: 2 })
+    expect(named('settle_ai_use')[0]).toMatchObject({ p_id: 'r1', p_model: AI_MODELS.deepseek, p_input: 5, p_output: 2 })
   })
 })
 
@@ -402,14 +521,16 @@ describe('openChatStream', () => {
   it('asks for a stream with usage in the final event', async () => {
     const calls = stubFetch([{ text: 'data: [DONE]\n\n' }])
 
-    const { model } = await openChatStream({
+    await openChatStream({
+      userId: null,
+      feature: 'sabibot',
       system: 'you are SabiBot',
       messages: [{ role: 'user', content: 'hi' }],
       maxTokens: 700,
     })
 
-    expect(model).toBe(AI_MODELS.deepseek)
     expect(calls[0].body).toMatchObject({
+      model: AI_MODELS.deepseek,
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: 700,

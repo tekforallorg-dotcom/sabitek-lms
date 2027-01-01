@@ -36,10 +36,9 @@ vi.mock('@/lib/access/catalogue.server', () => ({
 vi.mock('@/lib/ai', async (original) => ({
   ...(await original<object>()),
   checkAIQuota: async () => ({ ok: true }),
-  recordAIUsage: async () => {},
   openChatStream: async (input: (typeof asked)[number]) => {
     asked.push(input)
-    return { model: 'm', response: new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answerIs.text } }] })}\n\ndata: [DONE]\n\n`) }
+    return { settle: async () => {}, response: new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answerIs.text } }] })}\n\ndata: [DONE]\n\n`) }
   },
 }))
 

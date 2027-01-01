@@ -282,6 +282,16 @@ export async function callGemini(req: ProviderRequest): Promise<ProviderResult> 
 // thinking is added on top.
 const CLAUDE_THINKING_HEADROOM = 4096
 
+/**
+ * The most tokens one request can use, answer included. A token is never
+ * smaller than a byte, whatever the language, so the text counts as its bytes
+ * (English uses about a quarter of that). The rest is for what a provider adds.
+ */
+export function mostTokens(provider: AIProvider, req: ProviderRequest): number {
+  const text = [req.system ?? '', ...req.messages.map((m) => m.content)].join('')
+  return Buffer.byteLength(text) + req.maxTokens + (provider === 'claude' ? CLAUDE_THINKING_HEADROOM : 0) + 500
+}
+
 let anthropic: Anthropic | null = null
 
 function getAnthropic(): Anthropic {

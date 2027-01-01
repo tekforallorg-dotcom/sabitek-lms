@@ -1,6 +1,6 @@
 // lib/sabiquiz/ai-client.ts
 import { createHash } from 'crypto'
-import { AIError, generateText } from '@/lib/ai'
+import { AIError, AIQuotaError, generateText } from '@/lib/ai'
 
 /**
  * Text generation for the quiz pipeline.
@@ -72,6 +72,8 @@ export async function generateContent(prompt: string, options: GenerationOptions
       cacheResponse(key, result.text)
       return result.text
     } catch (error) {
+      // The day's limit is the same whoever answers.
+      if (error instanceof AIQuotaError) throw error
       lastError = error
       // Material that the safety filter rejects is not retried elsewhere.
       if (error instanceof AIError && error.kind === 'blocked') {

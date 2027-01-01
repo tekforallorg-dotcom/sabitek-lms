@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { syncXpForUser, weekStart } from '@/lib/gamification/xp'
+import { pointsSince, weekStart } from '@/lib/gamification/xp'
 
 /**
  * Weekly leaderboard. Scoped to the learner's cohort when they belong to
@@ -17,9 +17,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const userId = userData.user.id
-
-    // Make sure the caller's own XP is current before ranking
-    await syncXpForUser(userId)
 
     // Cohort scope, if any
     let scope: 'cohort' | 'global' = 'global'
@@ -49,21 +46,11 @@ export async function GET(request: NextRequest) {
       // Cohort tables unavailable -> global league
     }
 
-    const since = weekStart().toISOString()
-    let query = supabaseAdmin
-      .from('xp_events')
-      .select('user_id, points')
-      .gte('created_at', since)
-    if (memberIds) query = query.in('user_id', memberIds)
-    const { data: events, error: xpError } = await query
-    if (xpError) {
-      // xp_events not provisioned yet: return an empty board, not an error
+    const since = weekStart()
+    const totals = await pointsSince(since, memberIds, userId)
+    if (!totals) {
+      // Points could not be read: an empty board, not an error
       return NextResponse.json({ scope, scope_name: scopeName, entries: [], me: { rank: null, xp: 0 } })
-    }
-
-    const totals = new Map<string, number>()
-    for (const e of events || []) {
-      totals.set(e.user_id, (totals.get(e.user_id) || 0) + e.points)
     }
     if (!totals.has(userId)) totals.set(userId, 0)
 
@@ -92,7 +79,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       scope,
       scope_name: scopeName,
-      week_start: since,
+      week_start: since.toISOString(),
       entries: top.map((t) => ({
         rank: t.rank,
         name: firstNameOf(t.user_id),
