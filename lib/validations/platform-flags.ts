@@ -16,6 +16,8 @@ export const PLATFORM_FLAG_KEYS = [
   'institution_apps_enabled',
   'domain_allowlist_enforced',
   'require_instructor_approval',
+  'adaptive_home',
+  'adaptive_ai',
 ] as const
 
 export type PlatformFlagKey = (typeof PLATFORM_FLAG_KEYS)[number]

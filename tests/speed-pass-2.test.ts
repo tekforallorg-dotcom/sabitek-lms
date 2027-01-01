@@ -261,7 +261,7 @@ describe('the organisation membership is asked for once', () => {
 
 describe('the organisation dashboard loads its lists together', () => {
   it('asks for the team and the pending invites at the same time, and does not wait for the invites', () => {
-    const page = read('app/institution/dashboard/page.tsx')
+    const page = read('components/institution/OldDashboard.tsx')
     expect(page).toMatch(/\s{4}loadInvites\(\)\s+await loadMembers\(\)/)
   })
 })

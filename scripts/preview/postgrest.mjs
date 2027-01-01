@@ -87,6 +87,7 @@ function filter(text) {
     is: (value) => (arg === 'null' ? value == null : String(value) === arg),
     in: (value) => list.has(String(value)),
     gt: (value) => value != null && String(value) > arg,
+    gte: (value) => value != null && String(value) >= arg,
     lt: (value) => value != null && String(value) < arg,
   }[op]
   if (!passes) throw new Error(`The preview does not know the filter "${text}"`)
@@ -157,6 +158,26 @@ export function userFor(db, authorization) {
 const clock = (row) =>
   Object.fromEntries(Object.entries(row).map(([key, value]) => [key, key.endsWith('_at') && value === 'now' ? new Date().toISOString() : value]))
 
+/** The figures 20270107_adaptive.sql counts, from the arrays. */
+function organisationHome(db, { p_institution, p_since, p_facilitator }) {
+  const programmes = db.programs.filter((one) => one.institution_id === p_institution && one.status !== 'archived')
+  const cohorts = db.cohorts.filter((one) => programmes.some(({ id }) => id === one.program_id) && ['active', 'draft'].includes(one.status) && (!p_facilitator || db.cohort_facilitators.some((f) => f.cohort_id === one.id && f.user_id === p_facilitator)))
+  const courses = (program) => db.program_courses.filter((one) => one.program_id === program).map((one) => one.course_id)
+  const people = new Set(), active = new Set()
+  const rows = cohorts.map((one) => {
+    const members = db.cohort_members.filter((m) => m.cohort_id === one.id)
+    const held = members.filter((m) => ['active', 'completed'].includes(m.status)), asks = members.filter((m) => m.status === 'pending_approval')
+    const taught = courses(one.program_id)
+    const did = held.filter((m) => db.user_progress.some((p) => p.user_id === m.user_id && taught.includes(p.course_id) && p.completed_at >= p_since))
+    held.forEach((m) => people.add(m.user_id)); did.forEach((m) => active.add(m.user_id))
+    return { id: one.id, name: one.name, program: programmes.find(({ id }) => id === one.program_id).name, start: one.start_date ?? null, led: db.cohort_facilitators.some((f) => f.cohort_id === one.id), places: held.length, learned: did.length, logins: held.filter((m) => (db.class_accounts ?? []).some((a) => a.user_id === m.user_id)).length, waiting: asks.length, waiting_since: asks.map((m) => m.applied_at ?? m.created_at).sort()[0] ?? null }
+  })
+  return {
+    programmes: programmes.map((one) => ({ id: one.id, name: one.name, status: one.status, start: one.start_date ?? null, end: one.end_date ?? null, has_courses: courses(one.id).length > 0, has_cohort: cohorts.some((c) => c.program_id === one.id) })),
+    cohorts: rows, learners: people.size, learned: active.size,
+  }
+}
+
 /** @returns {{ status: number, body?: unknown, headers?: Record<string, string> }} */
 export function answer(db, { method, url, headers, body }) {
   const person = userFor(db, headers.authorization)
@@ -176,6 +197,7 @@ export function answer(db, { method, url, headers, body }) {
     }
     return { status: 204 }
   }
+  if (url.pathname === '/rest/v1/rpc/organisation_home') return { status: 200, body: organisationHome(db, body) }
   // Any other is not there, as before its migration has been run.
   if (url.pathname.startsWith('/rest/v1/rpc/')) return { status: 404, body: { code: 'PGRST202', message: `The preview has no ${url.pathname}` } }
   const table = url.pathname.match(/^\/rest\/v1\/(\w+)$/)?.[1]

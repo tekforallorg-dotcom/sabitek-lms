@@ -266,7 +266,7 @@ describe('team membership', () => {
   })
 
   it('the dashboard only asks for the list in those two roles', () => {
-    const page = read('app/institution/dashboard/page.tsx')
+    const page = read('components/institution/OldDashboard.tsx')
     expect(page).toContain(
       "if (membership.role !== 'institution_admin' && membership.role !== 'program_manager') return"
     )

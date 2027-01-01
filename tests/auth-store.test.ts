@@ -59,6 +59,19 @@ function setup(overrides: Partial<AuthStoreDeps> = {}) {
 }
 
 describe('shared sign-in state', () => {
+  it('a remembered menu is shown, and only the server\u2019s counts as confirmed', async () => {
+    const menu = [{ label: 'Home', href: '/institution/dashboard' }]
+    const answer = deferred<ResolvedRoute | null>()
+    const { store, storage } = setup({ fetchRoute: () => answer.promise })
+    storage.setItem('sabitek-home:u1', JSON.stringify({ route: '/institution/dashboard', displayRole: null, institutionName: null, menu }))
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot()).toMatchObject({ menu, confirmedMenu: undefined })
+    answer.resolve({ route: '/institution/dashboard', displayRole: null, institutionName: null, menu: null })
+    await tick()
+    expect(store.getSnapshot()).toMatchObject({ menu: null, confirmedMenu: null })
+  })
+
   it('asks for the session, the profile and the home route once, however many components subscribe', async () => {
     const { store, deps } = setup()
 

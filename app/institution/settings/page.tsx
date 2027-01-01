@@ -37,6 +37,8 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import { isWordSet, SET_OF_TYPE, WORD_SETS } from '@/adaptive/packs/word-sets'
+import { packOf } from '@/adaptive/packs/words'
 
 interface Institution {
   id: string
@@ -217,7 +219,12 @@ export default function InstitutionSettingsPage() {
   const handleResetTerminology = () => {
     if (!institution) return
     const verticalType = (institution.type || 'other') as InstitutionVerticalType
-    setTerminology(getDefaultTerminology(verticalType))
+    setWords(SET_OF_TYPE[verticalType] ?? 'neutral')
+  }
+
+  /** A ready-made way of speaking fills in the boxes; any of them can still be changed. */
+  const setWords = (id: string) => {
+    if (isWordSet(id)) setTerminology((prev) => ({ ...prev, ...packOf(id) }))
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -632,6 +639,22 @@ export default function InstitutionSettingsPage() {
               <strong className="text-gray-900">Tip:</strong> A school might say &ldquo;Students&rdquo; and &ldquo;Subjects&rdquo;,
               an NGO &ldquo;Beneficiaries&rdquo; and &ldquo;Training Modules&rdquo;. These labels appear across your dashboard,
               navigation, and reports.
+            </div>
+
+            <div className="mb-5">
+              <label htmlFor="word-set" className="block text-sm font-medium text-gray-700 mb-1">Ready-made words</label>
+              <select
+                id="word-set"
+                value={(terminology as { set?: string }).set ?? ''}
+                onChange={(e) => setWords(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-gray-200 focus:border-red-400 focus:ring-2 focus:ring-red-400 focus:outline-none text-sm cursor-pointer"
+              >
+                <option value="" disabled>Choose what fits you best</option>
+                {Object.entries(WORD_SETS).map(([id, { name: label, words }]) => (
+                  <option key={id} value={id}>{`${label}: ${words.learner[1]}, ${words.cohort[1]}, ${words.instructor[1]}`}</option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">They fill in the boxes below. Change any word you like.</p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -30,6 +30,8 @@ const FAIL_SAFE_DEFAULTS: Record<PlatformFlagKey, unknown> = {
   institution_apps_enabled:    true,  // fail toward accepting institutions
   domain_allowlist_enforced:   true,  // fail toward stricter join
   require_instructor_approval: true,  // fail toward manual review
+  adaptive_home:               false, // the page everybody knows
+  adaptive_ai:                 false, // nothing anybody types leaves the site
 }
 
 const CACHE_TTL_MS = 30_000

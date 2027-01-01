@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   // Required for pdf-parse to work in API routes
   serverExternalPackages: ['pdf-parse', 'pdfjs-dist'],
 
+  // Read while the site runs (adaptive/ai/prompt.server.ts), so they have to go along.
+  outputFileTracingIncludes: { '/api/home': ['./adaptive/ai/instructions/*.md'] },
+
   // next/image: allow Supabase Storage (course covers, logos, avatars) plus
   // the common OAuth avatar hosts so provider avatars keep loading.
   images: {
