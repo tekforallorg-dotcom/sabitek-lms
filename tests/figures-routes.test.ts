@@ -236,11 +236,11 @@ describe('the organisation report', () => {
     it('a quiz added to a finished lesson has to be passed before anybody is complete', async () => {
       school({
         user_progress: [completed(61, COURSE.a), completed(62, COURSE.a)],
-        quizzes: [{ id: uuid(80), lesson_id: uuid(62), questions: [{ question: 'Q' }] }],
+        quizzes: [{ id: uuid(80), lesson_id: uuid(62), questions: [{ question: 'Q' }], created_at: daysAgo(9) }],
         quiz_attempts: [{ id: uuid(81), user_id: PUPIL, lesson_id: uuid(62), passed: false, score_percentage: 50 }],
       })
       expect(await inA()).toMatchObject({ totals: { completions: 0, avg_progress: 50 }, a: { completed: 0 } })
-      fake.tables.quiz_attempts.push({ id: uuid(82), user_id: PUPIL, lesson_id: uuid(62), passed: true, score_percentage: 60 })
+      fake.tables.quiz_attempts.push({ id: uuid(82), user_id: PUPIL, lesson_id: uuid(62), passed: true, score_percentage: 60, created_at: daysAgo(1) })
       expect((await inA()).totals).toMatchObject({ completions: 1, avg_progress: 100 })
     })
 
