@@ -138,14 +138,36 @@ describe('returning to the page that asked for sign-in', () => {
 })
 
 describe('cohort progress', () => {
-  it('averages across the program, counting an unstarted course as 0', () => {
-    const progress = new Map([
-      ['c1', 100],
-      ['c2', 50],
-    ])
-    expect(programProgress(['c1', 'c2'], progress)).toBe(75)
-    expect(programProgress(['c1', 'c2', 'c3'], progress)).toBe(50)
-    expect(programProgress([], progress)).toBe(0)
+  const course = (id: string, lessons: number, required = true) => ({
+    id,
+    required,
+    lessons: Array.from({ length: lessons }, (_, i) => `${id}-${i}`),
+  })
+  const upTo = (id: string, n: number) => Array.from({ length: n }, (_, i) => `${id}-${i}`)
+  const done = new Set([...upTo('c1', 2), ...upTo('c2', 1)])
+
+  it('averages across the required courses, counting an unstarted one as 0', () => {
+    expect(programProgress([course('c1', 2), course('c2', 2)], done)).toEqual({ progress: 75, finished: false, needed: 2, done: 1 })
+    expect(programProgress([course('c1', 2), course('c2', 2), course('c3', 1)], done).progress).toBe(50)
+  })
+
+  it('is finished with the required courses, whatever is left of the optional ones', () => {
+    expect(programProgress([course('c1', 2), course('c2', 2, false)], done)).toEqual({ progress: 100, finished: true, needed: 1, done: 1 })
+    // A required course nobody has written yet is not waited for.
+    expect(programProgress([course('c1', 2), course('c3', 0)], done).finished).toBe(true)
+  })
+
+  it('says 100% only to those who have finished', () => {
+    const long = course('c9', 400)
+    expect(programProgress([long], new Set(upTo('c9', 399)))).toMatchObject({ progress: 99, finished: false })
+    expect(programProgress([long, course('c1', 2)], new Set([...upTo('c9', 399), ...upTo('c1', 2)])).progress).toBe(99)
+  })
+
+  it('nobody has finished a program with nothing to finish', () => {
+    for (const nothing of [[], [course('c3', 0)], [course('c1', 2, false)]]) {
+      expect(programProgress(nothing, done)).toMatchObject({ finished: false, needed: 0 })
+    }
+    expect(programProgress([course('c1', 2, false), course('c2', 2, false)], done).progress).toBe(75)
   })
 
   it('keeps one person in two cohorts apart', () => {

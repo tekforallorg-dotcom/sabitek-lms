@@ -1,6 +1,6 @@
 /** How a cohort's member list is asked for, by the page and by the members file. No database access. */
 
-import { isCompletedPlace, type CohortPlace } from '@/lib/cohorts/places'
+import { placeFigures } from '@/lib/cohorts/places'
 
 /** Members on one page of the list. */
 export const MEMBERS_PER_PAGE = 50
@@ -11,7 +11,8 @@ export interface MemberCounts {
   active: number
   invited: number
   pending_approval: number
-  completed: number
+  /** Null when who has finished could not be read. */
+  completed: number | null
   removed: number
   withdrawn: number
 }
@@ -27,14 +28,14 @@ export interface MemberListAnswer<Member> {
  * How many members each status filter finds. Completed is finished learners as
  * the reports count them, so one who is still active is in both.
  */
-export function memberCounts(members: Pick<CohortPlace, 'status' | 'completed_at'>[]): MemberCounts {
+export function memberCounts(members: { status: string; finished: boolean | null }[]): MemberCounts {
   const having = (status: string) => members.filter((m) => m.status === status).length
   return {
     all: members.length,
     active: having('active'),
     invited: having('invited'),
     pending_approval: having('pending_approval'),
-    completed: members.filter(isCompletedPlace).length,
+    completed: placeFigures(members).completed,
     removed: having('removed'),
     withdrawn: having('withdrawn'),
   }

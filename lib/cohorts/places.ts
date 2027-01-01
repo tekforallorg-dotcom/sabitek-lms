@@ -20,25 +20,43 @@ export interface CohortPlace {
   invited_at: string | null
 }
 
-type PlaceState = Pick<CohortPlace, 'status' | 'completed_at'>
+/** `finished` comes from withProgress in member-progress.ts; null when it could not be read. */
+type PlaceState = { status: string; finished: boolean | null }
 
 /** Is this a learner in the cohort now, finished or not? Not: invited, waiting, removed, withdrawn. */
-export const isPlace = (m: PlaceState) => m.status === 'active' || m.status === 'completed'
+export const isPlace = (m: Pick<CohortPlace, 'status'>) => m.status === 'active' || m.status === 'completed'
 
 /** Has the learner in this place finished the program? */
-export const isCompletedPlace = (m: PlaceState) => isPlace(m) && (m.status === 'completed' || !!m.completed_at)
+export const isCompletedPlace = (m: PlaceState) => isPlace(m) && m.finished === true
+
+const TWO_WEEKS = 14 * 24 * 60 * 60 * 1000
+
+/** Still has work to do, and has done nothing for two weeks (since joining, for somebody who has not started). */
+export function isAtRisk(
+  m: PlaceState & { progress_pct: number | null; last_activity_at?: string | null; joined_at: string | null },
+  now = Date.now()
+): boolean {
+  if (!isPlace(m) || m.finished !== false || (m.progress_pct ?? 0) >= 100) return false
+  const last = m.last_activity_at ?? m.joined_at
+  return !last || now - Date.parse(last) > TWO_WEEKS
+}
 
 export interface PlaceFigures {
   places: number
-  completed: number
-  /** Percent of places completed; null when there are none. */
+  /** Null when who has finished could not be read. */
+  completed: number | null
+  /** Percent of places completed; null when there are none, or it could not be read. */
   completion_rate: number | null
 }
 
 export function placeFigures(members: PlaceState[]): PlaceFigures {
-  const places = members.filter(isPlace).length
-  const completed = members.filter(isCompletedPlace).length
-  return { places, completed, completion_rate: places > 0 ? Math.round((completed / places) * 100) : null }
+  const places = members.filter(isPlace)
+  const completed = places.some((m) => m.finished === null) ? null : places.filter(isCompletedPlace).length
+  return {
+    places: places.length,
+    completed,
+    completion_rate: completed !== null && places.length > 0 ? Math.round((completed / places.length) * 100) : null,
+  }
 }
 
 export interface EarnedCertificate {

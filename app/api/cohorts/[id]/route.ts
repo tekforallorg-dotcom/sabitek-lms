@@ -5,7 +5,7 @@ import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { isSchoolOpen, roleMayInCohort } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
-import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
+import { loadCohortProgress, withProgress } from '@/lib/cohorts/member-progress'
 import { isPlace, placeFigures } from '@/lib/cohorts/places'
 import { readAll } from '@/lib/read-all'
 
@@ -78,7 +78,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     // Every member, however many: the figures below are counted from these.
-    const members = await readAll(() =>
+    const memberRows = await readAll(() =>
       supabaseAdmin
         .from('cohort_members')
         .select(`
@@ -86,7 +86,6 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           user_id,
           status,
           sponsorship,
-          progress_pct,
           joined_at,
           completed_at
         `)
@@ -96,19 +95,14 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return null
     })
 
-    // progress_pct is a column nothing writes; fill it from real course progress.
-    // Null when that could not be read: not the same as 0%.
-    const memberProgress = await loadCohortMemberProgress(
-      [{ id, program_id: cohort.program_id }],
-      (members || []).map((m) => ({ cohort_id: id, user_id: m.user_id }))
-    )
-    for (const m of members || []) {
-      m.progress_pct = memberProgress ? memberProgress.get(memberKey(id, m.user_id)) ?? 0 : null
-    }
+    // Null when it could not be read: not the same as 0%.
+    const rows = (memberRows || []).map((m) => ({ ...m, cohort_id: id }))
+    const progress = await loadCohortProgress([{ id, program_id: cohort.program_id }], rows)
+    const everyone = withProgress(rows, progress)
 
     // The class list is for the organisation's staff. A learner gets their own
     // row; the figures below are of the whole class for both.
-    const shown = (members || []).filter((m) => runsIt || m.user_id === user.id)
+    const shown = everyone.filter((m) => runsIt || m.user_id === user.id)
     const { data: users } = shown.length > 0
       ? await supabaseAdmin
           .from('users')
@@ -118,20 +112,20 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     const usersMap = new Map((users || []).map((u) => [u.id, u]))
 
     // Calculate stats. Completed and average progress as in the organisation's report.
-    const everyone = members || []
     const places = everyone.filter(isPlace)
     const stats = {
       member_count: everyone.length,
       active_count: everyone.filter((m) => m.status === 'active').length,
       // Null when the members could not be read: not the same as none.
-      completed_count: members === null ? null : placeFigures(everyone).completed,
+      completed_count: memberRows === null ? null : placeFigures(everyone).completed,
       pending_count: everyone.filter((m) =>
         ['pending_approval', 'invited'].includes(m.status)
       ).length,
-      average_progress: !memberProgress || members === null
+      cannot_finish: progress?.cannotFinish.has(id) ?? false,
+      average_progress: !progress || memberRows === null
         ? null
         : places.length > 0
-          ? places.reduce((sum, m) => sum + (m.progress_pct || 0), 0) / places.length
+          ? places.reduce((sum, m) => sum + (m.progress_pct ?? 0), 0) / places.length
           : 0,
     }
 
