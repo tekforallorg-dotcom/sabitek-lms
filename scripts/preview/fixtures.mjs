@@ -291,5 +291,31 @@ export function buildWorld() {
     }
   }
 
+  // The course builder: a course being written, one that is ready, one that
+  // learners have already, and a second person to edit with in two tabs.
+  const TEXT = '<h2>What is data?</h2><p>Data is what you write down about something, so that you can look at it later. The price of rice each Saturday is data. So is the number of people who came to a meeting.</p><p>One number on its own says little. A row of them, kept the same way each time, can answer a question.</p><ul><li><p>What do we want to know?</p></li><li><p>What can we count or measure?</p></li><li><p>Who will write it down, and when?</p></li></ul><p>In this lesson you choose one question from your own work and write down the first five numbers.</p>'
+  const written = (key, title, status) => {
+    const { row, lessons } = course({
+      instructor: instructor(key, { full_name: 'Amaka Obi' }), title, status, quizEvery: 99,
+      modules: [['Getting started', ['Understanding data', 'Asking a good question', 'Writing it down']], ['Looking at what you have', ['Putting numbers in order', 'A chart on paper', 'What the chart does not say']]],
+    })
+    Object.assign(row, { slug: `using-data-${key}`, description: 'Use the numbers you already have at work: collect them, put them in order, and show somebody else what they say.', category: 'Data Science & Analytics', difficulty_level: 'beginner', is_free: true, price: 0 })
+    lessons.forEach((lesson, i) => Object.assign(lesson, { content: TEXT, content_type: 'text', lesson_order: (i + 1) * 10, duration_minutes: 10, updated_at: '2026-12-20T09:00:00.000Z' }))
+    Object.assign(lessons[4], { content: '', content_type: 'youtube', youtube_url: 'https://www.youtube.com/watch?v=made-up' })
+    const questions = [
+      ['Which of these is data?', ['The price of rice each Saturday', 'A good idea', 'A promise', 'A song'], 0, 'It is written down the same way each time, so it can be compared.'],
+      ['What makes a row of numbers useful?', ['They are large', 'They are kept the same way each time', 'They are in red', 'There is only one'], 1, ''],
+      ['What comes first?', ['The chart', 'The report', 'The question', 'The meeting'], 2, 'Without a question you do not know what to count.'],
+    ].map(([question, options, correct_answer, explanation], n) => ({ id: `w${n}`, question, options, correct_answer, explanation }))
+    const quiz = (lesson, of) => db.quizzes.push({ id: id(4), lesson_id: lesson.id, title: `${lesson.title}: quiz`, pass_percentage: 70, time_limit_minutes: null, questions: of, created_at: row.created_at, updated_at: '2026-12-20T09:00:00.000Z' })
+    quiz(lessons[0], questions)
+    const last = { id: id(3), course_id: row.id, title: 'Looking at what you have: quiz', slug: `lesson-${nextId}`, lesson_order: 70, module_id: lessons[3].module_id, content: '', content_type: 'quiz', updated_at: '2026-12-20T09:00:00.000Z' }
+    db.lessons.push(last)
+    return { row, lessons, last, fill: () => quiz(last, questions) }
+  }
+  written('builder', 'Using data at work', 'draft')
+  written('builderready', 'Using data at work', 'draft').fill()
+  written('builderlive', 'Using data at work', 'published').fill()
+
   return { db, people: people_by_key }
 }

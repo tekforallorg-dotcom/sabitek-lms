@@ -102,7 +102,11 @@ beforeEach(() => {
   here.client = createClient('http://made-up.test', 'made-up')
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { open: (to: string) => here.went.push(to) }))
+  const device = new Map<string, string>()
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    open: (to: string) => here.went.push(to),
+    localStorage: { getItem: (key: string) => device.get(key) ?? null, setItem: (key: string, value: string) => device.set(key, value), removeItem: (key: string) => device.delete(key) },
+  }))
   vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
   vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
     const path = String(input instanceof Request ? input.url : input)
@@ -326,110 +330,192 @@ describe('preview as pupil', () => {
   })
 })
 
-describe('the course editor', () => {
+describe('the course builder', () => {
   const course = () => courseCalled('Biology, second term', 'draft')
   const edit = async () => {
     as('writer')
     here.params = { slug: course().slug }
     await open(import('@/app/instructor/courses/[slug]/page'))
-    await see('Course Modules')
+    await see('Course outline')
   }
-  const publishButtons = () => page!.all().filter((n) => n.type === 'button' && page!.textOf(n).trim() === 'Publish')
+  const inOrder = () => lessonsOf(course()).sort((a, b) => a.lesson_order - b.lesson_order).map((one) => one.title)
+  const quizLesson = (title = 'Week 1: quiz', module_id: string | null = null) =>
+    db.lessons.push({ id: 'quiz-lesson', course_id: course().id, title, slug: 'week-1-quiz', content_type: 'quiz', lesson_order: 99, module_id })
 
-  it('has one Publish button, which waits for a lesson', async () => {
+  it('without lessons it asks for the first one, and offers no publishing', async () => {
     db.lessons = db.lessons.filter((lesson) => lesson.course_id !== course().id)
     await edit()
-    await see('Add a lesson before publishing.')
-    expect(publishButtons()).toHaveLength(1)
-    expect(publishButtons()[0].props.disabled).toBe(true)
+    await see('Add your first lesson.')
+    expect(() => page!.button('Publish course')).toThrow()
+    page!.press('Add a lesson')
+    await see('Your first lesson.')
   })
 
-  it('names a quiz without questions and links to it', async () => {
-    db.lessons.push({ id: 'quiz-lesson', course_id: course().id, title: 'Week 1: quiz', slug: 'week-1-quiz', content_type: 'quiz', lesson_order: 99, module_id: null })
-    await edit()
-    await see('Before publishing, add questions to:')
-    expect(links()).toContain('/instructor/lessons/quiz-lesson/quiz')
-    expect(publishButtons()[0].props.disabled).toBe(true)
-  })
-
-  it('looks again when Publish is pressed: questions may have gone in another tab', async () => {
-    await edit()
-    await vi.waitFor(() => expect(asked.some((path) => path.includes('/quizzes?'))).toBe(true))
+  it('names what stops publishing, and the button leads there', async () => {
+    quizLesson()
     db.quizzes.find((quiz) => quiz.lesson_id === lessonsOf(course())[0].id)!.questions = []
-    page!.press('Publish')
-    await see('goes to your school')
-    publishButtons()[0].props.onClick!()
-    await see('Before publishing, add questions to:')
+    await edit()
+    await see('This quiz needs questions too:')
+    const first = lessonsOf(course())[0]
+    expect(page!.text()).toContain(`“${first.title}” needs questions.`)
+    expect(page!.all().find((n) => n.type === 'a' && page!.textOf(n) === 'Add questions')!.props.href).toBe(`/instructor/lessons/${first.id}/quiz`)
+    expect(links()).toContain('/instructor/lessons/quiz-lesson/quiz')
+    expect(() => page!.button('Publish course')).toThrow()
+  })
+
+  it('looks again when it is published: questions may have gone in another tab', async () => {
+    await edit()
+    await see('Your course is ready for learners.')
+    const first = lessonsOf(course())[0]
+    db.quizzes.find((quiz) => quiz.lesson_id === first.id)!.questions = []
+    page!.press('Publish course')
+    await see('goes to your organisation')
+    confirm('Publish')
+    await see(`“${first.title}” needs questions.`)
     expect(course().status).toBe('draft')
   })
 
+  /** In the question that is asked before it happens. */
+  const confirm = (label: string) =>
+    page!.all().find((n) => n.type === 'button' && page!.textOf(n).trim() === label)!.props.onClick!()
   const publish = async () => {
     await edit()
     const { slug } = course()
-    page!.press('Publish')
-    await see('goes to your school')
-    publishButtons()[0].props.onClick!()
-    await see("A school admin still needs to add it to your class's programme.")
+    await see('Your course is ready for learners.')
+    page!.press('Publish course')
+    await see('goes to your organisation')
+    confirm('Publish')
+    await see('An admin of your organisation still needs to add it to a programme.')
     expect(db.courses.find((one) => one.slug === slug)!.status).toBe('published')
   }
-  it('says what happens next, and that the school admin was told', async () => {
+  it('says what happens next, and that the admin was told', async () => {
     await publish()
-    await see('We told your school admin.')
+    await see('We told your admin.')
     expect(db.notifications.filter((one) => one.user_id === people.principal.id)).toHaveLength(1)
-    expect(publishButtons()).toHaveLength(0)
+    expect(() => page!.button('Publish course')).toThrow()
   })
-  it.each([['notifications'], ['institution_members']])('says so when the school admin could not be told (%s)', async (table) => {
+  it.each([['notifications'], ['institution_members']])('says so when the admin could not be told (%s)', async (table) => {
     instead = (path, method) => (table !== 'notifications' || method === 'POST' ? down(table)(path) : undefined)
     await publish()
     await see('Please tell them yourself.')
   })
   it("puts the database's refusal in plain words", async () => {
     await edit()
+    await see('Your course is ready for learners.')
     instead = (path, method) => (method === 'PATCH' && path.includes('/courses?') ? Response.json({ code: 'P0001', message: 'course_has_empty_quiz' }, { status: 400 }) : undefined)
-    page!.press('Publish')
-    await see('goes to your school')
-    publishButtons()[0].props.onClick!()
+    page!.press('Publish course')
+    await see('goes to your organisation')
+    confirm('Publish')
     await vi.waitFor(() => expect(here.said.join()).toContain('has no questions yet'))
+  })
+  it('asks before it hides a published course', async () => {
+    const { id } = course()
+    course().status = 'published'
+    as('writer')
+    here.params = { slug: db.courses.find((one) => one.id === id)!.slug }
+    await open(import('@/app/instructor/courses/[slug]/page'))
+    await see('in the Course Library')
+    page!.press('Unpublish')
+    await see('hidden from learners until you publish it again')
+    expect(db.courses.find((one) => one.id === id)!.status).toBe('published')
+    confirm('Keep it published')
+    expect(db.courses.find((one) => one.id === id)!.status).toBe('published')
+    page!.press('Unpublish')
+    await see('hidden from learners until you publish it again')
+    page!.all().filter((n) => n.type === 'button' && page!.textOf(n).trim() === 'Unpublish').forEach((n) => n !== page!.button('Unpublish') && n.props.onClick!())
+    await see('Draft. Learners cannot see it yet.')
   })
 
   const LOADED = '2027-01-01T08:00:00.123456+00:00'
+  const LINK = 'https://www.youtube.com/watch?v=...'
+  const row = (title: string) => page!.all().find((n) => n.type === 'button' && /^\d+/.test(page!.textOf(n)) && page!.textOf(n).includes(title))!.props.onClick!()
   const openLesson = async () => {
     const lesson = lessonsOf(course())[0]
     Object.assign(lesson, { content_type: 'youtube', youtube_url: 'https://youtu.be/first', updated_at: LOADED })
     await edit()
-    page!.all().filter((n) => n.type === 'button' && page!.textOf(n).trim() === 'Edit').at(3)!.props.onClick!()
-    await see('Edit Lesson')
-    page!.type('https://www.youtube.com/watch?v=...', 'https://youtu.be/mine')
+    row(lesson.title)
+    await see(`You’re editing “${lesson.title}”.`)
+    page!.type(LINK, 'https://youtu.be/mine')
     await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/mine'))
     return lesson
   }
-  const typed = () => page!.all().find((n) => n.props.placeholder === 'https://www.youtube.com/watch?v=...')?.props.value
+  const typed = () => page!.all().find((n) => n.props.placeholder === LINK)?.props.value
 
-  it('saves a lesson nobody else has touched, under a new version', async () => {
+  it('saves a lesson nobody else has touched, under a new version, and leaves it open', async () => {
     const lesson = await openLesson()
     const order = lesson.lesson_order
-    page!.press('Update Lesson')
-    await vi.waitFor(() => expect(here.said).toContain('Lesson updated successfully!'))
+    expect(page!.text()).toContain('Not saved yet.')
+    page!.press('Save lesson')
+    await see('Saved.')
     expect(lesson).toMatchObject({ youtube_url: 'https://youtu.be/mine', lesson_order: order })
     expect(lesson.updated_at).not.toBe(LOADED)
+    // The next save is over the version just made.
+    page!.type(LINK, 'https://youtu.be/second')
+    await see('Not saved yet.')
+    page!.press('Save lesson')
+    await vi.waitFor(() => expect(lesson.youtube_url).toBe('https://youtu.be/second'))
+    await see('Saved.')
   })
 
-  it('does not write over another tab; the text stays, and can be saved on purpose', async () => {
+  it('a late save keeps both versions: neither is lost, whichever is chosen', async () => {
     const lesson = await openLesson()
     Object.assign(lesson, { youtube_url: 'https://youtu.be/theirs', updated_at: '2027-01-01T09:00:00+00:00' })
-    page!.press('Update Lesson')
-    await see('Not saved: this lesson has changed')
+    page!.press('Save lesson')
+    await see('This lesson was changed somewhere else')
     expect(lesson.youtube_url).toBe('https://youtu.be/theirs')
-    page!.press('Keep my text open')
     expect(typed()).toBe('https://youtu.be/mine')
-    page!.press('Update Lesson')
-    await see('Not saved: this lesson has changed')
-    page!.press('Save mine over it')
-    await vi.waitFor(() => expect(here.said).toContain('Lesson updated successfully!'))
+    expect(page!.text()).toContain('https://youtu.be/theirs')
+
+    page!.press('Save mine instead')
+    await see('Another version of this lesson')
     expect(lesson.youtube_url).toBe('https://youtu.be/mine')
+
+    page!.press('Bring it back')
+    await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/theirs'))
+    await see('Not saved yet.')
+    page!.press('Save lesson')
+    await vi.waitFor(() => expect(lesson.youtube_url).toBe('https://youtu.be/theirs'))
+    await see('Another version of this lesson')
+    page!.press('Bring it back')
+    await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/mine'))
   })
 
-  it('its own save, when word of it was lost, is not a conflict', async () => {
+  it('taking the other version keeps the one that was typed here', async () => {
+    const lesson = await openLesson()
+    Object.assign(lesson, { youtube_url: 'https://youtu.be/theirs', updated_at: '2027-01-01T09:00:00+00:00' })
+    page!.press('Save lesson')
+    await see('This lesson was changed somewhere else')
+    page!.press('Use the other version')
+    await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/theirs'))
+    await see('Another version of this lesson')
+    page!.press('Bring it back')
+    await vi.waitFor(() => expect(typed()).toBe('https://youtu.be/mine'))
+  })
+
+  it('says so when the device has no room for the version that would go', async () => {
+    const lesson = await openLesson()
+    Object.assign(lesson, { youtube_url: 'https://youtu.be/theirs', updated_at: '2027-01-01T09:00:00+00:00' })
+    window.localStorage.setItem = () => { throw new Error('full') }
+    page!.press('Save lesson')
+    await see('This lesson was changed somewhere else')
+    page!.press('Save mine instead')
+    await see('This device has no room to keep the other version.')
+    expect(lesson.youtube_url).toBe('https://youtu.be/theirs')
+    page!.press('Save mine instead')
+    await vi.waitFor(() => expect(lesson.youtube_url).toBe('https://youtu.be/mine'))
+  })
+
+  it('a lesson deleted in another tab can be saved as a new one', async () => {
+    const lesson = await openLesson()
+    db.lessons = db.lessons.filter((one) => one.id !== lesson.id)
+    page!.press('Save lesson')
+    await see('This lesson was deleted somewhere else')
+    page!.press('Save as a new lesson')
+    await see('Saved.')
+    expect(lessonsOf(course()).filter((one) => one.youtube_url === 'https://youtu.be/mine')).toHaveLength(1)
+  })
+
+  it.each([['the same text', 'https://youtu.be/mine'], ['more typed since', 'https://youtu.be/mine-and-more']])('its own save, when word of it was lost, is not a conflict (%s)', async (_, then) => {
     const lesson = await openLesson()
     let lost = false
     instead = (path, method) => {
@@ -439,11 +525,89 @@ describe('the course editor', () => {
       Object.assign(lesson, { youtube_url: 'https://youtu.be/mine', content: '', pdf_url: null, powerpoint_url: null, duration_minutes: null, updated_at: '2027-01-01T09:00:00+00:00' })
       return offline()
     }
-    page!.press('Update Lesson')
-    await vi.waitFor(() => expect(here.said.join()).toContain('Your text is still here.'))
+    page!.press('Save lesson')
+    await see('Your text is still here')
     expect(typed()).toBe('https://youtu.be/mine')
-    page!.press('Update Lesson')
-    await vi.waitFor(() => expect(here.said).toContain('Lesson updated successfully!'))
+    page!.type(LINK, then)
+    await vi.waitFor(() => expect(typed()).toBe(then))
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(lesson.youtube_url).toBe(then)
+  })
+
+  it('a new lesson sent twice because the answer was lost is one lesson', async () => {
+    await edit()
+    const before = lessonsOf(course()).length
+    page!.press('Add a lesson')
+    await see('A new lesson.')
+    page!.type('Lesson title', 'Cells')
+    await see('Not saved yet.')
+    let lost = false
+    instead = (path, method) => {
+      if (lost || method !== 'POST' || !path.includes('/rest/v1/lessons')) return
+      lost = true
+      return offline()
+    }
+    const sending = vi.spyOn(globalThis, 'fetch')
+    page!.press('Save lesson')
+    await see('Your text is still here')
+    const sent = JSON.parse(String(sending.mock.calls.find(([path, init]) => String(path).includes('/rest/v1/lessons') && init?.method === 'POST')![1]!.body))
+    db.lessons.push({ ...sent, updated_at: LOADED })
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(lessonsOf(course())).toHaveLength(before + 1)
+  })
+
+  it('what is not saved is not left without asking', async () => {
+    const lesson = await openLesson()
+    const other = lessonsOf(course())[1]
+    row(other.title)
+    await see(`Save “${lesson.title}” first?`)
+    page!.press('Keep editing')
+    await vi.waitFor(() => expect(page!.text()).not.toContain('first?'))
+    expect(typed()).toBe('https://youtu.be/mine')
+    row(other.title)
+    await see(`Save “${lesson.title}” first?`)
+    page!.press('Save and go on')
+    await see(`You’re editing “${other.title}”.`)
+    expect(lesson.youtube_url).toBe('https://youtu.be/mine')
+  })
+
+  it('a lesson in no module is not moved into one by saving it', async () => {
+    const lesson = lessonsOf(course())[0]
+    lesson.module_id = null
+    await openLesson()
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(lesson.module_id).toBeNull()
+  })
+
+  it('moves a lesson with its buttons, inside its module, and says where it is', async () => {
+    const [first, second] = lessonsOf(course())
+    await edit()
+    page!.press('Change order')
+    const move = (title: string, way: 'up' | 'down') => page!.all().find((n) => n.props['aria-label'] === `Move “${title}” ${way}`)!
+    await vi.waitFor(() => expect(move(first.title, 'up')).toBeDefined())
+    expect(move(first.title, 'up').props['aria-disabled']).toBe(true)
+    move(first.title, 'down').props.onClick!()
+    await see(`“${first.title}” is now lesson 2 of 8.`)
+    expect(inOrder().slice(0, 2)).toEqual([second.title, first.title])
+    // Never disabled: a disabled button drops the keyboard's place.
+    expect(move(first.title, 'down').props.disabled).toBeUndefined()
+  })
+
+  it('a move that could not be saved goes back', async () => {
+    const [first] = lessonsOf(course())
+    await edit()
+    page!.press('Change order')
+    await see('Done')
+    const before = inOrder()
+    instead = (path, method) => (method === 'PATCH' && path.includes('/lessons?') ? offline() : undefined)
+    page!.all().find((n) => n.props['aria-label'] === `Move “${first.title}” down`)!.props.onClick!()
+    await vi.waitFor(() => expect(here.said.join()).toContain('The new order was not saved.'))
+    instead = () => undefined
+    expect(inOrder()).toEqual(before)
+    await vi.waitFor(() => expect(page!.all().filter((n) => n.type === 'li').map((n) => page!.textOf(n))[0]).toContain(first.title))
   })
 
   it('a course that could not be read is not an empty one', async () => {
@@ -453,6 +617,167 @@ describe('the course editor', () => {
     await open(import('@/app/instructor/courses/[slug]/page'))
     await see('We could not open this course.')
     expect(here.went).toEqual([])
+  })
+})
+
+describe('the quiz editor', () => {
+  const lesson = () => lessonsOf(courseCalled('Biology, second term', 'draft'))[0]
+  const quizzes = () => db.quizzes.filter((quiz) => quiz.lesson_id === lesson().id)
+  const VERSION = '2027-01-01T08:00:00+00:00'
+  const whole = (question: string) => ({ id: question, question, options: ['One', 'Two', 'Three', 'Four'], correct_answer: 1, explanation: '' })
+  /** Read already, so the page does not have to wait for it: this renderer cannot hide a page that waits. */
+  const known = <T,>(value: T) => Object.assign(Promise.resolve(value), { status: 'fulfilled', value })
+  const openQuiz = async () => {
+    as('writer')
+    const { id } = lesson()
+    await open(import('@/app/instructor/lessons/[lessonId]/quiz/page'), { params: known({ lessonId: id }) })
+    await see('Question 1')
+  }
+  const question = (n = 0) => page!.all().filter((n) => n.props.placeholder === 'Write the question')[n]
+  const write = (words: string, n = 0) => question(n).props.onChange!({ target: { value: words } })
+
+  it('a quiz that could not be read is not "no quiz"', async () => {
+    instead = down('quizzes')
+    as('writer')
+    const { id } = lesson()
+    await open(import('@/app/instructor/lessons/[lessonId]/quiz/page'), { params: known({ lessonId: id }) })
+    await see('We could not open this quiz.')
+    instead = () => undefined
+    page!.press('Try again')
+    await see('Question 5')
+  })
+
+  it('of two quizzes it opens the one learners get', async () => {
+    quizzes()[0].questions = []
+    db.quizzes.push({ id: 'second', lesson_id: lesson().id, title: 'Check', questions: [whole('The one they get')], created_at: '2027-01-01T08:00:00Z', updated_at: VERSION })
+    await openQuiz()
+    expect(question().props.value).toBe('The one they get')
+  })
+
+  it('says what is missing, where, and saves nothing until it is there', async () => {
+    db.quizzes = db.quizzes.filter((quiz) => quiz.lesson_id !== lesson().id)
+    await openQuiz()
+    page!.press('Save quiz')
+    await see('Not saved. Question 1: write the question.')
+    write('What is a cell?')
+    await vi.waitFor(() => expect(question().props.value).toBe('What is a cell?'))
+    for (const n of [1, 2, 3, 4]) {
+      page!.press('Save quiz')
+      await see(`Question 1: write answer ${n}.`)
+      page!.type(`Answer ${n}`, `Choice ${n}`)
+      await vi.waitFor(() => expect(page!.text()).not.toContain('Not saved. Question'))
+    }
+    // Nothing is taken for the right answer by itself.
+    page!.press('Save quiz')
+    await see('Question 1: choose the right answer.')
+    expect(quizzes()).toHaveLength(0)
+    page!.all().filter((n) => n.props.type === 'radio')[2].props.onChange!({})
+    await vi.waitFor(() => expect(page!.text()).toContain('Right answer'))
+    page!.press('Save quiz')
+    await see('Saved. Learners pass with 1 of 1 right.')
+    expect(quizzes()).toMatchObject([{ pass_percentage: 70, time_limit_minutes: null, questions: [{ question: 'What is a cell?', correct_answer: 2 }] }])
+  })
+
+  it('a late save keeps both versions', async () => {
+    Object.assign(quizzes()[0], { title: 'Check', questions: [whole('First')], updated_at: VERSION })
+    await openQuiz()
+    write('Mine')
+    await see('Not saved yet.')
+    Object.assign(quizzes()[0], { questions: [whole('Theirs')], updated_at: '2027-01-01T09:00:00+00:00' })
+    page!.press('Save quiz')
+    await see('This quiz was changed somewhere else')
+    expect(quizzes()[0].questions[0].question).toBe('Theirs')
+    page!.press('Save mine instead')
+    await see('Another version of this quiz')
+    expect(quizzes()[0].questions[0].question).toBe('Mine')
+    page!.press('Bring it back')
+    await vi.waitFor(() => expect(question().props.value).toBe('Theirs'))
+  })
+
+  it('when the line drops the questions stay, and a second try makes no second quiz', async () => {
+    db.quizzes = db.quizzes.filter((quiz) => quiz.lesson_id !== lesson().id)
+    await openQuiz()
+    write('What is a cell?')
+    for (const n of [1, 2, 3, 4]) page!.type(`Answer ${n}`, `Choice ${n}`), await vi.waitFor(() => expect(page!.all().some((one) => one.props.value === `Choice ${n}`)).toBe(true))
+    page!.all().filter((n) => n.props.type === 'radio')[0].props.onChange!({})
+    await see('Right answer')
+    let lost = false
+    instead = (path, method) => {
+      if (lost || method !== 'POST' || !path.includes('/rest/v1/quizzes')) return
+      lost = true
+      return offline()
+    }
+    const sending = vi.spyOn(globalThis, 'fetch')
+    page!.press('Save quiz')
+    await see('Your questions are still here.')
+    // It had arrived all the same.
+    db.quizzes.push({ ...JSON.parse(String(sending.mock.calls.find(([path, init]) => String(path).includes('/rest/v1/quizzes') && init?.method === 'POST')![1]!.body)), created_at: VERSION })
+    write('What is a living cell?')
+    await vi.waitFor(() => expect(question().props.value).toBe('What is a living cell?'))
+    page!.press('Save quiz')
+    await see('Saved.')
+    expect(quizzes()).toHaveLength(1)
+    expect(quizzes()[0].questions[0].question).toBe('What is a living cell?')
+  })
+
+  it('is closed to another instructor', async () => {
+    as('outsider')
+    const { id } = lesson()
+    await open(import('@/app/instructor/lessons/[lessonId]/quiz/page'), { params: known({ lessonId: id }) })
+    await see('This quiz belongs to another instructor.')
+  })
+})
+
+describe('a new course', () => {
+  const start = async () => {
+    as('writer')
+    await open(import('@/app/instructor/courses/create/page'))
+    await see('What will you')
+  }
+  const send = () => page!.all().find((n) => n.type === 'form')!.props.onSubmit as unknown as (event: object) => void
+  const filled = async () => {
+    await start()
+    page!.type('For example: Using data at work', 'Plants at home')
+    await vi.waitFor(() => expect(page!.all().some((n) => n.props.value === 'Plants at home')).toBe(true))
+    page!.type('Two or three sentences. Learners read this before they start.', 'Grow three plants and say what each one needs.')
+    page!.all().find((n) => n.type === 'select')!.props.onChange!({ target: { value: 'Science & Research' } })
+    await vi.waitFor(() => expect(page!.all().some((n) => n.type === 'select' && n.props.value === 'Science & Research')).toBe(true))
+  }
+  const made = () => db.courses.filter((one) => one.title === 'Plants at home')
+
+  it('says what is missing beside it', async () => {
+    await start()
+    send()({ preventDefault() {} })
+    await see('Give the course a title.')
+    expect(page!.text()).toContain('Choose a category.')
+  })
+  it('is a draft of the organisation', async () => {
+    await filled()
+    send()({ preventDefault() {} })
+    await vi.waitFor(() => expect(here.went).toEqual(['/instructor/courses/plants-at-home']))
+    expect(made()).toMatchObject([{ status: 'draft', is_free: true, price: 0, instructor_id: people.writer.id, institution_id: courseCalled('Our own biology').institution_id }])
+  })
+  it('is not made when the organisation could not be asked: it would be public', async () => {
+    await filled()
+    instead = (path) => (path.startsWith('/api/institutions/my-membership') ? Response.json({ error: 'down' }, { status: 500 }) : undefined)
+    send()({ preventDefault() {} })
+    await see('We could not check your organisation.')
+    expect(made()).toEqual([])
+  })
+  it('a second try after a lost answer opens the one that was made', async () => {
+    await filled()
+    let lost = false
+    instead = (path, method) => {
+      if (lost || method !== 'POST' || !path.includes('/rest/v1/courses')) return
+      lost = true
+      db.courses.push({ id: 'made', title: 'Plants at home', slug: 'plants-at-home', instructor_id: people.writer.id, status: 'draft' })
+      return offline()
+    }
+    send()({ preventDefault() {} })
+    await see('What you typed is still here.')
+    send()({ preventDefault() {} })
+    await vi.waitFor(() => expect(here.went).toEqual(['/instructor/courses/plants-at-home']))
+    expect(made()).toHaveLength(1)
   })
 })
 

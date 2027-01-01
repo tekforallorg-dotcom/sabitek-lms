@@ -28,11 +28,13 @@ describe('course categories and levels', () => {
   })
 
   it('is the one list both the create and the edit form use', () => {
-    for (const page of ['app/instructor/courses/create/page.tsx', 'app/instructor/courses/[slug]/page.tsx']) {
-      const source = read(page)
-      expect(source).toContain("from '@/lib/courses/course-options'")
-      expect(source).not.toMatch(/const (?:categories|difficultyLevels) = \[/)
+    // Both pages use the same form, and it reads the lists from here.
+    for (const page of ['app/instructor/courses/create/page.tsx', 'components/course-builder/Overview.tsx']) {
+      expect(read(page)).toContain('<CourseFields')
     }
+    const source = read('components/course-builder/CourseFields.tsx')
+    expect(source).toContain("from '@/lib/courses/course-options'")
+    expect(source).not.toMatch(/const (?:categories|difficultyLevels) = \[/)
   })
 
   it('keeps a saved category that is not on the list', () => {

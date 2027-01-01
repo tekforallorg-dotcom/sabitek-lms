@@ -222,6 +222,9 @@ export function answer(db, { method, url, headers, body }) {
     } else if (method === 'PATCH') {
       all = query(db, table, params, person?.id)
       for (const row of all) Object.assign(row, clock(body))
+    } else if (method === 'DELETE') {
+      all = query(db, table, params, person?.id)
+      db[table] = db[table].filter((row) => !all.includes(row))
     } else {
       return { status: 405, body: { message: `The preview does not ${method}` } }
     }

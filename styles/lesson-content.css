@@ -80,6 +80,13 @@
   margin: 0 0 1.125rem;
   padding-left: 1.5rem;
 }
+/* The site's base styles take the marks away from every list. */
+.lesson-content ul {
+  list-style: disc;
+}
+.lesson-content ol {
+  list-style: decimal;
+}
 .lesson-content li {
   margin: 0.375rem 0;
   padding-left: 0.25rem;
@@ -270,7 +277,7 @@
 .ProseMirror.lesson-content p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;
-  color: #d1d5db;
+  color: #6b7280; /* gray-500: readable on white */
   pointer-events: none;
   height: 0;
 }

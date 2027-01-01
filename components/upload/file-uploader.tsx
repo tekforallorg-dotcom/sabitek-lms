@@ -1,10 +1,8 @@
 'use client'
-import { useState, useRef } from 'react'
-import { Button } from '@/components/ui/button'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
-import { Upload, X, File } from 'lucide-react'
 import { toast } from '@/components/ui/toast'
-import { COVERS, MAX_COVER_MB, SIZED_COVERS, SMALL_ENDING, makeSmallCover } from '@/lib/course-covers'
+import { COVERS, MAX_COVER_MB, SIZED_COVERS, SMALL_ENDING, coverAddress, makeSmallCover } from '@/lib/course-covers'
 import { unguessableName } from '@/lib/upload-name'
 
 const EXTENSION_FOR_TYPE: Record<string, string> = {
@@ -25,6 +23,8 @@ interface FileUploaderProps {
   folder: string
   currentUrl?: string
   onUpload: (url: string) => void
+  /** A page that saves waits for the file. */
+  onUploading?: (busy: boolean) => void
 }
 
 export default function FileUploader({
@@ -32,33 +32,37 @@ export default function FileUploader({
   accept,
   folder,
   currentUrl,
-  onUpload
+  onUpload,
+  onUploading,
 }: FileUploaderProps) {
   const [uploading, setUploading] = useState(false)
   const [fileUrl, setFileUrl] = useState(currentUrl || '')
   const [fileName, setFileName] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // An upload can take minutes. By then the page may show something else, and
+  // the file of one lesson is not to land in another.
+  const latest = useRef({ here: true, onUpload, onUploading })
+  useEffect(() => {
+    latest.current = { here: true, onUpload, onUploading }
+  })
+  useEffect(() => () => {
+    latest.current.here = false
+    latest.current.onUploading?.(false)
+  }, [])
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
     try {
-      console.log('Upload started')
       setUploading(true)
-
-      if (!event.target.files || event.target.files.length === 0) {
-        console.log('No file selected')
-        throw new Error('You must select a file to upload.')
-      }
-
-      const file = event.target.files[0]
-      console.log('File selected:', file.name, file.type, file.size)
+      onUploading?.(true)
       setFileName(file.name)
 
       const isCover = folder === COVERS
       const maxMb = isCover ? MAX_COVER_MB : 50
       if (file.size > maxMb * 1024 * 1024) {
-        console.log('File too large')
         throw new Error(
-          isCover ? `Choose a picture smaller than ${maxMb} MB.` : `File size must be less than ${maxMb}MB.`
+          isCover ? `Choose a picture smaller than ${maxMb} MB.` : `Choose a file smaller than ${maxMb} MB.`
         )
       }
 
@@ -81,41 +85,29 @@ export default function FileUploader({
           .upload(`${SIZED_COVERS}/${uniqueFileName}${SMALL_ENDING}`, small, FOR_GOOD)
         if (!smallError) filePath = `${SIZED_COVERS}/${uniqueFileName}`
       }
-      
-      console.log('Uploading to:', filePath)
 
       const { error: uploadError } = await supabase.storage
         .from('course-materials')
         .upload(filePath, file, isCover ? FOR_GOOD : undefined)
 
-      console.log('Upload response, error:', uploadError)
+      if (uploadError) throw uploadError
 
-      if (uploadError) {
-        console.error('Upload error:', uploadError)
-        throw uploadError
-      }
-
-      console.log('Getting public URL...')
       const { data: { publicUrl } } = supabase.storage
         .from('course-materials')
         .getPublicUrl(filePath)
 
-      console.log('Public URL:', publicUrl)
-
+      if (!latest.current.here) return
       setFileUrl(publicUrl)
-      onUpload(publicUrl)
-
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
-      }
-
-      console.log('Upload complete!')
-    } catch (error: any) {
+      latest.current.onUpload(publicUrl)
+    } catch (error) {
       console.error('Upload error:', error)
-      toast.error(`Error uploading file: ${error.message}`)
+      const why = error instanceof Error ? error.message : ''
+      toast.error(why.startsWith('Choose a') ? why : `The file was not uploaded. Check your connection, then try again.${why ? ` (${why})` : ''}`)
     } finally {
-      console.log('Setting uploading to false')
+      // The same file can be chosen again after a failure.
+      if (fileInputRef.current) fileInputRef.current.value = ''
       setUploading(false)
+      latest.current.onUploading?.(false)
     }
   }
 
@@ -128,54 +120,28 @@ export default function FileUploader({
     }
   }
 
+  const button = 'inline-flex min-h-12 items-center rounded-full border border-gray-300 bg-white px-6 text-base font-medium text-gray-900 hover:border-gray-400 disabled:opacity-50 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600'
+  const quiet = 'inline-flex min-h-12 items-center text-base text-gray-600 underline-offset-4 hover:text-gray-900 hover:underline cursor-pointer'
+  const choose = () => fileInputRef.current?.click()
+
   return (
-    <div className="space-y-2">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept={accept}
-        onChange={handleFileUpload}
-        disabled={uploading}
-        className="hidden"
-        id={`file-upload-${folder}`}
-      />
-      
-      {!fileUrl ? (
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploading}
-          className="w-full border-dashed border-2 h-24 flex flex-col gap-2"
-        >
-          <Upload className="h-6 w-6" />
-          <span>{uploading ? 'Uploading...' : label}</span>
-        </Button>
+    <div>
+      <input ref={fileInputRef} type="file" accept={accept} onChange={handleFileUpload} disabled={uploading} className="hidden" id={`file-upload-${folder}`} />
+      {!fileUrl || uploading ? (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <button type="button" onClick={choose} disabled={uploading} className={button}>{uploading ? 'Uploading...' : label}</button>
+          {uploading && <span role="status" className="min-w-0 break-words text-base text-gray-600">{fileName}</span>}
+        </div>
       ) : (
-        <div className="border rounded-lg p-4 flex items-center justify-between bg-gray-50">
-          <div className="flex items-center gap-3">
-            <File className="h-8 w-8 text-gray-600" />
-            <div>
-              <p className="text-sm font-medium">{fileName || 'Uploaded file'}</p>
-              <a 
-                href={fileUrl} 
-                target="_blank" 
-                rel="noopener noreferrer"
-                className="text-xs text-blue-600 hover:underline"
-              >
-                View file
-              </a>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={removeFile}
-            className="text-red-500 hover:text-red-600"
-          >
-            <X className="h-4 w-4" />
-          </Button>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          {folder === COVERS && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={coverAddress(fileUrl, 320)} alt="" loading="lazy" className="aspect-video w-32 rounded-lg border border-gray-200 object-cover" />
+          )}
+          <span className="min-w-0 break-words text-base text-gray-900">{fileName || (folder === COVERS ? 'Your cover' : 'Your file')}</span>
+          <a href={fileUrl} target="_blank" rel="noopener noreferrer" className={quiet}>View</a>
+          <button type="button" onClick={choose} className={quiet}>Replace</button>
+          <button type="button" onClick={removeFile} className={quiet}>Remove</button>
         </div>
       )}
     </div>
