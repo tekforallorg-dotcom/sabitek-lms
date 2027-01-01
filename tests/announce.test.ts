@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
-import { asksFirst, tells, type Delivery } from '@/lib/instructor-home/announce'
+import { asksFirst, goesTo, tells, type Delivery } from '@/lib/instructor-home/announce'
 
 /**
  * An instructor's message to a course, against the made-up database and a
@@ -167,7 +168,9 @@ describe('sending it again', () => {
     mailService = (_, mails) => takes(mails)
     const second = await send('class45')
     expect(addresses()).toEqual(missed)
-    expect(second.body).toMatchObject({ failed: 0, byEmail: first.body.byEmail + 2 })
+    // The two are new, and not among those who had it.
+    expect(second.body).toMatchObject({ failed: 0, byEmail: first.body.byEmail + 2, before: 43 })
+    expect(tells(second.body, { one: 'pupil', many: 'pupils' }).says).toMatch(/^Sent to 2 more now\. 43 had it already/)
   })
 
   it('asks the mail service again under the same key when its answer was lost, and then says it does not know', async () => {
@@ -190,6 +193,35 @@ describe('sending it again', () => {
   it('waits its turn when the mail service says it is too soon', async () => {
     mailService = (n, mails) => (n === 1 ? Response.json({ name: 'rate_limit_exceeded', message: 'x', statusCode: 429 }, { status: 429 }) : takes(mails))
     expect((await send('one')).body).toMatchObject({ byEmail: 1, failed: 0 })
+  })
+})
+
+describe('the id of a notice', () => {
+  it('cannot be worked out from the message, and is another one under another secret', async () => {
+    const day = new Date().toISOString().slice(0, 10)
+    await send('one', 'See you on Monday', { day })
+    const [first] = notices()
+    const inside = JSON.stringify([courseOf('one').id, day, 'See you on Monday'])
+    for (const known of [`${inside}\n${first.user_id}`, `announcement:${inside}:${first.user_id}`]) {
+      expect(createHash('sha256').update(known).digest('hex').slice(0, 8)).not.toBe(String(first.id).slice(0, 8))
+    }
+    db.notifications = db.notifications.filter((row) => row.type !== 'announcement')
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'another')
+    await send('one', 'See you on Monday', { day })
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'made-up')
+    expect(notices()).toHaveLength(1)
+    expect(notices()[0].id).not.toBe(first.id)
+  })
+
+  it('held by somebody else’s notice is a failure, and never a delivery', async () => {
+    await send('one')
+    // As if somebody had put a notice of their own there first, and called it sent.
+    notices()[0].user_id = people.pupil.id
+    posted = []
+    const { body } = await send('one')
+    expect(body).toMatchObject({ people: 1, failed: 1, byEmail: 0, inSabitek: 0, before: 0 })
+    expect(posted).toEqual([])
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('announcement'), expect.any(String), expect.stringContaining('somebody else'))
   })
 })
 
@@ -227,12 +259,24 @@ describe('how it is put', () => {
     expect(asksFirst({ people: 45, withEmail: 45 }, words)).toBe('Send this to 45 learners now? They get it by email and in Sabitek.')
     expect(asksFirst({ people: 45, withEmail: 40 }, words)).toBe('Send this to 45 learners now? 40 get it by email. 5 see it in Sabitek only, because we have no email address for them.')
     expect(asksFirst({ people: 1, withEmail: 1 }, words)).toBe('Send this to 1 learner now? It goes by email and in Sabitek.')
-    expect(asksFirst({ people: 45, withEmail: 40 }, words, 'x'.repeat(300))).toContain('only the beginning of it is shown')
+  })
+  it('promises emails above the field only where somebody has an address, and says how many have none', () => {
+    expect(goesTo({ people: 45, withEmail: 45 })).toBe('It goes to everybody on this course, by email and in Sabitek. Replies come to your email.')
+    expect(goesTo({ people: 45, withEmail: 0 })).toBe('It goes to everybody on this course, in Sabitek. Nobody here has an email address.')
+    expect(goesTo({ people: 45, withEmail: 40 })).toBe('It goes to everybody on this course: 40 by email and in Sabitek, and 5 in Sabitek only, because they have no email address. Replies come to your email.')
+    expect(goesTo({ people: 45, withEmail: 44 })).toContain('1 in Sabitek only, because that one has no email address')
+    // Not known yet, or not to be had.
+    expect(goesTo(null)).toBe('It goes to everybody on this course.')
+  })
+  it('keeps those who had it apart from those who got it now', () => {
+    expect(tells(delivery({ before: 42 }), words)).toEqual({ says: 'Sent to 3 more now. 42 had it already, so 45 of 45 learners have it by email.', good: true, again: false })
+    expect(tells(delivery({ byEmail: 40, before: 40, failed: 5 }), words).says).toBe('Nobody new has it. 40 of 45 learners had it already. 5 messages did not go out. Send it again to reach the rest. Nobody gets it twice.')
+    expect(tells(delivery({ before: 45 }), words).says).toBe('They already had this very message today, so it was not sent again.')
   })
   it('says how many it was really sent to, and what is left to do', () => {
     expect(tells(delivery(), words)).toEqual({ says: 'Sent to 45 of 45 learners by email.', good: true, again: false })
     expect(tells(delivery({ byEmail: 40, inSabitek: 5 }), words).says).toBe('Sent to 45 of 45 learners: 40 by email, 5 in Sabitek only.')
-    expect(tells(delivery({ byEmail: 42, failed: 3 }), words)).toEqual({ says: 'Sent to 42 of 45 learners by email. 3 emails did not go out. Send it again to reach the rest. Nobody gets it twice.', good: false, again: true })
+    expect(tells(delivery({ byEmail: 42, failed: 3 }), words)).toEqual({ says: 'Sent to 42 of 45 learners by email. 3 messages did not go out. Send it again to reach the rest. Nobody gets it twice.', good: false, again: true })
     expect(tells(delivery({ byEmail: 30, left: 15 }), words).again).toBe(true)
     expect(tells(delivery({ byEmail: 44, unknown: 1 }), words)).toMatchObject({ good: false, again: false })
     expect(tells(delivery({ before: 45 }), words).says).toContain('not sent again')

@@ -21,18 +21,27 @@ export interface Delivery {
   unknown: number
   /** Not reached yet: there was no time. Sending again goes on from here. */
   left: number
-  /** How many of them had this very message before. */
+  /** Of those who have it, by email or in Sabitek: how many had it before this time. */
   before: number
 }
 
 export const LONGEST_MESSAGE = 2000
-const SEEN_IN_SABITEK = 100
 
 type Words = HomeSelected['words']
 const count = (n: number, { one, many }: Words) => `${n} ${n === 1 ? one : many}`
 
+/** Above the field. `reach` is null until it is known, and then nothing is promised about emails. */
+export function goesTo(reach: Reach | null): string {
+  const replies = ' Replies come to your email.'
+  if (!reach) return 'It goes to everybody on this course.'
+  const without = reach.people - reach.withEmail
+  if (without === 0) return `It goes to everybody on this course, by email and in Sabitek.${replies}`
+  if (reach.withEmail === 0) return 'It goes to everybody on this course, in Sabitek. Nobody here has an email address.'
+  return `It goes to everybody on this course: ${reach.withEmail} by email and in Sabitek, and ${without} in Sabitek only, because ${without === 1 ? 'that one has' : 'they have'} no email address.${replies}`
+}
+
 /** Before it goes: who gets it, and how. */
-export function asksFirst({ people, withEmail }: Reach, words: Words, message = ''): string {
+export function asksFirst({ people, withEmail }: Reach, words: Words): string {
   const without = people - withEmail
   const how =
     without === 0
@@ -40,23 +49,29 @@ export function asksFirst({ people, withEmail }: Reach, words: Words, message = 
       : withEmail === 0
         ? 'It is shown in Sabitek only, because there is no email address for them.'
         : `${withEmail} ${withEmail === 1 ? 'gets' : 'get'} it by email. ${without} ${without === 1 ? 'sees' : 'see'} it in Sabitek only, because we have no email address for them.`
-  // The bell shows two lines of a notice.
-  const cut = without > 0 && message.length > SEEN_IN_SABITEK ? ' In Sabitek only the beginning of it is shown.' : ''
-  return `Send this to ${count(people, words)} now? ${how}${cut}`
+  return `Send this to ${count(people, words)} now? ${how}`
 }
 
 /** After it went: how many have it, and what did not go as it should. `again`: there is something left to send. */
 export function tells({ people, byEmail, inSabitek, failed, unknown, left, before }: Delivery, words: Words): { says: string; good: boolean; again: boolean } {
   const have = byEmail + inSabitek
-  if (before === people && have === people) {
-    return { says: 'They already had this very message today, so it was not sent again.', good: true, again: false }
-  }
-  const says = [
+  const now = have - before
+  const all = count(people, words)
+  const how = inSabitek === 0 ? ' by email' : byEmail === 0 ? ' in Sabitek' : `: ${byEmail} by email, ${inSabitek} in Sabitek only`
+  const sent =
     have === 0
       ? 'No message has gone out yet.'
-      : `Sent to ${have} of ${count(people, words)}${inSabitek === 0 ? ' by email' : byEmail === 0 ? ' in Sabitek' : `: ${byEmail} by email, ${inSabitek} in Sabitek only`}.`,
+      : before === 0
+        ? `Sent to ${have} of ${all}${how}.`
+        : now === 0
+          ? have === people
+            ? 'They already had this very message today, so it was not sent again.'
+            : `Nobody new has it. ${have} of ${all} had it already.`
+          : `Sent to ${now} more now. ${before} had it already, so ${have} of ${all} have it${how}.`
+  const says = [
+    sent,
     left > 0 && `${left} ${left === 1 ? 'is' : 'are'} still to go.`,
-    failed > 0 && `${failed} ${failed === 1 ? 'email' : 'emails'} did not go out.`,
+    failed > 0 && `${failed} ${failed === 1 ? 'message' : 'messages'} did not go out.`,
     unknown > 0 && `We cannot tell if ${unknown} ${unknown === 1 ? 'email' : 'emails'} went out, so ${unknown === 1 ? 'it is' : 'they are'} not sent a second time.`,
     left + failed > 0 && 'Send it again to reach the rest. Nobody gets it twice.',
   ]

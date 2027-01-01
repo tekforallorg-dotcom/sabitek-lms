@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { isClassEmail } from '@/lib/class-accounts'
 import { EMAILS_AT_ONCE, sendCourseAnnouncementEmails } from '@/lib/email'
 import { supabaseAdmin } from '@/lib/supabase-admin'
@@ -17,7 +17,8 @@ import { addressesOf, courseFor, HomeError, type CourseRow, type Viewer } from '
  * Sending again never writes to anybody twice. Each person's notice in Sabitek
  * has an id made from the message and the person, so the database lets it be
  * written once, and whoever writes it is the one who sends the email. What came
- * of the email is kept on the notice.
+ * of the email is kept on the notice. The id is made with a secret: nobody who
+ * knows the message can work it out, and put something else in its place first.
  */
 
 /** Kept in the notice's `entity_type`. */
@@ -57,7 +58,9 @@ export async function reachOf(viewer: Viewer, courseId: string): Promise<Reach> 
 
 /** An id that is the same for the same message, day and person, and for nothing else. */
 function noticeId(message: string, person: string): string {
-  const hash = createHash('sha256').update(`${message}\n${person}`).digest('hex')
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!secret) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set')
+  const hash = createHmac('sha256', secret).update(`announcement:${message}:${person}`).digest('hex')
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`
 }
 
@@ -75,7 +78,7 @@ export async function announce(
   if (me.error) throw new Error(me.error.message)
   if (people.length === 0) throw new HomeError('Nobody has joined this course yet.', 400)
 
-  const mark = createHash('sha256').update(JSON.stringify([course.id, day, message])).digest('hex')
+  const mark = JSON.stringify([course.id, day, message])
   const delivery: Delivery = { people: people.length, byEmail: 0, inSabitek: 0, failed: 0, unknown: 0, left: 0, before: 0 }
 
   for (let from = 0; from < people.length; from += EMAILS_AT_ONCE) {
@@ -99,16 +102,21 @@ export async function announce(
   async function handTo(some: Person[]) {
     const notices = new Map(some.map((person) => [noticeId(mark, person.id), person]))
     const ids = [...notices.keys()]
-    const held = await supabaseAdmin.from('notifications').select('id, entity_type').in('id', ids)
+    const held = await supabaseAdmin.from('notifications').select('id, user_id, entity_type').in('id', ids)
     if (held.error) throw new Error(held.error.message)
 
     const mine: string[] = []
     const failedBefore: string[] = []
-    for (const { id, entity_type } of held.data) {
-      delivery.before++
-      if (entity_type === STATE.sent) delivery.byEmail++
-      else if (entity_type === STATE.noMailbox) delivery.inSabitek++
-      else if (entity_type === STATE.failed) failedBefore.push(id)
+    for (const { id, user_id, entity_type } of held.data) {
+      if (user_id !== notices.get(id)!.id) {
+        // It should not be possible. Whatever it is, this person does not have the message.
+        console.error('announcement: the notice', id, 'belongs to somebody else')
+        delivery.failed++
+      } else if (entity_type === STATE.sent || entity_type === STATE.noMailbox) {
+        delivery.before++
+        if (entity_type === STATE.sent) delivery.byEmail++
+        else delivery.inSabitek++
+      } else if (entity_type === STATE.failed) failedBefore.push(id)
       else delivery.unknown++
     }
     if (failedBefore.length > 0) {

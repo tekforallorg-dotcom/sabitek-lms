@@ -271,6 +271,8 @@ describe('the course results', () => {
     signIn(...MARIAM)
     page = renderPage(createElement(Results, { slug: 'secret-fractions' }))
     await reply('course-analytics', 200, results(over))
+    // For the line above the message.
+    await reply('announce?courseId', 200, { people: 32, withEmail: 0 })
   }
 
   it('say each finding in a sentence, with the words and figures beside every bar', async () => {
@@ -302,6 +304,17 @@ describe('the course results', () => {
   }
   const written = () => page.all().find((n) => n.type === 'textarea')!.props.value
   const delivery = { people: 31, byEmail: 31, inSabitek: 0, failed: 0, unknown: 0, left: 0, before: 0 }
+
+  it('promise no email above the message when nobody has an address, or while that is not known', async () => {
+    signIn(...MARIAM)
+    page = renderPage(createElement(Results, { slug: 'secret-fractions' }))
+    await reply('course-analytics', 200, results())
+    await shows('It goes to everybody on this course.')
+    expect(text()).not.toMatch(/by email|your email/)
+    await reply('announce?courseId', 200, { people: 32, withEmail: 0 })
+    await shows('in Sabitek. Nobody here has an email address.')
+    expect(text()).not.toMatch(/by email|your email/)
+  })
 
   it('send a message only after asking once more with the server’s own number, and say how many it was sent to', async () => {
     await open()

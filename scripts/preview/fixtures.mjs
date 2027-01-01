@@ -304,6 +304,13 @@ export function buildWorld() {
   // An instructor of a training organisation, for the pictures: once with learners who
   // need help ("academy"), and once with questions waiting ("academyasked").
   const academy = uuid(5, 20)
+  // A learner without an email address, whose messages are in the bell only.
+  const reader = instructor('academylearner', { role: 'learner', full_name: 'Bola Adewale', email: 'bola.adewale@abuja-academy.class.sabitek.app' })
+  const told = (hours, type, title, body, href, read) => db.notifications.push({ id: id(10), user_id: reader, type, title, body, href, read_at: read ? ago(hours / 24) : null, created_at: ago(hours / 24) })
+  told(1, 'announcement', 'Announcement: AI for Beginners', 'Dear all,\n\nWe meet online on Monday at 10 in the morning, not at 9.\n\nBefore we meet:\n1. Finish lesson 3, “Asking a good question”.\n2. Write down one thing at work that you would like to do faster.\n3. Bring an email you had to write this week. Take out any names and figures first.\n\nIf the quiz in lesson 3 gives you trouble, look at question 4 again. Most of us missed it the first time.\n\nSee you on Monday.\nAmara', '/dashboard', false)
+  told(20, 'system', 'Your instructor answered your question', 'On "Checking what it tells you"', '/courses', false)
+  told(50, 'announcement', 'Announcement: Digital Marketing with AI', 'The recording of Thursday is in lesson 2.', '/dashboard', true)
+  for (let n = 0; n < 16; n++) told(80 + n * 30, 'completion', `You finished lesson ${16 - n}`, null, '/dashboard', true)
   db.institutions.push({ id: academy, type: 'training_center', terminology_pack: null, name: 'Abuja Digital Academy', slug: 'abuja-academy', status: 'approved' })
   const AI = [
     ['Getting to know AI', ['What AI is, and what it is not', 'Where you already use it', 'Asking a good question']],

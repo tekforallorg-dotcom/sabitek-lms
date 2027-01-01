@@ -163,6 +163,12 @@ const SHOTS = [
     `(async () => { for (let i = 0; i < 80; i++) { if (document.body.innerText.includes('joined.')) return; await new Promise((r) => setTimeout(r, 250)) } throw new Error('the results did not open') })()`,
     ...(open ? [`document.querySelectorAll('details').forEach((d) => { d.open = true })`, `document.getElementById('message-text').focus()`, type('We meet online on Monday at 10.'), press('Send message'), `new Promise((r) => setTimeout(r, 1500))`,
       `(() => { if (!document.body.innerText.includes('Send this to 42 learners now?')) throw new Error('not asked first') })()`] : [])] }])),
+  // The bell of somebody without an email address: the message opened, and the list down to "Show older".
+  ...[LAPTOP, [360, 740]].flatMap((size) => [
+    [`final-bell-${size[0]}`, 'academylearner', size, { path: '/dashboard', settle: 1500, steps: [`document.querySelector('[aria-controls=notifications]').click()`, `new Promise((r) => setTimeout(r, 1200))`, `document.querySelector('#notifications li button').click()`] }],
+    [`final-bell-older-${size[0]}`, 'academylearner', size, { path: '/dashboard', settle: 1000, steps: [`document.querySelector('[aria-controls=notifications]').click()`, `new Promise((r) => setTimeout(r, 1200))`, press('Show older'), `new Promise((r) => setTimeout(r, 1000))`,
+      `(() => { const n = document.querySelectorAll('#notifications li').length; if (n !== 19) throw new Error(n + ' shown, not 19'); const small = [...document.querySelectorAll('#notifications button, #notifications a')].filter((b) => b.getBoundingClientRect().height < 48); if (small.length) throw new Error(small.length + ' under 48px'); document.querySelector('#notifications .overflow-y-auto').scrollTo(0, 9999) })()`] }],
+  ]),
   // By way of Home, as people go there.
   ...['class45', 'few', 'edited', 'big400', 'long55'].flatMap((who) => [LAPTOP, PHONE].map((size) => [`ins-results-${who}-${size[0]}`, who, size, { full: true, steps: [
     `(() => { [...document.querySelectorAll('a')].find((a) => a.getAttribute('href').endsWith('/analytics')).click() })()`,

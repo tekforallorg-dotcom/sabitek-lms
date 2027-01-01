@@ -6,7 +6,7 @@ import { Block, Empty, mainButton, plainLink, Title } from '@/adaptive/ui/parts'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
-import { asksFirst, LONGEST_MESSAGE, tells, type Reach } from '@/lib/instructor-home/announce'
+import { asksFirst, goesTo, LONGEST_MESSAGE, tells, type Reach } from '@/lib/instructor-home/announce'
 import { fetchReach, fetchResults, homeStore, keepFresh, RequestError, sendMessage, useHome, type HomeSnapshot } from '@/lib/instructor-home/client'
 import { onDate, plainDate } from '@/lib/instructor-home/dates'
 import { chancesFinding, ENOUGH, finishers, joining, lessonFinding, questionFinding, quizToOpen, standing } from '@/lib/instructor-home/results'
@@ -389,6 +389,15 @@ function Message({ courseId, words }: { courseId: string; words: CourseResults['
     if (step === 'sure') ask.current?.focus()
   }, [step])
 
+  // For the line above the field. Without it the line promises less, and the number is asked for again before sending.
+  useEffect(() => {
+    let gone = false
+    fetchReach(courseId).then((answer) => !gone && setReach(answer), () => {})
+    return () => {
+      gone = true
+    }
+  }, [courseId])
+
   const count = async () => {
     setTold(null)
     setStep('counting')
@@ -424,7 +433,7 @@ function Message({ courseId, words }: { courseId: string; words: CourseResults['
     <Block id="message" title={`Write to your ${words.many}`}>
       <div className="px-5 py-6 sm:px-8">
         <label htmlFor="message-text" className="mb-3 block text-base text-gray-600">
-          It goes to everybody on this course, by email and in Sabitek. Replies come to your email.
+          {goesTo(reach)}
         </label>
         <textarea
           id="message-text"
@@ -449,7 +458,7 @@ function Message({ courseId, words }: { courseId: string; words: CourseResults['
         ) : (
           <div className="mt-3">
             <p ref={ask} tabIndex={-1} className="text-base font-medium text-gray-900 outline-none">
-              {asksFirst(reach!, words, text.trim())}
+              {asksFirst(reach!, words)}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2">
               <button type="button" className={mainButton} aria-disabled={step === 'sending'} onClick={send}>
