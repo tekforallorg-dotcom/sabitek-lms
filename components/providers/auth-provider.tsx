@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
-import { useRouter, usePathname } from 'next/navigation'
+import { enter } from '@/lib/enter'
 
 interface AuthContextType {
   user: User | null
@@ -21,8 +21,6 @@ export const useAuthContext = () => useContext(AuthContext)
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
-  const router = useRouter()
-  const pathname = usePathname()
 
   useEffect(() => {
     // Check active session
@@ -41,49 +39,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Listen for auth changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+      (event, session) => {
         console.log('Auth event:', event)
         setUser(session?.user ?? null)
         setLoading(false)
 
-        // Handle sign out
-        if (event === 'SIGNED_OUT') {
-          router.push('/')
-        }
-        // Handle sign in
-        else if (event === 'SIGNED_IN' && pathname?.startsWith('/auth/')) {
-          // Don't auto-redirect from reset-password page - user needs to update password first
-          if (pathname === '/auth/reset-password') {
-            console.log('Auth event: SIGNED_IN on reset-password page, skipping auto-redirect')
-            return
-          }
-
-          // Get user role and redirect accordingly
-          if (session?.user) {
-            const { data: profile } = await supabase
-              .from('users')
-              .select('role')
-              .eq('id', session.user.id)
-              .single()
-
-            if (profile?.role === 'instructor') {
-              router.push('/instructor')
-            } else {
-              router.push('/dashboard')
-            }
-          }
-        }
+        // An old session that has run out is announced like this too, on any
+        // page. The front page and the sign-in pages are right where they are.
+        const here = window.location.pathname
+        if (event === 'SIGNED_OUT' && here !== '/' && !here.startsWith('/auth/')) enter('/')
+        // Signing in is followed by whoever did it (useAuth, the callback page):
+        // they know where the person was going.
       }
     )
 
     return () => {
       subscription.unsubscribe()
     }
-  }, [router, pathname])
+  }, [])
 
   const signOut = async () => {
     await supabase.auth.signOut()
-    router.push('/')
+    enter('/')
   }
 
   return (

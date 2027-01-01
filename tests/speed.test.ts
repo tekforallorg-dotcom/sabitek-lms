@@ -44,7 +44,7 @@ describe('sign-in state is loaded once per page, not once per component', () => 
   })
 
   it('accepting a staff invite re-reads the role before moving on', () => {
-    expect(read('app/join/team/[token]/page.tsx')).toMatch(/await refresh\(\)\s+router\.push/)
+    expect(read('app/join/team/[token]/page.tsx')).toMatch(/await refresh\(\)\s+enter\(/)
   })
 
   it('the home-route lookup reports a database error instead of answering "learner"', () => {

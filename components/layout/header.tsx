@@ -4,6 +4,7 @@ import { useRouter, usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { isPlatformAdmin } from '@/lib/route-access'
 import NotificationBell from '@/components/layout/NotificationBell'
 // Wallet feature hidden (routes remain; nav entry removed)
 import { User, Settings, LogOut, ChevronDown, Sparkles } from 'lucide-react'
@@ -48,7 +49,7 @@ export default function Header() {
 
 
   // As the route guard has it: a school's instructor can have another platform role.
-  const isInstructor = userProfile?.role === 'instructor' || userProfile?.is_super_admin || homeRoute === '/instructor'
+  const isInstructor = userProfile?.role === 'instructor' || isPlatformAdmin(userProfile) || homeRoute === '/instructor'
 
   const handleLogout = async () => {
     try {

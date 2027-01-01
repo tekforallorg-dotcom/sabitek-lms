@@ -77,8 +77,8 @@ export default function LoginPage() {
     if (result.error) {
       setError(result.error.message)
     }
-
-    setIsLoading(false)
+    if (result.error || result.stayed) setIsLoading(false)
+    // Signed in: the button stays busy until the next page is there.
   }
 
   return (

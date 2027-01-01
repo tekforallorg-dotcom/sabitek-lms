@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { useAuth, revalidateHomeRoute, verifyHomeRoute } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
-import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import GuardWait from '@/components/auth/GuardWait'
+import { arrived, sendHome } from '@/lib/enter'
+import { isPlatformAdmin } from '@/lib/route-access'
 import { fetchMyMembership } from '@/lib/my-membership'
 
 type Requirement = 'auth' | 'learner' | 'instructor' | 'institution'
@@ -74,6 +76,9 @@ export default function RouteGuard({
   // question is asked again for them.
   const [stayFor, setStayFor] = useState<string | null>(null)
   const stay = stayFor !== null && stayFor === user?.id
+  // Sent to their own area a moment ago, and back here: not sent again.
+  const [stuckFor, setStuckFor] = useState<string | null>(null)
+  const stuck = stuckFor !== null && stuckFor === user?.id
   // Whose check is in flight (a user id), so one person's slow check never
   // blocks the check for whoever signs in next.
   const verifyingFor = useRef<string | null>(null)
@@ -100,11 +105,11 @@ export default function RouteGuard({
         // is not about what is on screen any more.
         if (!mounted.current || userIdRef.current !== askedFor) return
         if (fresh === null) setStayFor(askedFor)
-        else if (fresh !== here) router.replace(fresh)
+        else if (fresh !== here && !sendHome(fresh)) setStuckFor(askedFor)
         // fresh === here: the shared state now says so and the page is drawn.
       })
     },
-    [router, stay]
+    [stay]
   )
 
   useEffect(() => {
@@ -123,7 +128,7 @@ export default function RouteGuard({
         // Access is allowed for anyone with an instructor persona (users.role
         // or server-resolved home); others go to THEIR home, never a
         // hardcoded route another guard might bounce them away from.
-        if (userProfile.role === 'instructor' || userProfile.is_super_admin) break
+        if (userProfile.role === 'instructor' || isPlatformAdmin(userProfile)) break
         if (homeRoute === null) return // wait for the authority
         if (homeRoute !== '/instructor') {
           leaveUnlessHomeIs('/instructor')
@@ -140,7 +145,7 @@ export default function RouteGuard({
       case 'institution': {
         // /institution/apply is open to any signed-in user (it is how you
         // become an institution); everything else needs active membership.
-        if (pathname === '/institution/apply' || userProfile.is_super_admin) {
+        if (pathname === '/institution/apply' || isPlatformAdmin(userProfile)) {
           setMembershipState('member')
           break
         }
@@ -160,7 +165,7 @@ export default function RouteGuard({
                 // Confirmed non-member: send to their resolved home (never
                 // /institution/*, so no loop is possible).
                 setMembershipState('not_member')
-                router.replace(homeRoute && homeRoute !== '/institution/dashboard' ? homeRoute : '/dashboard')
+                if (!sendHome(homeRoute && !homeRoute.startsWith('/institution/') ? homeRoute : '/dashboard')) setStuckFor(user.id)
               } else {
                 // Transient failure: do NOT bounce; let the page's own
                 // error states handle it instead of redirect-looping.
@@ -186,7 +191,7 @@ export default function RouteGuard({
     (require === 'instructor' &&
       homeRoute === null &&
       userProfile?.role !== 'instructor' &&
-      !userProfile?.is_super_admin)
+      !isPlatformAdmin(userProfile))
   const resolvingMembership =
     require === 'institution' &&
     pathname !== '/institution/apply' &&
@@ -201,13 +206,14 @@ export default function RouteGuard({
       (require === 'instructor' &&
         homeRoute !== '/instructor' &&
         userProfile?.role !== 'instructor' &&
-        !userProfile?.is_super_admin))
+        !isPlatformAdmin(userProfile)))
 
-  if (loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving) {
-    return (
-      <SabiPageLoader text="Loading..." />
-    )
-  }
+  const waiting = loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving
+  useEffect(() => {
+    if (!waiting) arrived()
+  }, [waiting])
+
+  if (waiting) return <GuardWait text="Loading..." stuck={stuck} />
 
   return <>{children}</>
 }

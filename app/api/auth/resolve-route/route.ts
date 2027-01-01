@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { extractBearerToken } from '@/lib/validations'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 
 
 /**
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
     const [profileResult, membershipResult] = await Promise.all([
       supabaseAdmin
         .from('users')
-        .select('role, is_super_admin')
+        .select('role, is_super_admin, status')
         .eq('id', user.id)
         .maybeSingle(),
       // Institution membership (bypasses RLS via service role)
@@ -47,11 +48,11 @@ export async function GET(request: NextRequest) {
     const adminProfile = profileResult.data
     const institutionMembership = membershipResult.data
 
-    const profileRow = adminProfile as { role: string; is_super_admin?: boolean } | null
+    const profileRow = adminProfile as { role: string; is_super_admin?: boolean; status?: string } | null
 
     // Platform super admins land in the admin console, not the learner
     // dashboard (previously they were stranded on /dashboard).
-    if (profileRow?.is_super_admin) {
+    if (isPlatformAdmin(profileRow)) {
       return apiSuccess({ route: '/admin', display_role: 'Platform Admin', institution_name: null })
     }
 

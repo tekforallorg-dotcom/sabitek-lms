@@ -8,6 +8,7 @@ import { z } from 'zod'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { enter } from '@/lib/enter'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -161,7 +162,7 @@ function RegisterPageContent() {
           router.push('/auth/login')
           return
         }
-        router.push(payload.next_route || '/dashboard')
+        enter(payload.next_route || '/dashboard')
       } catch {
         setError('Could not create the account. Please try again.')
         setIsLoading(false)
