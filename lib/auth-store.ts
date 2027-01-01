@@ -367,7 +367,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
   /**
    * Somebody else who asked the server heard what this person is here: the
-   * organisation guard, from my-membership. The same as the record: nothing
+   * organisation guard, from my-membership, or a home page, from whose figures
+   * it was sent. The same as the record: nothing
    * changes, and nobody is told. Different: the record is in doubt until
    * resolve-route, asked anew, settles it (reconfirmRoute), because this answer
    * says nothing about their menu and home.

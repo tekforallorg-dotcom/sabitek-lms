@@ -16,6 +16,7 @@ const here = vi.hoisted(() => ({
   sentTo: [] as string[],
   /** What resolve-route said last, and what it says when it is asked again. */
   confirmed: {} as { route: string; place: unknown },
+  before: {} as { route: string; place: unknown },
   next: null as null | { route: string; place: unknown } | 'down',
   reply: null as unknown as () => Response | Promise<Response>,
 }))
@@ -26,11 +27,17 @@ vi.mock('@/hooks/useAuth', () => ({
   reconfirmHomeRoute: async () => {
     here.asked.push('who')
     if (here.next === 'down') return null
-    here.confirmed = here.next ?? here.confirmed
+    here.confirmed = here.next ?? (here.confirmed.place === undefined ? here.before : here.confirmed)
     record.tell.forEach((tell) => tell())
     return here.confirmed.route
   },
   revalidateHomeRoute: () => {},
+  confirmPlace: (_: string, place: unknown) => {
+    if (JSON.stringify(place) === JSON.stringify(here.confirmed.place)) return
+    here.before = here.confirmed
+    here.confirmed = { ...here.confirmed, place: undefined }
+    record.tell.forEach((tell) => tell())
+  },
 }))
 vi.mock('@/lib/enter', () => ({ enter: () => {}, sendHome: (to: string) => (here.sentTo.push(to), true) }))
 vi.mock('@/components/institution/OldDashboard', () => ({ default: () => 'THE OLD ORGANISATION PAGE' }))
