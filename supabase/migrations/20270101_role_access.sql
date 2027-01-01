@@ -6,7 +6,8 @@
 -- 1. Approved schools' contact details and our review notes were readable by
 --    anybody, signed in or not: the row rule says "approved schools are public"
 --    and every column came with the row. The site reads schools through its
---    server, so the browser's roles keep the public columns only.
+--    server, so the browser's roles keep the public columns only. The same for
+--    the join codes of cohorts.
 -- 2. "Platform admin" in the database means an ACTIVE super admin. The unused
 --    platform_role values (support, partnerships ...) no longer count as one.
 -- 3. A school's own course is read by the people who run the school and its
@@ -22,6 +23,17 @@ grant select (
   id, name, slug, type, description, logo_url, banner_url, accent_color, website,
   country, state, lga, status, verified_at, terminology_pack, created_at, updated_at, created_by
 ) on public.institutions to anon, authenticated;
+
+-- A cohort's join code was readable by every learner in it and every viewer on
+-- the team. It goes through the server, to those who run the cohort.
+revoke select on public.cohorts from anon, authenticated;
+grant select (
+  id, program_id, name, slug, description, enrollment_mode, seat_limit, access_code_expires_at,
+  access_code_max_uses, access_code_uses, start_date, end_date, enrollment_start_date, enrollment_end_date,
+  status, default_sponsorship, allow_late_enrollment, send_welcome_email, send_reminder_emails, created_by,
+  created_at, updated_at, code_expires_at, code_max_uses
+) on public.cohorts to anon, authenticated;
+-- (A column added to either table later is not readable by browsers until it is granted.)
 
 -- 2 ---------------------------------------------------------------------------
 create or replace function public.is_platform_admin(p_user_id uuid)

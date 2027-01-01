@@ -44,3 +44,10 @@ export async function schoolOfCohort(cohortId: string): Promise<string | null> {
   if (error) throw new Error(error.message)
   return data?.programs.institution_id ?? null
 }
+
+/** Approved, and not suspended since. Anybody can apply for a school, and is its admin while it waits. */
+export async function isSchoolOpen(institutionId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin.from('institutions').select('status').eq('id', institutionId).maybeSingle()
+  if (error) throw new Error(error.message)
+  return data?.status === 'approved'
+}

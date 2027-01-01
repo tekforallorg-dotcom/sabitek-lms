@@ -4,6 +4,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { createProgramSchema, programQuerySchema } from '@/lib/validations/program'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 
 
@@ -160,6 +161,9 @@ export async function POST(request: NextRequest) {
 
     if (!staffMay(membership?.role, 'managePrograms')) {
       return ApiErrors.forbidden('Not authorized to create programs in this institution')
+    }
+    if (!(await isSchoolOpen(validatedData.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     // Generate slug

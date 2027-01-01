@@ -163,7 +163,17 @@ export default function RouteGuard({
                 router.replace('/auth/login')
                 return
               }
-              const res = await fetchMyMembership(session.access_token)
+              // Once more on a poor connection: without an answer nobody's work is known.
+              const ask = () => fetchMyMembership(session.access_token).catch(() => null)
+              let res = await ask()
+              if (!res || res.status >= 500 || res.status === 429) {
+                await new Promise((resolve) => setTimeout(resolve, 2000))
+                res = await ask()
+              }
+              if (!res) {
+                setStuckFor(user.id)
+                return
+              }
               if (res.ok) {
                 setStaffRole((await res.json()).role ?? null)
                 setMembershipState('member')
@@ -173,13 +183,11 @@ export default function RouteGuard({
                 setMembershipState('not_member')
                 if (!sendHome(homeRoute && !homeRoute.startsWith('/institution/') ? homeRoute : '/dashboard')) setStuckFor(user.id)
               } else {
-                // Transient failure: do NOT bounce; let the page's own
-                // error states handle it instead of redirect-looping.
-                setMembershipState('member')
+                // No answer: not sent away, and not let in with half the controls.
+                setStuckFor(user.id)
               }
             } catch {
-              // Network hiccup: fail open to the page rather than loop.
-              setMembershipState('member')
+              setStuckFor(user.id)
             }
           })()
         }

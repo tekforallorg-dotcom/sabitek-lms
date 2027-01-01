@@ -107,7 +107,7 @@ export async function PATCH(
     const isInstitutionAdmin = membership?.role === 'institution_admin'
     const isAdmin = isPlatformAdmin(userProfile)
 
-    if (!isInstitutionAdmin && !isPlatformAdmin) {
+    if (!isInstitutionAdmin && !isAdmin) {
       return ApiErrors.forbidden('Only institution admins can update this institution')
     }
 

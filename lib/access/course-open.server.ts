@@ -39,6 +39,20 @@ export async function coveredByCohort(userId: string, courseId: string): Promise
   return (rows ?? []).length > 0
 }
 
+/** Paid for, so it stays theirs whatever school or cohort they are in. */
+async function bought(userId: string, courseId: string): Promise<boolean> {
+  const rows = must(
+    await supabaseAdmin
+      .from('course_purchases')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('course_id', courseId)
+      .eq('status', 'successful')
+      .limit(1)
+  )
+  return (rows ?? []).length > 0
+}
+
 /** Runs the school this course belongs to, or its cohorts. */
 async function worksWithCourse(userId: string, institutionId: string): Promise<boolean> {
   const member = must(
@@ -63,11 +77,12 @@ export async function maySeeCourse(userId: string | null, course: CourseFacts): 
   if (!userId) return false
   if (course.instructor_id === userId) return true
   if (course.status === 'published' && course.institution_id) {
-    const [staff, learner] = await Promise.all([
+    const reasons = await Promise.all([
       worksWithCourse(userId, course.institution_id),
       coveredByCohort(userId, course.id),
+      bought(userId, course.id),
     ])
-    if (staff || learner) return true
+    if (reasons.some(Boolean)) return true
   }
   return isAdmin(userId)
 }
@@ -80,17 +95,7 @@ export async function mayGoOnLearning(userId: string, course: CourseFacts): Prom
   if (course.status !== 'published') return false
   const free = course.is_free === true || !course.price
   if (free && !course.institution_id) return true
-  const [covered, bought] = await Promise.all([
-    coveredByCohort(userId, course.id),
-    supabaseAdmin
-      .from('course_purchases')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('course_id', course.id)
-      .eq('status', 'successful')
-      .limit(1)
-      .then(must),
-  ])
-  if (covered || (bought ?? []).length > 0) return true
+  const reasons = await Promise.all([coveredByCohort(userId, course.id), bought(userId, course.id)])
+  if (reasons.some(Boolean)) return true
   return course.institution_id ? worksWithCourse(userId, course.institution_id) : false
 }

@@ -58,6 +58,18 @@ export async function PATCH(
         return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
     }
 
+    // Sign-in is a setting of its own. An account is opened only once sign-in
+    // works again. One that is closed is closed whatever happens here: every
+    // request of theirs is refused (lib/account-gate.ts).
+    const setSignIn = (ban_duration: string) => supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration })
+    if (action === 'activate') {
+      const { error } = await setSignIn('none')
+      if (error) {
+        console.error('Sign-in not opened for the account:', error.message)
+        return NextResponse.json({ error: 'The account was not opened. Try again.' }, { status: 500 })
+      }
+    }
+
     // Update user
     const { error: updateError } = await supabaseAdmin
       .from('users')
@@ -69,12 +81,10 @@ export async function PATCH(
       return NextResponse.json({ error: 'Failed to update user' }, { status: 500 })
     }
 
-    // A closed account cannot sign in or renew its session either. Every request
-    // is refused by middleware as well, so a failure here leaves no way in.
-    const { error: banError } = await supabaseAdmin.auth.admin.updateUserById(userId, {
-      ban_duration: action === 'activate' ? 'none' : '876000h',
-    })
-    if (banError) console.error('Sign-in not changed for the account:', banError.message)
+    if (action !== 'activate') {
+      const { error } = await setSignIn('876000h')
+      if (error) console.error('Sign-in not closed for the account:', error.message)
+    }
 
     // Create audit log
     await createAuditLog({

@@ -23,8 +23,8 @@ const WALKS = [
   ['head', '/institution/dashboard', '/institution/dashboard'], ['head', '/instructor', '/institution/dashboard'],
   ['pupil', '/dashboard', '/dashboard'], ['pupil', '/instructor', '/dashboard'], ['pupil', '/admin', '/dashboard'],
   ['boss', '/admin', '/admin'], ['boss', '/dashboard', '/admin'], ['boss', '/instructor', '/instructor'],
-  ['bosssuspended', '/admin', '/dashboard'], ['bosssuspended', '/dashboard', '/dashboard'], ['bosssuspended', '/instructor', '/dashboard'],
-  ['bossteacher', '/admin', '/instructor'],
+  ['bosssuspended', '/admin', '/auth/login'], ['bosssuspended', '/dashboard', '/auth/login'], ['bosssuspended', '/instructor', '/auth/login'],
+  ['bossteacher', '/admin', '/auth/login'],
   ['bossonce', '/admin', '/admin'],
   // One school's people: each to their own work, and turned away from the rest.
   ['principal', '/dashboard', '/institution/dashboard'], ['principal', '/institution/settings', '/institution/settings'],

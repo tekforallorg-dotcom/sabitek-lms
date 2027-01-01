@@ -3,6 +3,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { extractBearerToken } from '@/lib/validations'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { homeOf } from '@/lib/route-access'
+import { mostResponsible } from '@/lib/permissions'
 import { loadAreaFacts } from '@/lib/route-access.server'
 
 const ROLE_NAMES: Record<string, string> = {
@@ -28,28 +29,26 @@ export async function GET(request: NextRequest) {
     const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
     if (authError || !user) return ApiErrors.unauthorized()
 
-    const [facts, membership] = await Promise.all([
+    const [facts, places] = await Promise.all([
       loadAreaFacts(user.id),
-      // The newest, as the school's own pages have it.
       supabaseAdmin
         .from('institution_members')
         .select('role, institution:institutions!inner(name)')
         .eq('user_id', user.id)
         .eq('status', 'active')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+        .order('created_at', { ascending: false }),
     ])
 
     // A failed lookup must not be answered as "this person is a learner": the
     // browser would take that as their confirmed home. Say it failed, so the
     // browser keeps what it had and asks again.
-    if (!facts || membership.error) {
-      console.error('resolve-route lookup failed:', membership.error)
+    if (!facts || places.error) {
+      console.error('resolve-route lookup failed:', places.error)
       return ApiErrors.internal('Could not resolve the home route')
     }
 
-    const school = facts.isSuperAdmin ? null : membership.data
+    // The same school as on the school's own pages.
+    const school = facts.isSuperAdmin ? null : mostResponsible(places.data ?? [])
     return apiSuccess({
       route: homeOf(facts),
       display_role: facts.isSuperAdmin

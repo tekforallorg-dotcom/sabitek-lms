@@ -3,6 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { createCohortSchema, cohortQuerySchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 
 
@@ -175,6 +176,9 @@ export async function POST(request: NextRequest) {
 
     if (!staffMay(membership?.role, 'manageCohorts')) {
       return ApiErrors.forbidden('Not authorized to create cohorts')
+    }
+    if (!(await isSchoolOpen(program.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     // Generate slug

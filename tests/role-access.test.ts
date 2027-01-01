@@ -144,6 +144,92 @@ describe('the team', () => {
   })
 })
 
+describe('what the review found', () => {
+  const place = (who: string) => db.institution_members.find((m) => m.user_id === people[who].id) as Row & { role: string }
+  const person = (who: string) => db.users.find((user) => user.id === people[who].id) as Row & { role: string }
+
+  it('only its own admin changes a school', async () => {
+    const { PATCH } = await route('institutions/[id]')
+    const change = { params: { id: SCHOOL }, method: 'PATCH', body: { description: 'Changed' } }
+    for (const who of ['newsolo', 'classmate', 'viewer', 'writer', 'facilitator', 'manager', 'outsider']) {
+      const { status, body } = await ask(PATCH, who, change)
+      expect([who, status]).toEqual([who, 403])
+      expect(JSON.stringify(body)).not.toContain('Ours only')
+    }
+    expect((await ask(PATCH, 'principal', change)).status).toBe(200)
+  })
+
+  it('the admin rule is never compared as if it were an answer', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs')
+    for (const root of ['app', 'lib', 'components', 'hooks']) {
+      for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((name) => /\.tsx?$/.test(name))) {
+        const code = readFileSync(`${root}/${file}`, 'utf8').replace(/import [^;]*?from '[^']+'/g, '')
+        expect([file, code.match(/(?<!function |const )\bis(PlatformAdmin|AccountClosed|SchoolOpen)\b(?!\()/)?.[0]]).toEqual([file, undefined])
+      }
+    }
+  })
+
+  it('two admins who remove each other at the same moment leave one', async () => {
+    const { DELETE } = await route('institutions/[id]/members/[memberId]')
+    place('manager').role = 'institution_admin'
+    const remove = (who: string, whom: string) => ask(DELETE, who, { params: { id: SCHOOL, memberId: place(whom).id }, method: 'DELETE' })
+    await Promise.all([remove('principal', 'manager'), remove('manager', 'principal')])
+    const left = ['principal', 'manager'].filter((who) => place(who)?.role === 'institution_admin')
+    expect(left.length).toBeGreaterThan(0)
+    for (const [who, role] of [['principal', 'institution_admin'], ['manager', 'program_manager']] as const) {
+      if (place(who)) place(who).role = role
+      else db.institution_members.push({ id: `put-back-${who}`, user_id: people[who].id, institution_id: SCHOOL, role, status: 'active' })
+    }
+  })
+
+  it('teaching ends with the place that gave it, and not for somebody who teaches elsewhere', async () => {
+    const { PATCH } = await route('institutions/[id]/members/[memberId]')
+    const make = (who: string, role: string) => ask(PATCH, 'principal', { params: { id: SCHOOL, memberId: place(who).id }, method: 'PATCH', body: { role } })
+    await make('viewer', 'instructor')
+    expect(person('viewer').role).toBe('instructor')
+    await make('viewer', 'viewer')
+    expect(person('viewer').role).toBe('learner')
+    const open = { id: 'own-public', instructor_id: people.writer.id, institution_id: null, status: 'draft' }
+    db.courses.push(open)
+    await make('writer', 'viewer')
+    expect(person('writer').role).toBe('instructor')
+    await make('writer', 'instructor')
+    db.courses.splice(db.courses.indexOf(open), 1)
+  })
+
+  it('with a place at two schools, the work is where they carry most, and courses go where they teach', async () => {
+    const second = { id: 'second-place', user_id: people.manager.id, institution_id: '00000005-0000-4000-8000-000000000003', role: 'viewer', status: 'active', created_at: '2030-01-01T00:00:00Z' }
+    db.institution_members.push(second)
+    const { GET } = await route('institutions/my-membership')
+    expect((await ask(GET, 'manager')).body).toMatchObject({ role: 'program_manager', institution_id: SCHOOL })
+    second.role = 'instructor'
+    expect((await ask(GET, 'manager', { path: '/?for=teaching' })).body.institution_id).toBe(second.institution_id)
+    expect((await ask(GET, 'viewer', { path: '/?for=teaching' })).status).toBe(404)
+    db.institution_members.splice(db.institution_members.indexOf(second), 1)
+  })
+
+  it('a school waiting for approval cannot open programmes or classes', async () => {
+    const { isSchoolOpen } = await import('@/lib/permissions.server')
+    const school = db.institutions.find((one) => one.id === SCHOOL)!
+    expect(await isSchoolOpen(SCHOOL)).toBe(true)
+    school.status = 'pending'
+    expect(await isSchoolOpen(SCHOOL)).toBe(false)
+    const { POST } = await route('programs')
+    const body = { institution_id: SCHOOL, name: 'Early programme', description: 'Before approval', visibility: 'private' }
+    expect((await ask(POST, 'principal', { method: 'POST', body })).body.error).toContain('waiting for approval')
+    school.status = 'approved'
+  })
+
+  it('the outline of a school course is for its own people, and for who paid for it', async () => {
+    const { GET } = await route('courses/[id]/modules')
+    expect(await allowed(GET, { params: { id: own.id } })).toEqual(['principal', 'manager', 'facilitator', 'writer', 'classmate'])
+    expect((await ask(GET, null, { params: { id: own.id } })).status).toBe(404)
+    db.course_purchases.push({ id: 'paid', user_id: people.leaver.id, course_id: own.id, status: 'successful' })
+    expect((await ask(GET, 'leaver', { params: { id: own.id } })).status).toBe(200)
+    db.course_purchases.pop()
+  })
+})
+
 describe('pages', () => {
   const PAGES = ['/institution/dashboard', '/institution/settings', '/institution/programs', '/institution/programs/create', '/institution/cohorts', '/institution/cohorts/create', '/institution/cohorts/1/edit', '/institution/cohorts/1', '/institution/courses', '/institution/reports']
   it.each([

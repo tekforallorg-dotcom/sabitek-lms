@@ -3,6 +3,7 @@
 begin;
 
 grant select on public.institutions to anon, authenticated;
+grant select on public.cohorts to anon, authenticated;
 
 create or replace function public.is_platform_admin(p_user_id uuid)
 returns boolean

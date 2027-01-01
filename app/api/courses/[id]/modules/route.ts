@@ -3,6 +3,8 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { createModuleSchema } from '@/lib/validations/module'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { maySeeCourse } from '@/lib/access/course-open.server'
+import { getRequestUser } from '@/lib/api-auth'
 import { isPlatformAdmin } from '@/lib/route-access'
 
 
@@ -32,7 +34,7 @@ async function canManageCourse(userId: string, courseId: string): Promise<boolea
 /**
  * GET /api/courses/[id]/modules
  * List all modules in a course, ordered by order_index.
- * Public for published courses; auth required for drafts.
+ * For whoever may see the course.
  */
 export async function GET(
   request: NextRequest,
@@ -44,23 +46,15 @@ export async function GET(
     // Verify course exists
     const { data: course, error: courseError } = await supabaseAdmin
       .from('courses')
-      .select('id, status, instructor_id')
+      .select('id, status, instructor_id, institution_id, is_free, price')
       .eq('id', courseId)
       .single()
 
     if (courseError || !course) return ApiErrors.notFound('Course not found')
 
-    // Auth check for non-published courses
-    if (course.status !== 'published') {
-      const token = extractBearerToken(request.headers.get('authorization'))
-      if (!token) return ApiErrors.notFound('Course not found')
-
-      const { data: { user } } = await supabaseAdmin.auth.getUser(token)
-      if (!user) return ApiErrors.notFound('Course not found')
-
-      const allowed = await canManageCourse(user.id, courseId)
-      if (!allowed) return ApiErrors.notFound('Course not found')
-    }
+    // The same people as the course page: see lib/access/course-open.server.ts.
+    const user = await getRequestUser(request)
+    if (!(await maySeeCourse(user?.id ?? null, course))) return ApiErrors.notFound('Course not found')
 
     // Fetch modules with lesson count
     const { data: modules, error } = await supabaseAdmin

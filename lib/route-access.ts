@@ -10,7 +10,7 @@
  * `decideAreaAccess` is a pure function so the rules can be unit tested.
  */
 
-import { STAFF_HOME, staffMayOpen, type StaffRole } from '@/lib/permissions'
+import { mostResponsible, STAFF_HOME, staffMayOpen, type StaffRole } from '@/lib/permissions'
 
 export type ProtectedArea = 'admin' | 'instructor' | 'institution'
 
@@ -30,7 +30,7 @@ export interface AreaFacts {
   isSuperAdmin: boolean
   /** users.role: 'learner' | 'instructor' | 'admin' */
   role: string | null
-  /** Roles of the user's ACTIVE institution memberships, the newest first: the school its pages are about. */
+  /** Roles of the user's ACTIVE institution memberships. */
   membershipRoles: string[]
 }
 
@@ -66,14 +66,16 @@ export function decideAreaAccess(area: ProtectedArea, pathname: string, facts: A
       return facts.role === 'instructor' || facts.membershipRoles.includes('instructor')
     case 'institution':
       if (pathname === '/institution/apply') return true
-      return staffMayOpen(facts.membershipRoles[0], pathname)
+      return staffMayOpen(mainRole(facts), pathname)
   }
 }
+
+const mainRole = (facts: AreaFacts) => mostResponsible(facts.membershipRoles.map((role) => ({ role })))?.role
 
 /** Where somebody's own work starts. Anybody turned away from a page is sent here too. */
 export function homeOf(facts: AreaFacts): string {
   if (facts.isSuperAdmin) return '/admin'
-  const atSchool = STAFF_HOME[facts.membershipRoles[0] as StaffRole]
+  const atSchool = STAFF_HOME[mainRole(facts) as StaffRole]
   if (atSchool) return atSchool
   return facts.role === 'instructor' ? '/instructor' : '/dashboard'
 }
