@@ -1,14 +1,15 @@
 /**
- * Does DeepSeek still follow the instructions? Real requests: sixteen of them,
- * well under a cent. Needs DEEPSEEK_API_KEY. Run it after a change to the
+ * Does DeepSeek still follow the instructions? Real requests: thirty-two of them,
+ * about a third of a cent. Needs DEEPSEEK_API_KEY. Run it after a change to the
  * instructions, the catalogue or the model.
  *
  *   ADAPTIVE_EVALS=1 npx vitest run tests/adaptive-evals.test.ts
  */
 import { readFileSync } from 'node:fs'
 import { onlyTheirs, readAnswer } from '@/adaptive/ai/gate'
+import { compose } from '@/adaptive/engine/compose'
 import { instructionsFor } from '@/adaptive/ai/prompt.server'
-import type { Context, Role, Screen } from '@/adaptive/contract/types'
+import type { Change, Context, Role, Screen } from '@/adaptive/contract/types'
 import { AI_MODELS, estimateCostUsd } from '@/lib/ai/models'
 
 interface Wish {
@@ -16,6 +17,12 @@ interface Wish {
   screen: Screen
   wish: string
   want: unknown
+}
+
+/** Right is the page they end up with: hiding one thing and keeping the rest can be said in more than one way. */
+const samePage = (context: Context, got: Change[], want: Change[]): boolean => {
+  const page = (changes: Change[]) => JSON.stringify(compose(context, null, { v: 1, changes }))
+  return got.length > 0 && page(got) === page(want)
 }
 
 export async function runEvals(key: string, rounds = 2) {
@@ -47,7 +54,7 @@ export async function runEvals(key: string, rounds = 2) {
       const context: Context = { screen, role, organisation: 'training_center', stage: 'regular', device: 'computer', slow: false }
       const answer = readAnswer(raw)
       const got = answer && onlyTheirs(answer, context)
-      const ok = typeof want === 'string' ? got?.changes.length === 0 : JSON.stringify(got?.changes) === JSON.stringify(want)
+      const ok = typeof want === 'string' ? got?.changes.length === 0 : !!got && samePage(context, got.changes, want as Change[])
       const used = body.usage
       cost += estimateCostUsd(AI_MODELS.deepseek, {
         inputTokens: used.prompt_cache_miss_tokens,

@@ -13,8 +13,8 @@ export type Screen = 'home' | 'report'
 /** What somebody is here, one at a time: a person with two roles switches. */
 export type Role = 'learner' | StaffRole | 'platform_admin'
 
-/** Their first days, everyday use, or a person with a lot to look after. */
-export type Stage = 'first_week' | 'regular' | 'busy'
+/** Nothing there to show yet, their first days, everyday use, or a person with a lot to look after. */
+export type Stage = 'empty' | 'first_week' | 'regular' | 'busy'
 
 /** Where a block may stand. The order of the zones on the page never changes. */
 export type Zone = 'lead' | 'main' | 'side'

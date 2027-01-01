@@ -42,9 +42,14 @@ export function readAnswer(text: string): Understood | null {
 /**
  * For this person. Also on the way out of the cache: an answer is saved once for
  * everybody who says the same, and rights are not the same for everybody.
+ *
+ * "This first, then that" comes as people say it, the top one first. Each
+ * "first" goes above the one before, so those are made in the opposite order.
  */
 export function onlyTheirs(answer: Understood, context: Context): Understood {
   const theirs = new Set(allowedBlocks(context).filter((block) => block.zone !== 'lead').map((block) => block.id))
-  const changes = answer.changes.filter((change) => !('block' in change) || theirs.has(change.block))
+  const allowed = answer.changes.filter((change) => !('block' in change) || theirs.has(change.block))
+  const firsts = allowed.filter((change) => change.do === 'first').reverse()
+  const changes = allowed.map((change) => (change.do === 'first' ? firsts.shift()! : change))
   return changes.length > 0 ? { changes } : { changes: [], why: answer.why ?? 'cannot' }
 }

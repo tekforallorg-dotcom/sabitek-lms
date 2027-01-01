@@ -3,10 +3,11 @@ import { blockCalled, blocksFor, CATALOGUE } from '@/adaptive/blocks/catalogue'
 import type { Change, Context, Preference, Role, Screen } from '@/adaptive/contract/types'
 import { allowedBlocks, compose, remember } from '@/adaptive/engine/compose'
 import { plainWish, understand } from '@/adaptive/engine/understand'
+import wishes from '@/adaptive/ai/evals/wishes.json'
 import { STARTS } from '@/adaptive/packs/layouts'
 import { MENUS } from '@/adaptive/packs/menus'
 import { say, wordsOf } from '@/adaptive/packs/words'
-import { readAnswer } from '@/adaptive/ai/gate'
+import { onlyTheirs, readAnswer } from '@/adaptive/ai/gate'
 import { hear, told, type Helpers } from '@/adaptive/ai/ladder'
 import { instructionsFor, versionOf } from '@/adaptive/ai/prompt.server'
 import { estimateCostUsd } from '@/lib/ai/models'
@@ -21,7 +22,7 @@ const ids = (context: Context, changes: Change[] = [], organisation: Change[] = 
   compose(context, { v: 1, changes: organisation }, { v: 1, changes }).blocks.map((block) => block.id)
 
 function* everyContext(): Generator<Context> {
-  for (const screen of SCREENS) for (const role of ROLES) for (const organisation of ORGANISATIONS) for (const stage of ['first_week', 'regular', 'busy'] as const)
+  for (const screen of SCREENS) for (const role of ROLES) for (const organisation of ORGANISATIONS) for (const stage of ['empty', 'first_week', 'regular', 'busy'] as const)
     for (const device of ['phone', 'computer'] as const) for (const slow of [true, false]) yield { screen, role, organisation, stage, device, slow }
 }
 /** The same "random" numbers each run. */
@@ -129,6 +130,18 @@ describe('words and menus', () => {
 })
 
 describe('a wish', () => {
+  it('the real DeepSeek is tried on changes something on the page, so that a right answer means something', () => {
+    for (const { role, screen, wish, want } of wishes) {
+      if (typeof want === 'string') continue
+      const context = at(role as Role, { screen: screen as Screen })
+      expect(compose(context, null, { v: 1, changes: want as Change[] }), wish).not.toEqual(compose(context))
+    }
+  })
+  it('for this first and then that puts them in that order, and says so', () => {
+    const { changes } = onlyTheirs({ changes: [{ do: 'first', block: 'results' }, { do: 'hide', block: 'team' }, { do: 'first', block: 'programme_dates' }] }, at('institution_admin'))
+    expect(ids(at('institution_admin'), changes).slice(1, 3)).toEqual(['results', 'programme_dates'])
+    expect(told(changes, (id) => id)).toBe('“results”, then “programme_dates” are first now. “team” is hidden.')
+  })
   const words = wordsOf('government')
   it('of the usual kind is understood without an AI, in the words of the organisation', () => {
     const say = (wish: string) => understand(wish, at('program_manager', { organisation: 'government' }), words)

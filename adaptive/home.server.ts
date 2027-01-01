@@ -64,8 +64,10 @@ export interface Device {
 }
 
 export async function contextOf(visit: Visit, { device, slow }: Device, facts: Facts): Promise<Context> {
-  const cohorts = await facts.summary().then((all) => all.cohorts, () => [])
-  const stage = facts.now - Date.parse(visit.since) < WEEK ? 'first_week' : cohorts.length > MANY_COHORTS ? 'busy' : 'regular'
+  const all = await facts.summary().catch(() => null)
+  const cohorts = all?.cohorts ?? []
+  // Boxes that all say "nothing yet" only hide the one thing there is to do.
+  const stage = all?.programmes.length === 0 ? 'empty' : facts.now - Date.parse(visit.since) < WEEK ? 'first_week' : cohorts.length > MANY_COHORTS ? 'busy' : 'regular'
   return { screen: 'home', role: visit.role, organisation: visit.organisation.type, stage, device, slow }
 }
 
