@@ -8,6 +8,7 @@ import { choices, type Page } from '@/adaptive/store.server'
 import { newHomeFor, READY, someLearnersHaveIt } from '@/adaptive/switch.server'
 import type { ActiveUser } from '@/lib/api-auth'
 import { mostResponsible } from '@/lib/permissions'
+import { allOf } from '@/lib/read-all'
 import { homeOf as routeOf } from '@/lib/route-access'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { InstitutionVerticalType } from '@/lib/vertical-packs'
@@ -32,12 +33,12 @@ export async function askedBy({ userId, role, createdAt, isSuperAdmin }: ActiveU
   reading.catch(() => {})
   const staff = await supabaseAdmin
     .from('institution_members')
-    .select('role, created_at, institution:institutions(id, name, type, status, terminology_pack)')
+    .select('role, created_at, institution:institutions(id, name, type, status, terminology_pack)', { count: 'exact' })
     .eq('user_id', userId)
     .eq('status', 'active')
     .order('created_at', { ascending: true })
-  if (staff.error) throw new Error(staff.error.message)
-  const place = mostResponsible(staff.data)
+    .then(allOf)
+  const place = mostResponsible(staff)
   if (!place) {
     const where = await reading
     const setting = where && (await newPageOf(where))

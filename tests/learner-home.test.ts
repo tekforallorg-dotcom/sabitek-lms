@@ -27,6 +27,13 @@ vi.mock('@/lib/feature-flags', () => ({ getFlag: async (key: string) => (key ===
 let db: Record<string, Row[]>
 let people: Record<string, Row>
 let down: string[] = []
+/** The most rows the made-up server sends of a table, inside another row as well. It says how many there are, as the real one does when asked. */
+let cap: Record<string, number> = {}
+const cut = (value: unknown, name: string): unknown => {
+  if (Array.isArray(value)) return value.slice(0, cap[name] ?? Infinity).map((one) => cut(one, ''))
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, cut(inner, key)]))
+  return value
+}
 let asked: string[] = []
 
 const call = async <T>(handler: (request: NextRequest) => Promise<Response>, who: string, path: string, body?: unknown) => {
@@ -71,12 +78,13 @@ beforeAll(() => {
     asked.push(table)
     if (down.includes(table)) return Response.json({ message: `${table} is down` }, { status: 500 })
     const reply = answer(db, { method: init?.method ?? 'GET', url, headers: Object.fromEntries(new Headers(init?.headers).entries()), body: init?.body ? JSON.parse(String(init.body)) : undefined })
-    return new Response(reply.status === 204 ? null : JSON.stringify(reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json', ...reply.headers } })
+    return new Response(reply.status === 204 ? null : JSON.stringify((init?.method ?? 'GET') === 'GET' ? cut(reply.body, table) : reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json', ...reply.headers } })
   })
 })
 beforeEach(() => {
   ;({ db, people } = buildWorld() as never)
   down = []
+  cap = {}
   asked = []
   flag.value = true
 })
@@ -359,6 +367,31 @@ describe('what could not be read is never shown as none', () => {
     expect(page.figures.next_step).toBeNull()
     expect(page.figures.my_courses).toBeNull()
     expect(blocks(page)).toContain('my_courses')
+  })
+  it.each([
+    ['course_enrollments', 'amina', 1], ['courses', 'sade', 2], ['lessons', 'sade', 12], ['modules', 'amina', 2], ['lessons', 'musa', 2], ['modules', 'musa', 1],
+  ])('a list cut short: %s of %s', async (table, who, most) => {
+    cap = { [table]: most }
+    const page = await home(who)
+    expect([page.figures.next_step, page.figures.my_courses]).toEqual([null, null])
+  })
+  it('a list of memberships or of a programme’s courses cut short: no page at all, rather than one that is wrong', async () => {
+    const route = (await import('@/app/api/home/route')).GET
+    cap = { program_courses: 2 }
+    expect((await call(route, 'kola', '/api/home?device=phone')).status).toBe(500)
+    cap = { cohort_members: 1 }
+    expect((await call(route, 'both', '/api/home?device=phone')).status).toBe(500)
+    expect((await call(route, 'kola', '/api/home?device=phone')).status).toBe(200)
+  })
+  it('a long list is read on, however few the server sends at once', async () => {
+    cap = { user_progress: 2, quiz_attempts: 1, quizzes: 1 }
+    const page = await home('amina')
+    expect(leadOf(page).support).toContain('You’ve finished 4 of 13 lessons')
+  })
+  it('whether today’s lesson is open, when it is not among the lessons read: not known, and never open', async () => {
+    db.cohort_today.find((one) => one.course_id === titled('AI for Beginners').id)!.lesson_id = db.lessons.find((one) => one.course_id === titled('Google AI Essentials', { institution_id: null }).id)!.id
+    const { step, unsure } = nextOf(await home('kola'))
+    expect([step.kind, unsure]).toEqual(['start', true])
   })
   it('a new answer', async () => {
     for (const table of ['lesson_questions', 'notifications']) {

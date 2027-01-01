@@ -41,7 +41,7 @@ async function firstAnswer(userId: string): Promise<Answer<Home>> {
 }
 
 /** For a page that opens. */
-export const askHome = (userId: string, at: HomePath): Promise<Heard> => onlyTheirs(userId, at, firstAnswer(userId))
+export const askHome = (userId: string, at: HomePath): Promise<Heard> => onlyTheirs(userId, at, () => firstAnswer(userId))
 
 const HOMES = ['/dashboard', '/institution/dashboard']
 

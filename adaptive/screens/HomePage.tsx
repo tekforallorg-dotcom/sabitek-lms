@@ -1,11 +1,12 @@
 'use client'
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAs, here, postAs, type Ask } from '@/adaptive/ask'
 import { onlyTheirs, placeOf, samePlace, type Heard, type HomePath } from '@/adaptive/belongs'
 import { viewOf, type PageTools } from '@/adaptive/blocks/views'
 import type { Preference } from '@/adaptive/contract/types'
 import type { Changed, Home, HomeBlock, NewHome } from '@/adaptive/home'
 import { plainLink, Title } from '@/adaptive/ui/parts'
+import { revalidateHomeRoute } from '@/hooks/useAuth'
 import { greeting } from '@/lib/instructor-home/plain'
 import ChangePage from './ChangePage'
 
@@ -50,7 +51,8 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
     if (answer.kind !== 'ok') return 'failed'
     if (!answer.data.understood) return answer.data.why
     turn.current += 1
-    if (!take(await onlyTheirs(userId, at, { kind: 'ok', data: answer.data.home }))) return 'failed'
+    const data = answer.data.home
+    if (!take(await onlyTheirs(userId, at, async () => ({ kind: 'ok', data })))) return 'failed'
     changed.current = true
     setDone({ told: answer.data.told, before: answer.data.before, undoable: !('undo' in body) })
     return 'done'
@@ -61,11 +63,20 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
     post: (path, body) => postAs(userId, path, body),
     reload: async () => {
       const mine = ++turn.current
-      const heard = await onlyTheirs(userId, at, getAs<Home>(userId, here()))
+      const heard = await onlyTheirs(userId, at, () => getAs<Home>(userId, here()))
       // Something newer is on the page by now.
       return mine === turn.current ? take(heard) : heard.kind !== 'failed'
     },
   }), [userId, at, take])
+
+  // A page that stands open hears that their work changed when they come back to it; asked at most once a minute.
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState === 'visible') revalidateHomeRoute()
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [])
 
   const undo = async () => {
     if (!done || undoing) return

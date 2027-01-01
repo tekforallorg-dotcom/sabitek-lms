@@ -7,7 +7,7 @@ import { pupilSees, todaysChoices } from '@/lib/cohorts/today.server'
 import { leftToDo, programProgress } from '@/lib/cohorts/program-progress'
 import { buildLessonSequence, computeLockMap, lessonToContinue } from '@/lib/lesson-gating'
 import { bestPasses, quizzesThatCount } from '@/lib/quizzes/passes.server'
-import { ID_BATCH, PAGE_SIZE, readAll, readAllIn } from '@/lib/read-all'
+import { allInside, allOf, ID_BATCH, PAGE_SIZE, readAll, readAllIn } from '@/lib/read-all'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 const DAY = 86_400_000
@@ -58,17 +58,18 @@ export interface LearnerCourse {
   latest: boolean
 }
 
-type Query<Row extends { id: string }> = ReturnType<Parameters<typeof readAll<Row>>[0]>
+type Query<Row extends { id: string }> = ReturnType<Parameters<typeof readAll<Row>>[0]> & PromiseLike<{ count: number | null }>
 
-/** One request, which is nearly always everything; the rest is asked for when the first answer was full. */
+/** One request, which is nearly always everything; the rest is asked for when the database says there is more. `count: 'exact'`, as for allOf. */
 async function whole<Row extends { id: string }>(query: () => Query<Row>): Promise<Row[]> {
-  const first = must(await query().limit(PAGE_SIZE)) ?? []
-  return first.length < PAGE_SIZE ? first : readAll(query)
+  const first = await query().limit(PAGE_SIZE)
+  const rows = must(first) ?? []
+  return first.count !== null && rows.length >= first.count ? rows : readAll(query)
 }
 
 /** The quizzes of these lessons: none to ask about, one request, or batches. */
 async function quizzesOf(lessonIds: string[]) {
-  const some = (ids: string[]) => supabaseAdmin.from('quizzes').select('id, lesson_id, questions, created_at, updated_at').in('lesson_id', ids)
+  const some = (ids: string[]) => supabaseAdmin.from('quizzes').select('id, lesson_id, questions, created_at, updated_at', { count: 'exact' }).in('lesson_id', ids)
   if (lessonIds.length === 0) return []
   return lessonIds.length <= ID_BATCH ? whole(() => some(lessonIds)) : readAllIn(lessonIds, some)
 }
@@ -94,8 +95,8 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
 
   const work = once(async () => {
     const [progress, passed] = await Promise.all([
-      whole(() => supabaseAdmin.from('user_progress').select('id, course_id, lesson_id, completed_at').eq('user_id', userId).not('completed_at', 'is', null)),
-      whole(() => supabaseAdmin.from('quiz_attempts').select('id, lesson_id, score_percentage, answers, created_at').eq('user_id', userId).eq('passed', true)),
+      whole(() => supabaseAdmin.from('user_progress').select('id, course_id, lesson_id, completed_at', { count: 'exact' }).eq('user_id', userId).not('completed_at', 'is', null)),
+      whole(() => supabaseAdmin.from('quiz_attempts').select('id, lesson_id, score_percentage, answers, created_at', { count: 'exact' }).eq('user_id', userId).eq('passed', true)),
     ])
     return { progress, passed, done: new Set(progress.map((row) => row.lesson_id)) }
   })
@@ -103,23 +104,30 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
   const read = once(async () => {
     const [{ done }, enrolled, bought] = await Promise.all([
       work(),
-      supabaseAdmin.from('course_enrollments').select('course_id, enrolled_at').eq('user_id', userId).order('enrolled_at', { ascending: false }).then(must),
-      supabaseAdmin.from('course_purchases').select('course_id').eq('user_id', userId).eq('status', 'successful').then(must),
+      supabaseAdmin.from('course_enrollments').select('course_id, enrolled_at', { count: 'exact' }).eq('user_id', userId).order('enrolled_at', { ascending: false }).then(allOf),
+      supabaseAdmin.from('course_purchases').select('course_id', { count: 'exact' }).eq('user_id', userId).eq('status', 'successful').then(allOf),
     ])
-    const order = [...new Set([...places.flatMap(({ program }) => program.courses), ...(enrolled ?? [])].map((row) => row.course_id))]
+    const order = [...new Set([...places.flatMap(({ program }) => program.courses), ...enrolled].map((row) => row.course_id))]
     const [courses, quizzes] = await Promise.all([
       order.length
         ? supabaseAdmin
             .from('courses')
             .select(`id, title, slug, status, instructor_id, institution_id, is_free, price, cover_image_url,
-              lessons(id, title, slug, lesson_order, module_id, duration_minutes), modules(id, order_index)`)
+              lessons(id, title, slug, lesson_order, module_id, duration_minutes), all_lessons:lessons(count),
+              modules(id, order_index), all_modules:modules(count)`, { count: 'exact' })
             .in('id', order)
-            .then(must)
+            .then(allOf)
         : [],
       // A quiz holds somebody up only on a lesson they have done.
       quizzesOf([...done]),
     ])
-    return { order, enrolled: new Set((enrolled ?? []).map((row) => row.course_id)), bought: new Set((bought ?? []).map((row) => row.course_id)), courses: new Map((courses ?? []).map((one) => [one.id, one])), quizzes: quizzesThatCount(quizzes) }
+    // Every lock hangs on the lessons of every course: with one missing, what is open is not known.
+    if (courses.length < order.length) throw new Error('A course of theirs could not be read')
+    for (const one of courses) {
+      allInside(one.lessons, one.all_lessons)
+      allInside(one.modules, one.all_modules)
+    }
+    return { order, enrolled: new Set(enrolled.map((row) => row.course_id)), bought: new Set(bought.map((row) => row.course_id)), courses: new Map(courses.map((one) => [one.id, one])), quizzes: quizzesThatCount(quizzes) }
   })
 
   /** Each course's lessons in order, which of them are locked, and what is left in them. */
@@ -131,10 +139,16 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
       const { lessons = [], modules = [] } = courses.get(courseId) ?? {}
       const sequence = buildLessonSequence(lessons, modules)
       const left = leftToDo(sequence.map((one) => one.id), done, quizzes, passes)
+      const locks = computeLockMap(sequence, done, new Set(quizzes.keys()), passedOnce)
       return {
         sequence,
         left,
-        locks: computeLockMap(sequence, done, new Set(quizzes.keys()), passedOnce),
+        /** Not being told is neither open nor locked. */
+        isLocked: (lessonId: string): boolean => {
+          const lock = locks.get(lessonId)
+          if (!lock) throw new Error('Whether this lesson is open is not known')
+          return lock.locked
+        },
         // All passed once, and a quiz rewritten since: that one is what the certificate waits for.
         next: lessonToContinue(sequence, done, new Set(quizzes.keys()), passedOnce) ?? sequence.find((one) => left.quizzes.includes(one.id)) ?? null,
       }
@@ -225,8 +239,9 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
       }).map(async ({ row, place }) => {
         const teaches = row.courses.instructor_id === userId
         // As isLessonLocked: the order of the lessons, and that of the programme for a course a cohort pays for.
-        const locked = !teaches && (!!outline(row.course_id).locks.get(row.lesson_id)?.locked || (accessTypeOf(row.courses, await coverOf(row.course_id)) === 'cohort_sponsored' && before(row.course_id) !== null))
-        return pupilSees(row, place.cohort, done.has(row.lesson_id) ? 'done' : locked ? 'locked' : 'open')
+        const how = accessTypeOf(row.courses, await coverOf(row.course_id))
+        const locked = () => !teaches && (outline(row.course_id).isLocked(row.lesson_id) || (how === 'cohort_sponsored' && before(row.course_id) !== null))
+        return pupilSees(row, place.cohort, done.has(row.lesson_id) ? 'done' : locked() ? 'locked' : 'open')
       })
     )
   })
@@ -281,7 +296,7 @@ export function learnerFactsOf({ userId, places }: Learner, now = Date.now()) {
     if (!newest?.answer || !newest.answered_at || !newest.lessons.course_id) return null
     const course = (await courses()).find((one) => one.id === newest.lessons.course_id)
     if (!course?.open || course.behind || !course.enrolled) return null
-    if ((await lessonsOf())(course.id).locks.get(newest.lesson_id)?.locked !== false) return null
+    if ((await lessonsOf())(course.id).isLocked(newest.lesson_id)) return null
     const href = `${course.href}/lessons/${newest.lessons.slug}`
     // Told of at the same moment, by api/instructor/answer-question.
     const told = must(

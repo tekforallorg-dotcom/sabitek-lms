@@ -79,6 +79,21 @@ export async function readAllIn<Row extends { id: string }>(
   return rows
 }
 
+/**
+ * A list that is short by its nature (one person's enrolments, the courses of a
+ * programme): one request, and proof that it is all of it. The query asks for
+ * `count: 'exact'`, so the database says how many rows there are beside those it
+ * sent, whatever limit it was set to. Fewer sent than there are is a failed
+ * read, and so is not being told.
+ */
+export function allOf<Row>(answer: { data: Row[] | null; count: number | null; error: { message: string } | null }): Row[] {
+  if (answer.error || !answer.data) throw new Error(answer.error?.message ?? 'Query returned neither rows nor an error')
+  if (answer.count === null || answer.data.length < answer.count) throw new Error(`Only ${answer.data.length} of ${answer.count ?? 'an unknown number of'} rows came`)
+  return answer.data
+}
+/** The same for a list inside a row: `rows:table(...)` beside `all_rows:table(count)`. */
+export const allInside = <Row>(rows: Row[], all: { count: number }[]): Row[] => allOf({ data: rows, count: all[0]?.count ?? null, error: null })
+
 /** The number from a count query. Throws when the query failed. */
 export function readCount(answer: { count: number | null; error: { message: string } | null }): number {
   if (answer.error || answer.count === null) {

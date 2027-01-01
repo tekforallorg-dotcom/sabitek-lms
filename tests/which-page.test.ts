@@ -5,8 +5,9 @@ import { renderPage } from './render-page'
 
 const here = vi.hoisted(() => ({ auth: {} as Record<string, unknown>, asked: [] as string[], to: [] as string[], home: {} as unknown }))
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ user: { id: 'u1' }, userProfile: null, ...here.auth }),
-  confirmedNow: () => ({ userId: 'u1', route: '/institution/dashboard', place: null }),
+  useAuth: () => ({ user: { id: 'u1' }, userProfile: null, confirmedPlace: null, ...here.auth }),
+  confirmedNow: () => ({ userId: 'u1', route: '/institution/dashboard', place: null, newPage: false }),
+  revalidateHomeRoute: () => {},
   reconfirmHomeRoute: async () => '/institution/dashboard',
 }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: (to: string) => void here.to.push(to) }) }))

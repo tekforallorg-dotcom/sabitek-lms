@@ -1,6 +1,6 @@
 'use client'
 import { useCallback, useEffect, useState } from 'react'
-import { placeOf, type Heard } from '@/adaptive/belongs'
+import { isStill, placeOf, type Heard } from '@/adaptive/belongs'
 import { askHome } from '@/adaptive/head-start'
 import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
@@ -23,7 +23,7 @@ type State = { of: string; home: Home | 'offline' | 'sent' }
  * given up on it (RouteGuard), so there is nothing left to wait for.
  */
 export default function LearnerHome() {
-  const { user, userProfile, menu, signOut } = useAuth()
+  const { user, userProfile, menu, signOut, confirmedPlace } = useAuth()
   const userId = user?.id
   const wentBack = useOldPage(userId)
   const which = useWhichPage(0)
@@ -31,6 +31,8 @@ export default function LearnerHome() {
   const [leaving, setLeaving] = useState(false)
   // What was read for one person is never drawn for the next.
   const home = state && state.of === userId ? state.home : null
+  // Nor what was read for them in another role or organisation: it goes the moment the record of that changes.
+  const stale = !!home && typeof home === 'object' && home.look === 'new' && !isStill(home, confirmedPlace)
 
   const accept = useCallback((heard: Heard) => {
     if (!userId) return
@@ -40,14 +42,14 @@ export default function LearnerHome() {
 
   useEffect(() => {
     // Decided once: a page does not turn into another under somebody's finger.
-    if (!userId || wentBack || home || which === 'waiting') return
-    if (which === 'old') return setState({ of: userId, home: { look: 'old' } })
+    if (!userId || wentBack || (home && !stale) || which === 'waiting') return
+    if (which === 'old' && !stale) return setState({ of: userId, home: { look: 'old' } })
     let gone = false
     askHome(userId, '/dashboard').then((heard) => {
       if (!gone) accept(heard)
     })
     return () => { gone = true }
-  }, [userId, wentBack, which, home, accept])
+  }, [userId, wentBack, which, home, stale, accept])
 
   const choose = (old: boolean) => {
     setState(null)
@@ -63,7 +65,7 @@ export default function LearnerHome() {
       </>
     )
   }
-  if (home === 'sent') return <SabiPageLoader text="Opening your home page..." />
+  if (stale || home === 'sent') return <SabiPageLoader text="Opening your home page..." />
   if (!home) return which === 'old' ? <OldDashboard /> : <SabiPageLoader text="Opening your home page..." />
   if (home === 'offline') return <ConnectionProblem title="We could not open your page." onRetry={() => setState(null)} />
   if (home.look === 'old') return <OldDashboard />

@@ -1,7 +1,7 @@
 /** The learner's home in the browser: which page opens, for whom, and what its buttons do. */
-import { createElement } from 'react'
+import { createElement, useSyncExternalStore } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderPage } from './render-page'
+import { renderPage as draw } from './render-page'
 import { wordsOf } from '@/adaptive/packs/words'
 import type { LearnerNext, LearnerStep } from '@/adaptive/blocks/next_step/learner.server'
 import type { NewHome } from '@/adaptive/home'
@@ -19,10 +19,18 @@ const here = vi.hoisted(() => ({
   next: null as null | { route: string; place: unknown } | 'down',
   reply: null as unknown as () => Response | Promise<Response>,
 }))
+const record = vi.hoisted(() => ({ tell: new Set<() => void>() }))
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => here.auth,
-  confirmedNow: () => ({ userId: here.auth.user?.id ?? null, ...here.confirmed }),
-  reconfirmHomeRoute: async () => (here.asked.push('who'), here.next === 'down' ? null : (here.confirmed = here.next ?? here.confirmed).route),
+  useAuth: () => ({ ...here.auth, confirmedPlace: useSyncExternalStore((tell) => (record.tell.add(tell), () => void record.tell.delete(tell)), () => here.confirmed).place }),
+  confirmedNow: () => ({ userId: here.auth.user?.id ?? null, newPage: here.confirmed.place !== null, ...here.confirmed }),
+  reconfirmHomeRoute: async () => {
+    here.asked.push('who')
+    if (here.next === 'down') return null
+    here.confirmed = here.next ?? here.confirmed
+    record.tell.forEach((tell) => tell())
+    return here.confirmed.route
+  },
+  revalidateHomeRoute: () => {},
 }))
 vi.mock('@/lib/enter', () => ({ enter: () => {}, sendHome: (to: string) => (here.sentTo.push(to), true) }))
 vi.mock('@/components/institution/OldDashboard', () => ({ default: () => 'THE OLD ORGANISATION PAGE' }))
@@ -39,6 +47,13 @@ import HomeHeadStart, { BELIEVED_FOR_MS } from '@/adaptive/head-start'
 import LearnerHome from '@/adaptive/screens/LearnerHome'
 import OrganisationHome from '@/adaptive/screens/OrganisationHome'
 
+/** Each page is closed after its test: one left open would go on asking. */
+const drawnHere: ReturnType<typeof draw>[] = []
+const renderPage = (page: Parameters<typeof draw>[0]) => {
+  const drawn = draw(page)
+  drawnHere.push(drawn)
+  return drawn
+}
 const MENU = [{ label: 'Home', href: '/dashboard' }]
 const TODAY = { cohort_id: 'c1', cohort_name: 'Morning group', course_id: 'k1', lesson_id: 'l1', lesson_title: 'Everyday AI', course_title: 'AI', state: 'open' as const, href: '/courses/ai/lessons/everyday' }
 const lesson = { lesson: 'Everyday AI', course: 'AI', done: 2, lessons: 13, minutes: 18, cover: null, quiz: false }
@@ -75,7 +90,9 @@ beforeEach(() => {
     return here.reply()
   })
 })
-afterEach(() => {
+afterEach(async () => {
+  drawnHere.splice(0).forEach((drawn) => drawn.close())
+  await settle()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -356,7 +373,7 @@ describe('an answer belongs to one person, one role and one organisation', () =>
     here.confirmed = at('learner', 'o2', '/dashboard')
     here.reply = () => ok(page({ kind: 'browse' }))
     expect((await open(person('ada', 'Ada Obi'))).text()).toContain('We could not open your page.')
-    expect(here.asked).toHaveLength(3)
+    expect(here.asked.map((one) => one.split('?')[0])).toEqual(['/api/home', 'who', '/api/home', '/api/home'])
     here.next = 'down'
     expect((await open(person('ada', 'Ada Obi'))).text()).toContain('We could not open your page.')
     here.confirmed = { route: '/dashboard', place: LEARNER }
