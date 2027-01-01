@@ -1,10 +1,12 @@
 'use client'
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
+import { shortDate } from '@/lib/instructor-home/dates'
 import {
   Bell,
+  ChevronDown,
   Medal,
   Megaphone,
   Users,
@@ -61,184 +63,294 @@ const TYPE_META: Record<
   },
 }
 
-function relativeTime(iso: string): string {
-  const then = new Date(iso)
-  const now = new Date()
-  const sameDay =
-    then.getFullYear() === now.getFullYear() &&
-    then.getMonth() === now.getMonth() &&
-    then.getDate() === now.getDate()
-  if (sameDay) return 'today'
-  return then.toLocaleDateString()
-}
+const PAGE = 15
+const COLUMNS = 'id, user_id, type, title, body, href, read_at, created_at'
+const link =
+  'min-h-12 text-base font-medium text-red-600 underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-600 disabled:opacity-50 cursor-pointer'
 
 export default function NotificationBell() {
   const { user } = useAuth()
+  if (!user) return null
+  // Another person starts with an empty bell, and no answer meant for the last one reaches it.
+  return <BellOf key={user.id} userId={user.id} />
+}
+
+function BellOf({ userId }: { userId: string }) {
   const [open, setOpen] = useState(false)
-  const [items, setItems] = useState<Notification[]>([])
-  const containerRef = useRef<HTMLDivElement>(null)
+  const [unread, setUnread] = useState(0)
+  /** Null until they have been read. They are read when the bell is opened. */
+  const [items, setItems] = useState<Notification[] | null>(null)
+  const [state, setState] = useState<'reading' | 'ready' | 'failed'>('reading')
+  const [older, setOlder] = useState<'none' | 'some' | 'reading' | 'failed'>('none')
+  /** The announcement whose text is unfolded. */
+  const [reading, setReading] = useState<string | null>(null)
+  const container = useRef<HTMLDivElement>(null)
+  const bell = useRef<HTMLButtonElement>(null)
+  // Goes up with every reading and when this person leaves: an answer to an earlier one is dropped.
+  const turn = useRef(0)
 
-  const unread = items.filter((n) => !n.read_at).length
-
-  const fetchNotifications = useCallback(async () => {
-    if (!user) return
-    try {
-      const { data, error } = await supabase
-        .from('notifications')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(15)
-      if (error) {
-        setItems([])
-        return
-      }
-      setItems((data as Notification[]) || [])
-    } catch {
-      setItems([])
+  useEffect(() => {
+    const turns = turn
+    const mine = ++turns.current
+    // For the number on the bell. The texts can be long, and wait until somebody wants them.
+    supabase
+      .from('notifications')
+      .select('id, user_id, read_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(PAGE)
+      .then(
+        ({ data }) => {
+          if (mine === turns.current && data) setUnread(data.filter((n) => n.user_id === userId && !n.read_at).length)
+        },
+        () => {
+          // No number, and nothing said: the bell still opens.
+        }
+      )
+    return () => {
+      turns.current++
     }
-  }, [user])
+  }, [userId])
 
-  useEffect(() => {
-    fetchNotifications()
-  }, [fetchNotifications])
+  /** The newest, or the ones after `last`. */
+  const read = useCallback(
+    async (last: Notification | null) => {
+      const mine = ++turn.current
+      if (last) setOlder('reading')
+      else setState('reading')
+      let rows: Notification[] | null = null
+      try {
+        let query = supabase.from('notifications').select(COLUMNS).eq('user_id', userId)
+        if (last) {
+          query = query.or(`created_at.lt."${last.created_at}",and(created_at.eq."${last.created_at}",id.lt.${last.id})`)
+        }
+        const { data, error } = await query
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          // One more than is shown, to know whether there are older ones.
+          .limit(PAGE + 1)
+        // Whoever is signed in by now, only this person's are for this bell.
+        if (!error && data) rows = (data as Notification[]).filter((n) => n.user_id === userId)
+      } catch {
+        // No connection: told apart below.
+      }
+      if (mine !== turn.current) return
+      if (!rows) {
+        if (last) return setOlder('failed')
+        // A reading of older ones that this one took the place of is not waited for any more.
+        setOlder((now) => (now === 'reading' ? 'some' : now))
+        return setState('failed')
+      }
+      const shown = rows.slice(0, PAGE)
+      if (!last) setUnread(shown.filter((n) => !n.read_at).length)
+      setItems((now) => (last ? [...(now ?? []), ...shown] : shown))
+      setOlder(rows.length > PAGE ? 'some' : 'none')
+      setState('ready')
+    },
+    [userId]
+  )
 
-  useEffect(() => {
-    if (open) fetchNotifications()
-  }, [open, fetchNotifications])
+  const close = (back: boolean) => {
+    setOpen(false)
+    setReading(null)
+    if (back) bell.current?.focus()
+  }
 
   useEffect(() => {
     if (!open) return
-    const onClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
+    const away = (e: MouseEvent) => {
+      if (!container.current?.contains(e.target as Node)) close(false)
     }
-    document.addEventListener('mousedown', onClick)
-    return () => document.removeEventListener('mousedown', onClick)
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close(true)
+    }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('mousedown', away)
+      document.removeEventListener('keydown', escape)
+    }
   }, [open])
 
-  const markAllRead = async () => {
-    try {
-      const now = new Date().toISOString()
-      await supabase
-        .from('notifications')
-        .update({ read_at: now })
-        .is('read_at', null)
-      fetchNotifications()
-    } catch {
-      // ignore
+  /** Shown as read at once, and as unread again when it could not be written down. */
+  const markRead = async (one: Notification | 'all') => {
+    const ids = new Set((one === 'all' ? (items ?? []) : [one]).filter((n) => !n.read_at).map((n) => n.id))
+    if (ids.size === 0) return
+    const put = (read_at: string | null) => setItems((now) => now && now.map((n) => (ids.has(n.id) ? { ...n, read_at } : n)))
+    const at = new Date().toISOString()
+    put(at)
+    setUnread((n) => Math.max(0, n - ids.size))
+    const mine = supabase.from('notifications').update({ read_at: at }).eq('user_id', userId)
+    // "All" is the older ones as well, shown or not.
+    const { error } = await (one === 'all' ? mine.is('read_at', null) : mine.eq('id', one.id)).then(
+      (answer) => answer,
+      () => ({ error: true })
+    )
+    if (error) {
+      put(null)
+      setUnread((n) => n + ids.size)
     }
   }
-
-  const markOneRead = async (id: string) => {
-    try {
-      await supabase
-        .from('notifications')
-        .update({ read_at: new Date().toISOString() })
-        .eq('id', id)
-    } catch {
-      // ignore
-    }
-  }
-
-  if (!user) return null
 
   return (
-    <div className="relative" ref={containerRef}>
+    <div
+      className="relative"
+      ref={container}
+      onBlur={(e) => {
+        // Tabbed past the end of it.
+        if (open && e.relatedTarget && !container.current?.contains(e.relatedTarget as Node)) close(false)
+      }}
+    >
       <button
-        onClick={() => setOpen((v) => !v)}
-        className="relative p-2 rounded-full text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-        aria-label="Notifications"
+        ref={bell}
+        type="button"
+        onClick={() => {
+          if (open) return close(false)
+          setOpen(true)
+          read(null)
+        }}
+        className="relative -mx-1 flex h-12 w-12 items-center justify-center rounded-full text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-600 cursor-pointer"
+        aria-label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+        aria-expanded={open}
+        aria-controls="notifications"
       >
-        <Bell className="w-5 h-5" />
+        <Bell className="h-5 w-5" aria-hidden="true" />
         {unread > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-xs font-medium flex items-center justify-center tabular-nums">
+          <span
+            aria-hidden="true"
+            className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-xs font-medium tabular-nums text-white"
+          >
             {unread > 9 ? '9+' : unread}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-80 z-50 bg-white rounded-xl border border-gray-200 overflow-hidden">
-          <span
-            className="absolute top-0 inset-x-8 h-px bg-gray-200"
-            aria-hidden="true"
-          />
-
-          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
-            <span className="font-medium text-sm text-gray-900">Notifications</span>
-            {unread > 0 && (
-              <button
-                onClick={markAllRead}
-                className="text-xs text-red-600 font-medium hover:text-red-700 transition-colors cursor-pointer"
-              >
+        // On a phone across the screen: the bell is not at its edge.
+        <section
+          id="notifications"
+          aria-labelledby="notifications-title"
+          className="fixed inset-x-2 top-16 z-50 flex max-h-[80vh] flex-col overflow-hidden rounded-xl border border-gray-200 bg-white sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-96"
+        >
+          <div className="flex min-h-12 shrink-0 items-center justify-between gap-4 border-b border-gray-200 px-4">
+            <h2 id="notifications-title" className="text-base font-medium text-gray-900">
+              Notifications
+            </h2>
+            {unread > 0 && items && (
+              <button type="button" onClick={() => markRead('all')} className={link}>
                 Mark all read
               </button>
             )}
           </div>
 
-          {items.length === 0 ? (
-            <div className="flex flex-col items-center text-center px-6 py-10">
-              <div className="w-12 h-12 rounded-full bg-red-50 border border-gray-200 flex items-center justify-center mb-3">
-                <Bell className="w-6 h-6 text-red-200" />
+          <div className="overflow-y-auto">
+            {state === 'failed' && (
+              <div role="alert" className="border-b border-gray-200 px-4 pb-1 pt-4 text-base text-gray-900 last:border-0">
+                {items ? 'These may be out of date. We could not get the latest.' : 'We could not get your notifications.'}
+                <br />
+                <button type="button" onClick={() => read(null)} className={link}>
+                  Try again
+                </button>
               </div>
-              <p className="text-sm text-gray-500">Nothing yet</p>
-              <p className="text-xs text-gray-400 mt-1">
-                Badges, announcements and cohort updates land here.
+            )}
+            {!items && state === 'reading' && (
+              <p role="status" className="px-4 py-6 text-base text-gray-600">
+                Getting your notifications...
               </p>
-            </div>
-          ) : (
-            <div className="max-h-96 overflow-y-auto">
-              {items.map((n) => {
-                const meta = TYPE_META[n.type] || TYPE_META.system
-                const Icon = meta.icon
-                const isUnread = !n.read_at
-                return (
-                  <Link
-                    key={n.id}
-                    href={n.href || '/dashboard'}
-                    onClick={() => {
-                      if (isUnread) markOneRead(n.id)
-                      setOpen(false)
-                    }}
-                    className={`flex gap-3 px-4 py-3 border-b border-gray-200 last:border-0 hover:bg-gray-50 transition-colors ${
-                      isUnread ? 'bg-gray-50' : ''
-                    }`}
-                  >
-                    <div
-                      className={`shrink-0 w-8 h-8 rounded-xl flex items-center justify-center ${meta.tile}`}
-                    >
-                      <Icon className={`w-4 h-4 ${meta.icon_color}`} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        {isUnread && (
-                          <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-red-500" aria-hidden="true" />
-                        )}
-                        <p
-                          className={`text-sm font-medium truncate ${
-                            isUnread ? 'text-gray-900' : 'text-gray-500'
-                          }`}
-                        >
-                          {n.title}
-                        </p>
-                      </div>
-                      {n.body && (
-                        <p className="text-xs text-gray-400 line-clamp-2 mt-1">
-                          {n.body}
-                        </p>
-                      )}
-                      <p className="text-xs text-gray-400 mt-1 tabular-nums">
-                        {relativeTime(n.created_at)}
-                      </p>
-                    </div>
-                  </Link>
-                )
-              })}
-            </div>
-          )}
-        </div>
+            )}
+            {items?.length === 0 && state === 'ready' && (
+              <p className="px-4 py-6 text-base text-gray-600">Nothing yet. News about your courses comes here.</p>
+            )}
+            {items && items.length > 0 && (
+              <ul className="divide-y divide-gray-200">
+                {items.map((n) => (
+                  <li key={n.id}>
+                    {n.type === 'announcement' ? (
+                      <Announcement
+                        notice={n}
+                        open={reading === n.id}
+                        onToggle={() => {
+                          setReading(reading === n.id ? null : n.id)
+                          markRead(n)
+                        }}
+                      />
+                    ) : (
+                      <Link
+                        // A page of ours, or home.
+                        href={n.href?.startsWith('/') ? n.href : '/dashboard'}
+                        onClick={() => {
+                          markRead(n)
+                          close(false)
+                        }}
+                        className={row}
+                      >
+                        <Notice notice={n} />
+                      </Link>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {items && older !== 'none' && (
+              <div className="border-t border-gray-200 px-4">
+                {older === 'failed' && (
+                  <p role="alert" className="pt-3 text-base text-gray-900">
+                    We could not get the older ones.
+                  </p>
+                )}
+                <button type="button" disabled={older === 'reading'} onClick={() => read(items[items.length - 1])} className={link}>
+                  {older === 'reading' ? 'One moment...' : older === 'failed' ? 'Try again' : 'Show older'}
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
       )}
     </div>
+  )
+}
+
+const row =
+  'flex min-h-12 w-full gap-3 px-4 py-3 text-left text-gray-900 transition-colors hover:bg-gray-50 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-600 cursor-pointer'
+
+/** What a row says. `whole`: nothing of it is cut off. */
+function Notice({ notice, whole = false }: { notice: Notification; whole?: boolean }) {
+  const { icon: Icon, tile, icon_color } = TYPE_META[notice.type] || TYPE_META.system
+  return (
+    <>
+      <span aria-hidden="true" className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${tile}`}>
+        <Icon className={`h-4 w-4 ${icon_color}`} />
+      </span>
+      <span className="block min-w-0 flex-1">
+        <span className={`block break-words text-base ${notice.read_at ? '' : 'font-medium'} ${whole ? '' : 'line-clamp-2'}`}>
+          {!notice.read_at && (
+            <>
+              <span aria-hidden="true" className="mr-2 inline-block h-2 w-2 rounded-full bg-red-600 align-middle" />
+              <span className="sr-only">Not read: </span>
+            </>
+          )}
+          {notice.title}
+        </span>
+        {notice.body && !whole && <span className="mt-1 line-clamp-2 break-words text-sm text-gray-600">{notice.body}</span>}
+        <span className="mt-1 block text-sm text-gray-600">
+          <time dateTime={notice.created_at}>{shortDate(notice.created_at)}</time>
+        </span>
+      </span>
+    </>
+  )
+}
+
+/** An instructor's message, read here: somebody without an email address has it nowhere else. Plain text, as it was written. */
+function Announcement({ notice, open, onToggle }: { notice: Notification; open: boolean; onToggle: () => void }) {
+  return (
+    <>
+      <button type="button" aria-expanded={open} aria-controls={`notice-${notice.id}`} onClick={onToggle} className={row}>
+        <Notice notice={notice} whole={open} />
+        <ChevronDown aria-hidden="true" className={`mt-1 h-5 w-5 shrink-0 text-gray-500 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <div id={`notice-${notice.id}`} hidden={!open} className="whitespace-pre-wrap break-words px-4 pb-5 pl-16 text-base text-gray-900">
+        {open && notice.body}
+      </div>
+    </>
   )
 }
