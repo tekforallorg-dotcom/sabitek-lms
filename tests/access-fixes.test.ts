@@ -279,9 +279,12 @@ describe('team membership', () => {
   it('inviting someone does not change their account', () => {
     expect(post).not.toMatch(/\.from\('users'\)\s*\.update\(/)
     expect(post).not.toContain("role: 'instructor'")
-    // Accepting the invite is what promotes them.
-    const accept = read('app/api/join/team/[token]/accept/route.ts')
-    expect(accept).toMatch(/if \(invite\.role === 'instructor'\) \{\s*await supabaseAdmin\s*\.from\('users'\)\s*\.update\(\{ role: 'instructor' \}\)/)
+    // Taking up the place is what promotes them, in the database and in the same
+    // step, so that it can be undone with the place. No route does it by itself.
+    expect(read('supabase/migrations/20270101_role_access.sql')).toContain("teaches := new.role::text = 'instructor' and new.status::text = 'active'")
+    for (const path of ['accept', 'register']) {
+      expect(read(`app/api/join/team/[token]/${path}/route.ts`)).not.toContain("role: 'instructor'")
+    }
   })
 
   it("a cohort member who is not staff does not get classmates' rows, names or email addresses", () => {

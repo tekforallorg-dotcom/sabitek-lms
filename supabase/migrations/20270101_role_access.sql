@@ -21,6 +21,10 @@
 --    that place closes it again, in the same step. Somebody who was an
 --    instructor before keeps it.
 begin;
+-- One of the steps waits for everybody reading the team table, and everybody
+-- after it waits behind it. Give up instead: if this says "lock timeout",
+-- nothing was changed. Run the file again.
+set local lock_timeout = '3s';
 
 -- 1 ---------------------------------------------------------------------------
 revoke select on public.institutions from anon, authenticated;
@@ -163,12 +167,16 @@ begin
   if tg_op = 'DELETE' and not exists (select 1 from public.users where id = old.user_id) then
     return old;
   end if;
+  -- Somebody whose account is closed cannot run a school.
   if not exists (
-    select 1 from public.institution_members
-    where institution_id = old.institution_id
-      and id <> old.id
-      and role::text = 'institution_admin'
-      and status::text = 'active'
+    select 1
+    from public.institution_members m
+    join public.users u on u.id = m.user_id
+    where m.institution_id = old.institution_id
+      and m.id <> old.id
+      and m.role::text = 'institution_admin'
+      and m.status::text = 'active'
+      and u.status = 'active'::public.user_status
   ) then
     raise exception 'last_admin' using errcode = 'P0001';
   end if;
@@ -197,6 +205,9 @@ declare
   taught boolean := false;
   next_place uuid;
 begin
+  -- One change at a time for each person, whichever schools it is about.
+  perform 1 from public.users where id = coalesce(new.user_id, old.user_id) for update;
+
   if tg_op <> 'DELETE' then
     teaches := new.role::text = 'instructor' and new.status::text = 'active';
   end if;

@@ -82,12 +82,13 @@ export async function POST(
     }
     const userId = created.user.id
 
-    // The profile row may be created by trigger; make sure name/role are right.
-    const platformRole = invite.role === 'instructor' ? 'instructor' : 'learner'
+    // The profile row may be created by trigger; make sure the name is right. A
+    // place as an instructor opens the instructor's area by itself, in the
+    // database, which also remembers that this is where it came from.
     await supabaseAdmin
       .from('users')
       .upsert(
-        { id: userId, email, full_name: fullName, role: platformRole },
+        { id: userId, email, full_name: fullName, role: 'learner' },
         { onConflict: 'id' }
       )
 

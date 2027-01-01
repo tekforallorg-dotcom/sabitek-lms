@@ -3,6 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 
 
@@ -152,6 +153,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     if (!staffMay(membership?.role, 'managePrograms')) {
       return ApiErrors.forbidden('Not authorized to manage this program')
+    }
+    if (!(await isSchoolOpen(program.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     const body = await request.json()
@@ -307,6 +311,9 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
     if (!staffMay(membership?.role, 'managePrograms')) {
       return ApiErrors.forbidden('Not authorized to manage this program')
+    }
+    if (!(await isSchoolOpen(program.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     const body = await request.json()

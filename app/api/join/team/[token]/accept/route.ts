@@ -98,14 +98,8 @@ export async function POST(
       memberId = inserted.id
     }
 
-    // Instructor invites unlock the platform instructor experience.
-    if (invite.role === 'instructor') {
-      await supabaseAdmin
-        .from('users')
-        .update({ role: 'instructor' })
-        .eq('id', user.id)
-        .eq('role', 'learner') // never downgrade admins etc.
-    }
+    // (A place as an instructor opens the instructor's area by itself: see
+    // teaching_follows_place in supabase/migrations/20270101_role_access.sql.)
 
     // Count the use; exhaust when the cap is reached.
     const newUseCount = (invite.use_count || 0) + 1

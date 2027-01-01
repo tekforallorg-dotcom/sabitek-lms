@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { createAccountGate, REMEMBER_FOR_MS } from '@/lib/account-gate'
+import { matchSignIn } from '@/lib/account-sign-in'
 import { catalogueScope, type CataloguePerson } from '@/lib/access/catalogue'
 import { STAFF_HOME, STAFF_ROLES, staffMayOpen } from '@/lib/permissions'
 
@@ -205,6 +206,8 @@ describe('what the review found', () => {
     expect((await ask(POST, 'principal', { method: 'POST', body })).body.error).toContain('waiting for approval')
     const { PATCH } = await route('programs/[id]')
     expect((await ask(PATCH, 'principal', { params: { id: PROGRAM }, method: 'PATCH', body: { status: 'active' } })).body.error).toContain('waiting for approval')
+    const courses = await route('programs/[id]/courses')
+    expect((await ask(courses.POST, 'principal', { params: { id: PROGRAM }, method: 'POST', body: { course_id: own.id } })).body.error).toContain('waiting for approval')
     const cohort = await route('cohorts/[id]')
     expect((await ask(cohort.PATCH, 'principal', { params: { id: DRAFT_COHORT }, method: 'PATCH', body: { status: 'active' } })).body.error).toContain('waiting for approval')
     school.status = 'approved'
@@ -303,6 +306,15 @@ describe('the rule for lists', () => {
 })
 
 describe('a closed account', () => {
+  it('and its sign-in end up saying the same, whoever finishes last', async () => {
+    let status = 'suspended'
+    const set: boolean[] = []
+    // Somebody opens it while the sign-in is being closed.
+    await matchSignIn({ status: async () => status, setSignIn: async (open) => { set.push(open); if (set.length === 1) status = 'active' } })
+    expect(set).toEqual([false, true])
+    await expect(matchSignIn({ status: async () => 'active', setSignIn: async () => { throw new Error('down') } })).rejects.toThrow('down')
+  })
+
   it('is closed within a minute, asked for once at a time, and open again when it is', async () => {
     let status: string | null = 'active'
     let now = 0

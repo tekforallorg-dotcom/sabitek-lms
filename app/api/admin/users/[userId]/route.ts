@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { matchSignIn } from '@/lib/account-sign-in'
 import { requireSuperAdmin } from '@/lib/api-auth'
 import { createAuditLog } from '@/lib/audit-logger'
 import type { TablesUpdate } from '@/types/supabase'
@@ -58,36 +59,34 @@ export async function PATCH(
         return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
     }
 
-    // Sign-in is a setting of its own. An account is opened only once sign-in
-    // works again. One that is closed is closed whatever happens here: every
-    // request of theirs is refused (lib/account-gate.ts).
-    const setSignIn = (ban_duration: string) => supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration })
-    if (action === 'activate') {
-      const { error } = await setSignIn('none')
-      if (error) {
-        console.error('Sign-in not opened for the account:', error.message)
-        return NextResponse.json({ error: 'The account was not opened. Try again.' }, { status: 500 })
-      }
-    }
-
-    // Update user
-    const { error: updateError } = await supabaseAdmin
-      .from('users')
-      .update(updates as TablesUpdate<'users'>)
-      .eq('id', userId)
-
+    const setStatus = (status: unknown) =>
+      supabaseAdmin.from('users').update({ status } as TablesUpdate<'users'>).eq('id', userId)
+    const { error: updateError } = await setStatus(updates.status)
     if (updateError) {
       console.error('Error updating user:', updateError)
-      if (action === 'activate') {
-        const { error } = await setSignIn('876000h')
-        if (error) console.error('Sign-in left open for a closed account:', error.message)
-      }
       return NextResponse.json({ error: 'Failed to update user' }, { status: 500 })
     }
 
-    if (action !== 'activate') {
-      const { error } = await setSignIn('876000h')
-      if (error) console.error('Sign-in not closed for the account:', error.message)
+    try {
+      await matchSignIn({
+        status: async () => {
+          const { data, error } = await supabaseAdmin.from('users').select('status').eq('id', userId).single()
+          if (error) throw new Error(error.message)
+          return data.status
+        },
+        setSignIn: async (open) => {
+          const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration: open ? 'none' : '876000h' })
+          if (error) throw new Error(error.message)
+        },
+      })
+    } catch (error) {
+      console.error('Sign-in does not match the account:', error)
+      // A closed account is refused at every request all the same (lib/account-gate.ts).
+      // One that is opened and still cannot sign in is not open: back, and say so.
+      if (action === 'activate') {
+        await setStatus(targetUser.status)
+        return NextResponse.json({ error: 'The account was not opened. Try again.' }, { status: 500 })
+      }
     }
 
     // Create audit log

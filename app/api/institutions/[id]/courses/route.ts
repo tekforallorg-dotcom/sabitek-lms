@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { requireInstitutionAdmin } from '@/lib/api-auth'
 
@@ -69,6 +70,10 @@ export async function POST(
     const { id: institutionId } = await params
     const auth = await requireInstitutionAdmin(request, institutionId)
     if ('error' in auth) return auth.error
+
+    if (!(await isSchoolOpen(institutionId))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
+    }
 
     const body = await request.json()
     const { course_id, program_id } = body as { course_id?: string; program_id?: string }
