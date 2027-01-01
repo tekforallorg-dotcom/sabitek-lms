@@ -1,14 +1,12 @@
 'use client'
 import { useState, useEffect, Suspense } from 'react'
 import { rememberReturnPath } from '@/lib/post-auth-redirect'
-import { useSearchParams, useRouter } from 'next/navigation'
+import { useSearchParams } from 'next/navigation'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
-import { supabase } from '@/lib/supabase'
-import { enter } from '@/lib/enter'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -55,7 +53,6 @@ function RegisterPageContent() {
   const [error, setError] = useState<string | null>(null)
   const [registeredEmail, setRegisteredEmail] = useState<string | null>(null)
   const { signUp } = useAuth()
-  const router = useRouter()
 
   const searchParams = useSearchParams()
   const inviteToken = searchParams.get('invite')
@@ -70,8 +67,9 @@ function RegisterPageContent() {
 
   const [gate, setGate] = useState<SignupGateDecision | null>(null)
   const [gateLoading, setGateLoading] = useState(true)
-  // Team invite (instructor/viewer/program manager): registered server-side so
-  // the membership attaches atomically and no confirmation email is needed.
+  // A staff invite: the address is confirmed by email like any other, and the
+  // place on the team is taken on the invite page afterwards. Holding the link
+  // does not show that the address is theirs.
   const [teamInvite, setTeamInvite] = useState<{ email: string | null; role: string; institution_name: string } | null>(null)
 
   // Check signup eligibility on mount and whenever the invite token changes.
@@ -98,6 +96,7 @@ function RegisterPageContent() {
             if (!cancelled && info?.role) {
               setTeamInvite({ email: info.email || null, role: info.role, institution_name: info.institution_name })
               if (info.email) setValue('email', info.email)
+              rememberReturnPath(`/join/team/${inviteToken}`)
             }
           }
         }
@@ -133,42 +132,6 @@ function RegisterPageContent() {
 
     setIsLoading(true)
     setError(null)
-
-    // Team invites register server-side: the account arrives confirmed with
-    // the membership already attached, then we sign in and go straight in.
-    if (teamInvite && inviteToken) {
-      try {
-        const res = await fetch(`/api/join/team/${encodeURIComponent(inviteToken)}/register`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            full_name: data.fullName,
-            email: data.email,
-            password: data.password,
-          }),
-        })
-        const payload = await res.json().catch(() => ({}))
-        if (!res.ok) {
-          setError(payload.error || payload.message || 'Could not create the account. Please try again.')
-          setIsLoading(false)
-          return
-        }
-        const { error: signInError } = await supabase.auth.signInWithPassword({
-          email: payload.email || data.email,
-          password: data.password,
-        })
-        setIsLoading(false)
-        if (signInError) {
-          router.push('/auth/login')
-          return
-        }
-        enter(payload.next_route || '/dashboard')
-      } catch {
-        setError('Could not create the account. Please try again.')
-        setIsLoading(false)
-      }
-      return
-    }
 
     // When arriving via a learner invite, always register as learner.
     const roleToUse = gate.reason === 'valid_invite' ? 'learner' : data.role
@@ -226,7 +189,7 @@ function RegisterPageContent() {
                 {[
                   'Check your inbox for the verification email',
                   'Click the verification link in the email',
-                  'Sign in to start learning',
+                  teamInvite ? `Accept your place at ${teamInvite.institution_name}` : 'Sign in to start learning',
                 ].map((step, i) => (
                   <li key={i} className="flex items-start gap-3">
                     <span className="w-[18px] h-[18px] rounded-full bg-red-600 flex items-center justify-center flex-shrink-0 mt-1">

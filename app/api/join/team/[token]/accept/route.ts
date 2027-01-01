@@ -2,10 +2,21 @@ import { NextRequest } from 'next/server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { STAFF_HOME } from '@/lib/permissions'
+import { STAFF_HOME, type StaffRole } from '@/lib/permissions'
 import { isClassEmail } from '@/lib/class-accounts'
 import { isClassListAccount } from '@/lib/class-accounts.server'
 
+
+const WHY_NOT: Record<string, string> = {
+  not_found: 'Invite not found',
+  invite_closed: 'This invite is no longer active',
+  school_closed: 'This institution is not approved yet, so its invites are not open',
+  // What somebody does is changed by the admin on the team list, where an
+  // instructor's courses are handed over first.
+  on_team: 'You are already on this team. Ask your school admin to change what you do.',
+  other_address: 'This invite was sent to a different email address. Sign in with that address to accept it.',
+  unconfirmed: 'Confirm your email address first: open the link we emailed you, then come back to this invite.',
+}
 
 /**
  * Accept an institution team invite (authenticated).
@@ -60,73 +71,24 @@ export async function POST(
       )
     }
 
-    // Existing membership: activate/upgrade instead of duplicating.
-    const { data: existing } = await supabaseAdmin
-      .from('institution_members')
-      .select('id, status, role')
-      .eq('institution_id', invite.institution_id)
-      .eq('user_id', user.id)
-      .single()
-
-    let memberId: string
-
-    if (existing) {
-      if (existing.status === 'active' && existing.role === invite.role) {
-        return apiSuccess({ joined: true, already_member: true, role: existing.role })
-      }
-      // What somebody does is changed by the admin on the team list, where an
-      // instructor's courses are handed over first.
-      if (existing.status === 'active') {
-        return ApiErrors.badRequest('You are already on this team. Ask your school admin to change what you do.')
-      }
-      const { data: updated, error: updateError } = await supabaseAdmin
-        .from('institution_members')
-        .update({ status: 'active', role: invite.role, accepted_at: new Date().toISOString() })
-        .eq('id', existing.id)
-        // Two invites opened at once: the first one counts.
-        .neq('status', 'active')
-        .select('id')
-        .single()
-      if (updateError || !updated) {
-        console.error('Member update error:', updateError)
-        return ApiErrors.internal('Failed to join')
-      }
-      memberId = updated.id
-    } else {
-      const { data: inserted, error: insertError } = await supabaseAdmin
-        .from('institution_members')
-        .insert({
-          institution_id: invite.institution_id,
-          user_id: user.id,
-          role: invite.role,
-          status: 'active',
-          invited_by: invite.created_by,
-          invited_at: invite.created_at,
-          accepted_at: new Date().toISOString(),
-        })
-        .select('id')
-        .single()
-      if (insertError || !inserted) {
-        console.error('Member insert error:', insertError)
-        return ApiErrors.internal('Failed to join')
-      }
-      memberId = inserted.id
-    }
-
-    // (A place as an instructor opens the instructor's area by itself: see
+    // The invite, the address and the place are settled in one step. (A place
+    // as an instructor opens the instructor's area by itself: see
     // teaching_follows_place in supabase/migrations/20270101_role_access.sql.)
-
-    // Count the use; exhaust when the cap is reached.
-    const newUseCount = (invite.use_count || 0) + 1
-    await supabaseAdmin
-      .from('institution_invites')
-      .update({
-        use_count: newUseCount,
-        ...(invite.max_uses !== null && newUseCount >= invite.max_uses
-          ? { status: 'EXHAUSTED' }
-          : {}),
-      })
-      .eq('id', invite.id)
+    const { data: claim, error: claimError } = await supabaseAdmin.rpc('claim_staff_invite', {
+      p_token: inviteToken,
+      p_user_id: user.id,
+    })
+    if (claimError) {
+      console.error('claim_staff_invite failed:', claimError)
+      return ApiErrors.internal('Failed to join')
+    }
+    const { result, member_id: memberId, role } = claim as unknown as {
+      result: string
+      member_id: string
+      role: StaffRole
+    }
+    if (result === 'already_member') return apiSuccess({ joined: true, already_member: true, role, next_route: STAFF_HOME[role] })
+    if (result !== 'joined') return ApiErrors.badRequest(WHY_NOT[result] ?? 'This invite is no longer active')
 
     await supabaseAdmin.from('audit_logs').insert({
       actor_user_id: user.id,

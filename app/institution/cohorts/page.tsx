@@ -446,7 +446,7 @@ export default function CohortsPage() {
             </div>
             <h3 className="text-lg font-medium text-gray-900 mb-2">No cohorts yet</h3>
             <p className="text-gray-500 mb-6">
-              {canManage ? 'Create your first cohort to start organizing learners' : 'Your school has not opened one yet. Ask your program manager.'}
+              {canManage ? 'Create your first cohort to start organizing learners' : 'You are not on a class yet. Ask your school admin to put you on one.'}
             </p>
             {canManage && (
             <Link href="/institution/cohorts/create">

@@ -5,6 +5,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { CLASS_FULL, isClassFull } from '@/lib/cohorts/full'
 import { beginClassCodeCheck, CLASS_CODE_LOOKUP_DEADLINE_MS, type GuessOutcome } from '@/lib/request-identity'
 
 
@@ -62,7 +63,8 @@ export async function POST(request: NextRequest) {
           enrollment_mode,
           access_code,
           seat_limit,
-          program_id
+          program_id,
+          program:programs(institution:institutions(status))
         `)
         .eq('access_code', access_code)
         // The lookup is cancelled before the place this try holds can run out.
@@ -99,6 +101,10 @@ export async function POST(request: NextRequest) {
       return ApiErrors.badRequest(messages[cohort.status] || 'This cohort is not available.')
     }
 
+    if (cohort.program?.institution?.status !== 'approved') {
+      return ApiErrors.badRequest('This cohort is not available.')
+    }
+
     if (cohort.enrollment_mode !== 'access_code') {
       return ApiErrors.badRequest('This cohort does not accept access code enrollment.')
     }
@@ -132,6 +138,7 @@ export async function POST(request: NextRequest) {
         .single()
 
       if (rejoinError) {
+        if (isClassFull(rejoinError)) return ApiErrors.badRequest(CLASS_FULL)
         console.error('Rejoin error:', rejoinError)
         return ApiErrors.internal('Failed to join cohort')
       }
@@ -178,6 +185,7 @@ export async function POST(request: NextRequest) {
       .single()
 
     if (createError) {
+      if (isClassFull(createError)) return ApiErrors.badRequest(CLASS_FULL)
       console.error('Join error:', createError)
       return ApiErrors.internal('Failed to join cohort')
     }

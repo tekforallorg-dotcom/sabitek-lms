@@ -3,7 +3,8 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { staffMay } from '@/lib/permissions'
+import { CLASS_FULL, isClassFull } from '@/lib/cohorts/full'
+import { roleMayInCohort } from '@/lib/permissions.server'
 
 
 const bulkInviteSchema = z.object({
@@ -73,7 +74,7 @@ export async function POST(
       .eq('status', 'active')
       .single()
 
-    if (!staffMay(membership?.role, 'runCohorts')) {
+    if (!(await roleMayInCohort(user.id, cohortId, membership?.role, 'runCohorts'))) {
       return ApiErrors.forbidden('Not authorized to invite members')
     }
 
@@ -163,7 +164,9 @@ export async function POST(
           .eq('cohort_id', cohortId)
           .eq('user_id', foundUser.id)
 
-        if (updateError) {
+        if (isClassFull(updateError)) {
+          results.push({ email, status: 'seat_limit', message: 'Cohort seat limit reached' })
+        } else if (updateError) {
           results.push({ email, status: 'error', message: 'Failed to re-invite' })
         } else {
           results.push({ email, status: 'invited', message: 'Re-invited successfully' })
@@ -183,7 +186,9 @@ export async function POST(
           invited_by: user.id,
         })
 
-      if (insertError) {
+      if (isClassFull(insertError)) {
+        results.push({ email, status: 'seat_limit', message: 'Cohort seat limit reached' })
+      } else if (insertError) {
         console.error(`Bulk invite error for ${email}:`, insertError)
         results.push({ email, status: 'error', message: 'Failed to invite' })
       } else {

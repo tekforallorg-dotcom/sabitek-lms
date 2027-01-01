@@ -1,4 +1,5 @@
 'use client'
+import { displaySignInName } from '@/lib/class-accounts'
 import { AdminUserListItem } from '@/types'
 import { MoreVertical, Shield, User as UserIcon } from 'lucide-react'
 import { useState } from 'react'
@@ -139,7 +140,7 @@ export default function UsersTable({ users, currentUserId, onAction, loading }: 
                         </div>
                         <div>
                           <p className="font-medium text-gray-900">{user.full_name}</p>
-                          <p className="text-sm text-gray-500">{user.email}</p>
+                          <p className="text-sm text-gray-500">{displaySignInName(user.email ?? '')}</p>
                         </div>
                       </div>
                     </td>
@@ -241,7 +242,7 @@ export default function UsersTable({ users, currentUserId, onAction, loading }: 
                     </div>
                     <div>
                       <p className="font-medium text-gray-900">{user.full_name}</p>
-                      <p className="text-sm text-gray-500">{user.email}</p>
+                      <p className="text-sm text-gray-500">{displaySignInName(user.email ?? '')}</p>
                     </div>
                   </div>
                   {!isCurrentUser && !isActioning && (

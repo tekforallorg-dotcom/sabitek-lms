@@ -33,9 +33,9 @@ export const institutionRoleSchema = z.enum([
 // Token-based team invite (works for people with no account yet).
 export const createInstitutionInviteSchema = z.object({
   role: institutionRoleSchema,
-  email: z.string().email('Please enter a valid email').optional(),
-  expires_in_days: z.number().int().min(1).max(90).optional(),
-  max_uses: z.number().int().min(1).max(500).optional(),
+  /** One invite, one person: a link without an address would admit whoever it was forwarded to. */
+  email: z.string({ required_error: 'Enter their email address' }).trim().toLowerCase().email('Please enter a valid email'),
+  expires_in_days: z.number().int().min(1).max(90).default(30),
 })
 
 // ============================================

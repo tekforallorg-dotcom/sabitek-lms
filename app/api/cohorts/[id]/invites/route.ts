@@ -5,6 +5,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { rateLimit, RATE_LIMIT_STANDARD } from '@/lib/rate-limit'
 import { generateInviteToken } from '@/lib/crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { roleMayInCohort } from '@/lib/permissions.server'
 import { isPlatformAdmin } from '@/lib/route-access'
 import { toJson } from '@/lib/db-json'
 
@@ -75,7 +76,10 @@ async function checkCohortAccess(
     return { allowed: false, reason: 'not_member' }
   }
 
-  if (!requiredRoles.includes(membership.role)) {
+  if (
+    !requiredRoles.includes(membership.role) ||
+    !(await roleMayInCohort(userId, cohortId, membership.role, 'runCohorts'))
+  ) {
     return { allowed: false, reason: 'insufficient_role' }
   }
 

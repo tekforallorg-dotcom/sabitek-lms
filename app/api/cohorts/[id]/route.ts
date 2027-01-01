@@ -3,7 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { isSchoolOpen } from '@/lib/permissions.server'
+import { isSchoolOpen, roleMayInCohort } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
 import { isPlace, placeFigures } from '@/lib/cohorts/places'
@@ -72,7 +72,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .in('status', ['active', 'completed', 'invited', 'pending_approval'])
       .maybeSingle()
 
-    const runsIt = staffMay(membership?.role, 'runCohorts')
+    const runsIt = await roleMayInCohort(user.id, id, membership?.role, 'runCohorts')
     if (!runsIt && !userMembership) {
       return ApiErrors.forbidden('Not authorized to view this cohort')
     }

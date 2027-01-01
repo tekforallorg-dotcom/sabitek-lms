@@ -4,6 +4,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { CLASS_FULL, isClassFull } from '@/lib/cohorts/full'
 import { toJson } from '@/lib/db-json'
 
 
@@ -78,7 +79,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .select(`
         id, name, status, enrollment_mode, access_code,
         code_expires_at, code_max_uses, seat_limit,
-        program:programs(id, institution_id, name)
+        program:programs(id, institution_id, name, institution:institutions(status))
       `)
       .eq('id', cohortId)
       .single()
@@ -88,7 +89,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
 
     /* ── Cohort must be active ── */
-    if (cohort.status !== 'active') {
+    if (cohort.status !== 'active' || cohort.program?.institution?.status !== 'approved') {
       return ApiErrors.badRequest('This cohort is not currently accepting enrollments')
     }
 
@@ -262,6 +263,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             .single()
 
           if (error) {
+            if (isClassFull(error)) return ApiErrors.badRequest(CLASS_FULL)
             console.error('Error re-joining cohort:', error)
             return ApiErrors.internal('Failed to join cohort')
           }
@@ -281,6 +283,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             .single()
 
           if (error) {
+            if (isClassFull(error)) return ApiErrors.badRequest(CLASS_FULL)
             console.error('Error joining cohort:', error)
             return ApiErrors.internal('Failed to join cohort')
           }
@@ -320,6 +323,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             .single()
 
           if (error) {
+            if (isClassFull(error)) return ApiErrors.badRequest(CLASS_FULL)
             console.error('Error re-applying to cohort:', error)
             return ApiErrors.internal('Failed to submit application')
           }
@@ -338,6 +342,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             .single()
 
           if (error) {
+            if (isClassFull(error)) return ApiErrors.badRequest(CLASS_FULL)
             console.error('Error applying to cohort:', error)
             return ApiErrors.internal('Failed to submit application')
           }
@@ -377,6 +382,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             .single()
 
           if (error) {
+            if (isClassFull(error)) return ApiErrors.badRequest(CLASS_FULL)
             console.error('Error re-joining cohort:', error)
             return ApiErrors.internal('Failed to join cohort')
           }
@@ -395,6 +401,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             .single()
 
           if (error) {
+            if (isClassFull(error)) return ApiErrors.badRequest(CLASS_FULL)
             console.error('Error joining cohort:', error)
             return ApiErrors.internal('Failed to join cohort')
           }

@@ -5,6 +5,7 @@ import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import QrStudio from '@/components/qr/QrStudio'
 import ClassListPanel from '@/components/institution/ClassListPanel'
+import ClassFacilitators from '@/components/institution/ClassFacilitators'
 import { csvCell, displaySignInName } from '@/lib/class-accounts'
 import { useAuth } from '@/hooks/useAuth'
 import { DashboardCrumb, useStaffMay } from '@/components/auth/StaffRole'
@@ -211,6 +212,7 @@ function CohortDetailPageContent() {
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviting, setInviting] = useState(false)
   const [inviteError, setInviteError] = useState('')
+  const [decisionFailed, setDecisionFailed] = useState<{ message: string; again: () => void } | null>(null)
   const [inviteSuccess, setInviteSuccess] = useState('')
   const [memberSearch, setMemberSearch] = useState('')
   /** What the list is searched for: `memberSearch` once the typing stops. */
@@ -424,30 +426,34 @@ function CohortDetailPageContent() {
   const handleMemberAction = async (memberId: string, action: 'approve' | 'reject' | 'remove', reason?: string) => {
     setActionLoading(memberId)
     setOpenMemberMenu(null)
+    const name = [...filteredMembers, ...(pendingMembers ?? [])].find((m) => m.id === memberId)?.user.full_name || 'The learner'
 
     try {
       const session = await getSession()
-      if (!session) return
-
-      const body: Record<string, string> = { action }
-      if (reason) body.reason = reason
+      if (!session) throw new Error('Your sign-in has ended. Sign in again.')
 
       const res = await fetch(`/api/cohorts/${cohortId}/members/${memberId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify(body),
+        body: JSON.stringify(reason ? { action, reason } : { action }),
       })
-
       if (!res.ok) {
-        const data = await res.json()
-        console.error(`Failed to ${action} member:`, data.error)
-        return
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.error || '')
       }
 
+      setDecisionFailed(null)
+      toast.success({ approve: `${name} is in the class`, reject: `${name} was not approved`, remove: `${name} was removed` }[action])
       fetchMembers()
       fetchCohort()
     } catch (error: unknown) {
       console.error(`Error performing ${action}:`, error)
+      // (A failed fetch is a TypeError: the connection, not an answer.)
+      const why = error instanceof Error && !(error instanceof TypeError) ? error.message : ''
+      setDecisionFailed({
+        message: `${name} could not be ${{ approve: 'approved', reject: 'rejected', remove: 'removed' }[action]}. ${why || 'Check your connection.'}`,
+        again: () => handleMemberAction(memberId, action, reason),
+      })
     } finally {
       setActionLoading(null)
     }
@@ -796,6 +802,21 @@ function CohortDetailPageContent() {
     )
   }
 
+  const decideButtons = (member: CohortMember) => {
+    const busy = actionLoading === member.id
+    const name = member.user.full_name || 'this learner'
+    return (
+      <div className="flex items-center gap-2">
+        <Button variant="outline" onClick={() => handleApproveMember(member.id)} disabled={busy} aria-label={`Approve ${name}`} className="h-11 flex-1 sm:flex-none gap-2 px-4 text-sm font-medium rounded-full text-green-700 border-green-200 bg-white hover:bg-green-50 shadow-sm">
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}Approve
+        </Button>
+        <Button variant="outline" onClick={() => handleRejectMember(member.id)} disabled={busy} aria-label={`Reject ${name}`} className="h-11 flex-1 sm:flex-none gap-2 px-4 text-sm font-medium rounded-full text-red-700 border-gray-200 bg-white hover:bg-red-50 shadow-sm">
+          <XCircle className="w-4 h-4" />Reject
+        </Button>
+      </div>
+    )
+  }
+
   const cohortStatusStyle = getStatusStyle(cohort.status)
   const enrollMode = enrollmentModeLabels[cohort.enrollment_mode] || enrollmentModeLabels.invite_only
 
@@ -901,6 +922,12 @@ function CohortDetailPageContent() {
         {progressMissing && (
           <p role="alert" className="mb-6 text-sm text-gray-600">{PROGRESS_MISSING}</p>
         )}
+        {decisionFailed && (
+          <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-red-50 border border-gray-200 rounded-xl p-4">
+            <p className="text-sm text-red-700">{decisionFailed.message}</p>
+            <Button variant="outline" onClick={decisionFailed.again} disabled={actionLoading !== null} className={`h-11 ${secondaryBtn}`}>Try again</Button>
+          </div>
+        )}
 
         {/* ── Overview Tab ── */}
         {activeTab === 'overview' && (
@@ -954,6 +981,7 @@ function CohortDetailPageContent() {
                   <p className="text-sm text-gray-500 mt-2">Share this code with learners to let them join</p>
                 </div>
               )}
+              {canManage && <ClassFacilitators cohortId={cohortId} />}
               <div className="bg-white rounded-xl border border-gray-200 p-6">
                 <h3 className="font-medium text-gray-900 mb-4 flex items-center gap-2">
                   <UserPlus className="w-5 h-5 text-red-500" />Quick Invite
@@ -991,7 +1019,7 @@ function CohortDetailPageContent() {
                     ) : !pendingMembers ? (
                       <SabiLoader text="Loading..." size="sm" />
                     ) : pendingMembers.map((member) => (
-                      <div key={member.id} className="flex items-center justify-between py-2">
+                      <div key={member.id} className="py-2 space-y-2">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center flex-shrink-0">
                             <span className="text-red-600 text-xs font-medium">{member.user.full_name?.charAt(0) || 'U'}</span>
@@ -1001,14 +1029,7 @@ function CohortDetailPageContent() {
                             <div className="text-xs text-gray-500 truncate">{displaySignInName(member.user.email)}</div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 flex-shrink-0 ml-2">
-                          <button onClick={() => handleApproveMember(member.id)} disabled={actionLoading === member.id} className="p-2 rounded-lg text-green-600 hover:bg-green-50 transition-colors disabled:opacity-50" title="Approve">
-                            {actionLoading === member.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-                          </button>
-                          <button onClick={() => handleRejectMember(member.id)} disabled={actionLoading === member.id} className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50" title="Reject">
-                            <XCircle className="w-4 h-4" />
-                          </button>
-                        </div>
+                        {decideButtons(member)}
                       </div>
                     ))}
                     {pendingCount > 5 && (
@@ -1079,11 +1100,11 @@ function CohortDetailPageContent() {
                   <table className="w-full">
                     <thead className="border-b border-gray-200">
                       <tr>
-                        <th className="text-left px-6 py-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Member</th>
-                        <th className="text-left px-6 py-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Status</th>
-                        <th className="text-left px-6 py-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Progress</th>
-                        <th className="text-left px-6 py-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Date</th>
-                        <th className="text-right px-6 py-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Actions</th>
+                        <th className="text-left px-4 sm:px-6 py-3 text-xs font-medium text-gray-600 uppercase tracking-wider">Member</th>
+                        <th className="text-left px-4 sm:px-6 py-3 text-xs font-medium text-gray-600 uppercase tracking-wider">Status</th>
+                        <th className="text-left px-4 sm:px-6 py-3 text-xs font-medium text-gray-600 uppercase tracking-wider">Progress</th>
+                        <th className="text-left px-4 sm:px-6 py-3 text-xs font-medium text-gray-600 uppercase tracking-wider">Date</th>
+                        <th className="text-right px-4 sm:px-6 py-3 text-xs font-medium text-gray-600 uppercase tracking-wider">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1093,7 +1114,7 @@ function CohortDetailPageContent() {
                         const displayDate = member.joined_at || member.invited_at || member.applied_at
                         return (
                           <tr key={member.id} className="border-b border-gray-200 hover:bg-gray-50">
-                            <td className="px-6 py-4">
+                            <td className="px-4 sm:px-6 py-4">
                               <div className="flex items-center gap-3">
                                 <div className="w-10 h-10 bg-red-100 rounded-full flex items-center justify-center overflow-hidden flex-shrink-0">
                                   {member.user.avatar_url ? <img src={member.user.avatar_url} alt={member.user.full_name} className="w-10 h-10 rounded-full object-cover" /> : <span className="text-red-600 font-medium">{member.user.full_name?.charAt(0) || 'U'}</span>}
@@ -1103,6 +1124,7 @@ function CohortDetailPageContent() {
                                   <div className="text-sm text-gray-500 truncate">{displaySignInName(member.user.email)}</div>
                                 </div>
                               </div>
+                              {member.status === 'pending_approval' && <div className="sm:hidden mt-3">{decideButtons(member)}</div>}
                             </td>
                             <td className="px-6 py-4">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -1133,14 +1155,7 @@ function CohortDetailPageContent() {
                             <td className="px-6 py-4 text-sm text-gray-500">{displayDate ? new Date(displayDate).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}</td>
                             <td className="px-6 py-4 text-right">
                               {member.status === 'pending_approval' ? (
-                                <div className="flex items-center justify-end gap-2">
-                                  <Button size="sm" variant="outline" onClick={() => handleApproveMember(member.id)} disabled={isLoading} className="h-8 gap-1 text-xs font-medium rounded-full text-green-700 border-green-200 bg-white/70 hover:bg-green-50 shadow-sm">
-                                    {isLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}Approve
-                                  </Button>
-                                  <Button size="sm" variant="outline" onClick={() => handleRejectMember(member.id)} disabled={isLoading} className="h-8 gap-1 text-xs font-medium rounded-full text-red-700 border-gray-200 bg-white/70 hover:bg-red-50 shadow-sm">
-                                    <XCircle className="w-3.5 h-3.5" />Reject
-                                  </Button>
-                                </div>
+                                <div className="hidden sm:flex justify-end">{decideButtons(member)}</div>
                               ) : ['active', 'invited'].includes(member.status) && (
                                 <div className="inline-flex items-center gap-2">
                                   {isAtRisk(member) && (
@@ -1232,7 +1247,7 @@ function CohortDetailPageContent() {
                     { id: 'link' as const, icon: Link2, label: 'Share Link' },
                     { id: 'qr' as const, icon: QrCode, label: 'QR Code' },
                     { id: 'csv' as const, icon: FileSpreadsheet, label: 'CSV Upload' },
-                    { id: 'class' as const, icon: Users, label: 'Class List (no email)' },
+                    ...(cohort.status === 'archived' ? [] : [{ id: 'class' as const, icon: Users, label: 'Class List (no email)' }]),
                   ].map((tab) => (
                     <button
                       key={tab.id}

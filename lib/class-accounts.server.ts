@@ -1,7 +1,8 @@
 import { createHmac, randomInt, randomUUID } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { CLASS_EMAIL_DOMAIN, classEmail, isClassEmail, nameKey, signInNameBase, startingPassword } from '@/lib/class-accounts'
-import { staffMay, type StaffAction } from '@/lib/permissions'
+import type { StaffAction } from '@/lib/permissions'
+import { roleMayInCohort } from '@/lib/permissions.server'
 import { issueSignupPass, withdrawSignupPass } from '@/lib/signup-pass.server'
 
 /** Member statuses that hold a seat. The database function enroll_class_account counts the same three. */
@@ -80,7 +81,12 @@ export async function loadClassListContext(
   if (!profile || profile.status !== 'active') return { ok: false, reason: 'forbidden' }
 
   const asPlatformAdmin = profile.is_super_admin === true
-  const isStaff = !!membershipRes.data && staffMay(membershipRes.data.role, action)
+  let isStaff = false
+  try {
+    isStaff = await roleMayInCohort(userId, cohortId, membershipRes.data?.role, action)
+  } catch {
+    return { ok: false, reason: 'unavailable' }
+  }
   if (!asPlatformAdmin && !isStaff) return { ok: false, reason: 'forbidden' }
   if (!asPlatformAdmin && institution.status !== 'approved') return { ok: false, reason: 'not_approved' }
 

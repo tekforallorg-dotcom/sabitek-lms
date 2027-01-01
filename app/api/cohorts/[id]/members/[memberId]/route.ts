@@ -3,7 +3,8 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { mayAtSchool, schoolOfCohort } from '@/lib/permissions.server'
+import { mayInCohort } from '@/lib/permissions.server'
+import { notify } from '@/lib/notifications'
 import { toJson } from '@/lib/db-json'
 import type { TablesUpdate } from '@/types/supabase'
 
@@ -120,7 +121,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     /* ── Fetch member ── */
     const { data: member, error: memberError } = await supabaseAdmin
       .from('cohort_members')
-      .select('id, user_id, status, cohort_id')
+      .select('id, user_id, status, cohort_id, cohorts(name)')
       .eq('id', memberId)
       .eq('cohort_id', cohortId)
       .single()
@@ -135,6 +136,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     }
 
     const now = new Date().toISOString()
+    const className = member.cohorts?.name || 'your class'
 
     switch (input.action) {
       /* ─── APPROVE ─── */
@@ -162,6 +164,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           .from('cohort_members')
           .update(updateData as TablesUpdate<'cohort_members'>)
           .eq('id', memberId)
+          // Two people deciding at once: the first one counts.
+          .eq('status', 'pending_approval')
           .select(`
             *,
             user:users!cohort_members_user_id_fkey(id, full_name, email, avatar_url)
@@ -179,7 +183,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           sponsorship: input.sponsorship || null,
         })
 
-        // TODO: Send approval notification email via Resend
+        notify(member.user_id, {
+          type: 'cohort',
+          title: `You are in ${className}`,
+          body: 'Your courses are on your dashboard.',
+          href: '/dashboard',
+        })
 
         return apiSuccess({
           message: 'Member approved successfully',
@@ -205,6 +214,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
             updated_at: now,
           })
           .eq('id', memberId)
+          // Two people deciding at once: the first one counts.
+          .eq('status', 'pending_approval')
           .select(`
             *,
             user:users!cohort_members_user_id_fkey(id, full_name, email, avatar_url)
@@ -220,6 +231,13 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           cohort_id: cohortId,
           target_user_id: member.user_id,
           reason: input.reason || null,
+        })
+
+        notify(member.user_id, {
+          type: 'cohort',
+          title: `Your request to join ${className} was not approved`,
+          body: 'Ask your teacher if you think this is a mistake.',
+          href: '/dashboard',
         })
 
         return apiSuccess({
@@ -283,10 +301,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
 /* ── Helpers ── */
 
-async function mayRun(cohortId: string, userId: string): Promise<boolean> {
-  const school = await schoolOfCohort(cohortId)
-  return school !== null && mayAtSchool(userId, school, 'runCohorts')
-}
+const mayRun = (cohortId: string, userId: string) => mayInCohort(userId, cohortId, 'runCohorts')
 
 async function writeAuditLog(
   actorUserId: string,

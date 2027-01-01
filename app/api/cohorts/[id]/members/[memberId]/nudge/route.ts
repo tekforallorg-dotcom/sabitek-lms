@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireInstitutionAdmin } from '@/lib/api-auth'
 import { sendCohortReminderEmail } from '@/lib/email'
+import { mayInCohort } from '@/lib/permissions.server'
 
 /** Manual re-engagement nudge for one cohort member (admin action). */
 export async function POST(
@@ -22,6 +23,9 @@ export async function POST(
 
     const auth = await requireInstitutionAdmin(request, institutionId, ['institution_admin', 'program_manager', 'facilitator'])
     if ('error' in auth) return auth.error
+    if (!(await mayInCohort(auth.userId, cohortId, 'runCohorts'))) {
+      return NextResponse.json({ error: 'You do not run this class' }, { status: 403 })
+    }
 
     const { data: member } = await supabaseAdmin
       .from('cohort_members')

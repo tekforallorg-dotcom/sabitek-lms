@@ -3,7 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { createCohortSchema, cohortQuerySchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { isSchoolOpen } from '@/lib/permissions.server'
+import { classesOfFacilitator, isSchoolOpen } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 
 
@@ -69,11 +69,14 @@ export async function GET(request: NextRequest) {
       }
 
       cohortQuery = cohortQuery.eq('program_id', program_id)
+      if (membership?.role === 'facilitator') {
+        cohortQuery = cohortQuery.in('id', await classesOfFacilitator(user.id))
+      }
     } else {
       // Get cohorts from user's institutions
       const { data: memberships } = await supabaseAdmin
         .from('institution_members')
-        .select('institution_id')
+        .select('institution_id, role')
         .eq('user_id', user.id)
         .eq('status', 'active')
         .in('role', ['institution_admin', 'program_manager', 'facilitator'])
@@ -82,20 +85,25 @@ export async function GET(request: NextRequest) {
         return apiSuccess({ cohorts: [], total: 0, page, limit })
       }
 
-      const institutionIds = memberships.map(m => m.institution_id)
-
-      // Get programs from these institutions
-      const { data: programs } = await supabaseAdmin
+      // Every class of the schools they manage, and the ones they were put on as a facilitator.
+      const managed = memberships.filter((m) => m.role !== 'facilitator').map((m) => m.institution_id)
+      const { data: programs, error: programsError } = await supabaseAdmin
         .from('programs')
         .select('id')
-        .in('institution_id', institutionIds)
+        .in('institution_id', managed)
+      if (programsError) throw new Error(programsError.message)
+      const programIds = (programs ?? []).map((p) => p.id)
+      const own = memberships.some((m) => m.role === 'facilitator') ? await classesOfFacilitator(user.id) : []
 
-      if (!programs || programs.length === 0) {
+      if (programIds.length === 0 && own.length === 0) {
         return apiSuccess({ cohorts: [], total: 0, page, limit })
       }
-
-      const programIds = programs.map(p => p.id)
-      cohortQuery = cohortQuery.in('program_id', programIds)
+      cohortQuery =
+        own.length === 0
+          ? cohortQuery.in('program_id', programIds)
+          : programIds.length === 0
+            ? cohortQuery.in('id', own)
+            : cohortQuery.or(`program_id.in.(${programIds.join(',')}),id.in.(${own.join(',')})`)
     }
 
     if (status) {
