@@ -60,7 +60,8 @@ interface Application {
 }
 
 type Setup =
-  | { ok: false; error: string }
+  /** `similar`: a school that may be this one already. A person says whether it is. */
+  | { ok: false; error: string; similar?: string }
   /** `userId`: the applicant, or null when somebody else runs the school by now. */
   | { ok: true; institutionId: string; userId: string | null }
 
@@ -77,7 +78,7 @@ const failed = (error: string) => ({ ok: false as const, error })
  *   2. Find or create the school, under the application's own id
  *   3. Give that account its place as the admin
  */
-async function setUpSchool(application: Application, again: boolean): Promise<Setup> {
+async function setUpSchool(application: Application, separate: boolean): Promise<Setup> {
   const email = application.email.toLowerCase()
 
   // A school sign-in name is a pupil's, with no mailbox: it cannot own an organisation.
@@ -104,9 +105,25 @@ async function setUpSchool(application: Application, again: boolean): Promise<Se
   // 1.
   let userId = known
   if (!userId) {
-    const applicant = await findOrCreateAccount(application, email, again)
-    if (!applicant.ok) return applicant
-    userId = applicant.userId
+    const { data: theirs, error: lookupError } = await accountUsing(email)
+    if (lookupError) {
+      console.error('Failed to look up the applicant:', lookupError)
+      return failed('We could not look up the applicant.')
+    }
+    userId = theirs
+  }
+  // Before anything is made for them: an earlier release may have made the school
+  // without writing that down, or somebody applied twice. Which one it is, is not guessed.
+  if (!school && !separate) {
+    const similar = await schoolLike(application, email, userId)
+    if (similar) {
+      return { ...failed(`There is already a school called ${similar}, which may be this one. Nothing was made.`), similar }
+    }
+  }
+  if (!userId) {
+    const made = await createAccount(application, email)
+    if (!made) return failed('Their account could not be made.')
+    userId = made
   }
   if (await isClassListAccount(userId)) {
     return failed("That account is a pupil's school sign-in account. It cannot own an organisation.")
@@ -164,36 +181,19 @@ async function setUpSchool(application: Application, again: boolean): Promise<Se
   return { ok: true, institutionId, userId }
 }
 
-/** The applicant's account, by the address they applied with. Asked once for an application: see `applicant_user_id`. */
-async function findOrCreateAccount(
-  application: Application,
-  email: string,
-  again: boolean
-): Promise<{ ok: false; error: string } | { ok: true; userId: string }> {
-  // An existing account is found by the address it signs in with NOW, asked of
-  // the sign-in service's own table through a server-only function. A profile's
-  // address is a copy taken when the account was made and can be out of date in
-  // either direction: it must not decide who gets a workspace.
-  const { data: userId, error: lookupError } = await supabaseAdmin.rpc('account_id_for_email', { p_email: email })
-  if (lookupError) {
-    console.error('Failed to look up the applicant:', lookupError)
-    return failed('We could not look up the applicant.')
-  }
+/**
+ * The account that signs in with this address NOW, asked of the sign-in
+ * service's own table through a server-only function. A profile's address is a
+ * copy taken when the account was made and can be out of date in either
+ * direction: it must not decide who gets a workspace. Asked once for an
+ * application: see `applicant_user_id`.
+ */
+const accountUsing = (email: string) => supabaseAdmin.rpc('account_id_for_email', { p_email: email })
 
-  // Approved before, and nothing says for whom: an earlier release may have made
-  // the school without writing that down. Which one it is, is not guessed.
-  if (again) {
-    const earlier = await schoolLike(application, email, userId)
-    if (earlier) {
-      return failed(`There is already a school called ${earlier}, which may be this one. Nothing was made. Check which school it is, and have it linked to this application.`)
-    }
-  }
-
-  if (userId) return { ok: true, userId }
-
+async function createAccount(application: Application, email: string): Promise<string | null> {
   // The sign-up gate lets the server create this one account, under this id (see lib/signup-pass.server.ts).
   const passId = await issueSignupPass(email, 'institution_application')
-  if (!passId) return failed('Their account could not be made.')
+  if (!passId) return null
   const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
     id: passId,
     email,
@@ -212,9 +212,9 @@ async function findOrCreateAccount(
   if (createError || !newAuth.user) {
     await withdrawSignupPass(email, passId)
     console.error('Failed to create auth user:', createError)
-    return failed('Their account could not be made.')
+    return null
   }
-  return { ok: true, userId: newAuth.user.id }
+  return newAuth.user.id
 }
 
 /** Why this account may not be given the school, or null. Makes its profile if it has none. */
@@ -328,9 +328,9 @@ async function sendWelcome(application: Application, userId: string): Promise<bo
 }
 
 /** Set the school up (again) and, when it is ready, write to its admin. */
-async function setUpAndTell(application: Application, again = false) {
+async function setUpAndTell(application: Application, { again = false, separate = false } = {}) {
   const school = application.organisation_name
-  const setup = await setUpSchool(application, again).catch((error): Setup => {
+  const setup = await setUpSchool(application, separate).catch((error): Setup => {
     console.error('Setting up the school stopped:', error)
     return { ok: false, error: 'Something did not answer.' }
   })
@@ -341,6 +341,7 @@ async function setUpAndTell(application: Application, again = false) {
       provisioned: false,
       email_sent: false,
       institution_id: null,
+      similar: setup.similar ?? null,
       message: `${school} is approved but not ready yet. ${setup.error}${again ? '' : ' Find it under Approved and press “Finish setting up”.'}`,
     }
   }
@@ -445,7 +446,7 @@ export async function PATCH(
     if (action === 'finish_setup' || action === 'send_welcome') {
       if (app.status !== 'approved') return ApiErrors.conflict('This application has not been approved.')
       if (action === 'finish_setup') {
-        const result = await setUpAndTell(app, true)
+        const result = await setUpAndTell(app, { again: true, separate: validation.data.separate_school === true })
         await audit(action, { institution_id: app.institution_id }, { institution_id: result.institution_id, ready: result.provisioned })
         return apiSuccess(result)
       }

@@ -112,7 +112,7 @@ export default function ApplicationsPage() {
     fetchApplications()
   }, [statusFilter])
 
-  const handleReview = async (appId: string, action: 'approve' | 'reject' | 'finish_setup' | 'send_welcome', reason?: string) => {
+  const handleReview = async (appId: string, action: 'approve' | 'reject' | 'finish_setup' | 'send_welcome', reason?: string, separate = false) => {
     setActionLoading(appId)
     try {
       const session = await getSession()
@@ -128,6 +128,7 @@ export default function ApplicationsPage() {
           action,
           review_notes: action === 'approve' ? 'Approved by platform admin' : undefined,
           rejection_reason: action === 'reject' ? (reason || undefined) : undefined,
+          separate_school: separate || undefined,
         }),
       })
 
@@ -141,7 +142,18 @@ export default function ApplicationsPage() {
 
       // Approval can succeed while the workspace or the welcome email fails.
       // The API says so in its message; show it instead of refreshing silently.
-      if (action !== 'reject' && (json.provisioned === false || json.email_sent === false)) {
+      if (json.similar) {
+        // It may be the same school twice. Only a person can say.
+        setConfirmDialog({
+          isOpen: true,
+          title: `Is this another school?`,
+          message: `There is already a school called ${json.similar}. If this application is for that school, press Cancel: nothing was made. If it is a different school, press Confirm to make it.`,
+          onConfirm: () => {
+            setConfirmDialog((open) => ({ ...open, isOpen: false }))
+            handleReview(appId, 'finish_setup', undefined, true)
+          },
+        })
+      } else if (action !== 'reject' && (json.provisioned === false || json.email_sent === false)) {
         toast.warning(json.message || 'Approved, but setting up the workspace did not finish.', 20000)
       } else if (json.message) {
         toast.success(json.message)

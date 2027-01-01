@@ -525,3 +525,16 @@ describe('a note written in two windows', () => {
     await expect(save('mine', null)).rejects.toMatchObject({ message: 'timeout' })
   })
 })
+
+describe('a pass is of the quiz as it is now', () => {
+  it('correcting or adding a question keeps it; another quiz in its place does not', async () => {
+    const { isPassOf } = await import('@/lib/quizzes/passes.server')
+    const answered = ['a', 'b', 'c'].map((question_id) => ({ question_id, is_correct: true }))
+    expect(isPassOf(new Set(['a', 'b', 'c']), answered)).toBe(true)
+    expect(isPassOf(new Set(['a', 'b', 'c', 'd']), answered)).toBe(true)
+    expect(isPassOf(new Set(['x', 'y', 'z']), answered)).toBe(false)
+    expect(isPassOf(new Set(['a', 'x', 'y', 'z']), answered)).toBe(false)
+    // Older attempts that do not say what they answered are taken at their word.
+    expect([isPassOf(new Set(['a']), null), isPassOf(new Set(['a']), [{ is_correct: true }]), isPassOf(undefined, answered)]).toEqual([true, true, true])
+  })
+})

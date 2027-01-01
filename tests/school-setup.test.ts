@@ -28,8 +28,8 @@ const APPLICATION = id(50)
 let pg: PGlite
 const run = (q: string, v: unknown[] = []) => pg.query<Record<string, any>>(q, v).then((r) => r.rows)
 const ask = (body: object) => new NextRequest('http://sabitek.test/', { method: 'PATCH', headers: { authorization: 'Bearer t' }, body: JSON.stringify(body) })
-const act = async (action: string) => {
-  const answer = await review(ask({ action }), { params: Promise.resolve({ id: APPLICATION }) })
+const act = async (action: string, more: object = {}) => {
+  const answer = await review(ask({ action, ...more }), { params: Promise.resolve({ id: APPLICATION }) })
   return { http: answer.status, ...(await answer.json()) }
 }
 const row = async () => {
@@ -204,9 +204,14 @@ describe('approving a school', () => {
     expect(await run(`select 1 from auth.users where email = 'head@hilltop.test'`)).toEqual([])
   })
 
-  it('a second school of the same name gets its own address', async () => {
+  it('a second school of the same name is made when a person says it is another one', async () => {
     await run(`insert into institutions (id, name, slug, created_by) values ($1, 'Hilltop School', 'hilltop-school', $2)`, [id(60), BOSS])
-    await act('approve')
+    // It may be the same one: nothing is made until a person says it is not, however often it is tried.
+    for (const action of ['approve', 'finish_setup', 'finish_setup']) {
+      expect(await act(action)).toMatchObject({ provisioned: false, similar: 'Hilltop School' })
+    }
+    expect(await schools()).toHaveLength(1)
+    await act('finish_setup', { separate_school: true })
     expect((await schools()).map((s) => s.slug)).toEqual(['hilltop-school', 'hilltop-school-1'])
   })
 

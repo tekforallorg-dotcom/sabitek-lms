@@ -15,6 +15,8 @@ export type InstitutionApplicationInput = z.infer<typeof institutionApplicationS
 
 export const reviewApplicationSchema = z.object({
   action: z.enum(['approve', 'reject', 'finish_setup', 'send_welcome']),
+  /** With finish_setup: the admin was shown the school it may be already, and says it is another one. */
+  separate_school: z.boolean().optional(),
   review_notes: z.string().trim().max(1000).optional(),
   rejection_reason: z.string().trim().max(1000).optional(),
 })
