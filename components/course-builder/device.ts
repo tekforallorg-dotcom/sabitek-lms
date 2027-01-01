@@ -48,13 +48,12 @@ function makeDevice(): Device {
         // Still no room.
       }
     }
+    if (here.size === 0) window.removeEventListener?.('beforeunload', closing)
     return here.size === 0
   }
-  // What only this page holds goes with the tab: the browser asks first, in its own words.
-  if (typeof window !== 'undefined') {
-    window.addEventListener?.('beforeunload', (event) => {
-      if (!settle()) event.preventDefault()
-    })
+  /** What only this page holds goes with the tab: the browser asks first, in its own words. */
+  const closing = (event: BeforeUnloadEvent) => {
+    if (!settle()) event.preventDefault()
   }
   return {
     tab,
@@ -76,6 +75,7 @@ function makeDevice(): Device {
         return true
       } catch {
         here.set(key, text)
+        window.addEventListener?.('beforeunload', closing)
         return false
       }
     },

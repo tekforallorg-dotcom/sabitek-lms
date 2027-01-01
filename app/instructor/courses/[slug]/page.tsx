@@ -116,7 +116,11 @@ export default function CourseBuilderPage() {
     }
   }, [user, loading, params.slug, router])
 
+  /** Two reads can pass each other on the way: only the last one asked for is shown. */
+  const reads = useRef(0)
   const fetchCourseData = async () => {
+    const turn = ++reads.current
+    const late = () => turn !== reads.current
     try {
       const { data: courseData, error: courseError } = await inTime(
         supabase.from('courses').select('*').eq('slug', params.slug).eq('instructor_id', user?.id).maybeSingle()
@@ -138,6 +142,7 @@ export default function CourseBuilderPage() {
       if (lessonsError) throw lessonsError
       if (modulesAnswer.kind !== 'ok') throw new Error('The modules could not be read')
 
+      if (late()) return
       setFailed(false)
       setCourse(courseData)
       setLessons(lessonsData)
@@ -149,10 +154,11 @@ export default function CourseBuilderPage() {
       }
       readPublishCheck(lessonsData)
     } catch (error) {
+      if (late()) return
       console.error('Error fetching course:', error)
       setFailed(true)
     } finally {
-      setCourseLoading(false)
+      if (!late()) setCourseLoading(false)
     }
   }
 
@@ -185,15 +191,15 @@ export default function CourseBuilderPage() {
   const missing = useMemo(() => (publishCheck && questions ? missingIn(sequence, questions) : null), [publishCheck, questions, sequence])
 
   // Something is missing for publishing: back from the tab where it was put right, look again.
-  const blocked = publishCheck !== null && !mayPublish(publishCheck)
+  const blocked = (missing?.length ?? 0) > 0 || !!publishCheck?.noLessons
   useEffect(() => {
     if (!blocked) return
     const back = () => {
-      if (document.visibilityState === 'visible') readPublishCheck(sequence)
+      if (document.visibilityState === 'visible') fetchCourseData()
     }
     document.addEventListener('visibilitychange', back)
     return () => document.removeEventListener('visibilitychange', back)
-  }, [blocked, sequence])
+  }, [blocked])
 
   // ── WHAT IS OPEN ─────────────────────────────────────────────────
 

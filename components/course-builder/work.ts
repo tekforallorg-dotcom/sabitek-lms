@@ -191,6 +191,11 @@ export class Work<T extends object, R> {
   }
   /** Writes what is waiting to be written. */
   flush() {
+    this.write()
+    this.changed()
+  }
+  /** The same without drawing anything: for a page on its way out, which nobody sees any more. */
+  write() {
     clearTimeout(this.timer)
     this.timer = undefined
     if (!this.differs) {
@@ -199,6 +204,9 @@ export class Work<T extends object, R> {
     } else if (!this.onDevice) {
       this.written = this.o.device.write(this.key, this.draft()) ? this.form : null
     }
+  }
+  /** Draws it again as it is. */
+  refresh() {
     this.changed()
   }
   /** It was deleted, and everything about it goes. */
@@ -537,13 +545,14 @@ export function useWork<T extends object, R>(work: Work<T, R> | null): void {
   useSyncExternalStore(work?.subscribe ?? nothing, () => work?.tick ?? 0, () => 0)
   useEffect(() => {
     if (!work) return
-    const write = () => work.flush()
+    const hide = () => work.write()
+    const look = () => (document.visibilityState === 'hidden' ? work.write() : work.refresh())
     work.open()
-    window.addEventListener('pagehide', write)
-    document.addEventListener('visibilitychange', write)
+    window.addEventListener('pagehide', hide)
+    document.addEventListener('visibilitychange', look)
     return () => {
-      window.removeEventListener('pagehide', write)
-      document.removeEventListener('visibilitychange', write)
+      window.removeEventListener('pagehide', hide)
+      document.removeEventListener('visibilitychange', look)
       work.close()
     }
   }, [work])
