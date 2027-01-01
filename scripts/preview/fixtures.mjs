@@ -291,5 +291,53 @@ export function buildWorld() {
     }
   }
 
+  // --- Instructor home, questions and course results (redesign/instructor) ---
+  // Nothing waiting; somebody with two courses in use; a course of three people;
+  // and one whose quizzes were saved again yesterday, after most tries.
+  const going = (i) => ({ done: 1 + (i % 4) })
+  course({ instructor: instructor('steady', { full_name: 'Tunde Bello' }), title: 'Digital Marketing Basics', modules: modulesOf(2, 6, 'Part'), learners: 24, stops: going, seed: 31 })
+  course({ instructor: instructor('pair', { full_name: 'Tunde Bello' }), title: 'Digital Marketing Basics', modules: modulesOf(2, 6, 'Part'), learners: 24, stops: going, seed: 31 })
+  course({ instructor: people_by_key.pair.id, title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 9, stops: going, seed: 32 })
+  course({ instructor: instructor('few', { full_name: 'Tunde Bello' }), title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 3, stops: going, seed: 33 })
+  const edited = course({ instructor: instructor('edited', { full_name: 'Tunde Bello' }), title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 30, stops: going, seed: 34 })
+  for (const quiz of db.quizzes) if (edited.lessons.some((lesson) => lesson.id === quiz.lesson_id)) quiz.updated_at = ago(1)
+  // An instructor of a training organisation, for the pictures: once with learners who
+  // need help ("academy"), and once with questions waiting ("academyasked").
+  const academy = uuid(5, 20)
+  // A learner without an email address, whose messages are in the bell only.
+  const reader = instructor('academylearner', { role: 'learner', full_name: 'Bola Adewale', email: 'bola.adewale@abuja-academy.class.sabitek.app' })
+  const told = (hours, type, title, body, href, read) => db.notifications.push({ id: id(10), user_id: reader, type, title, body, href, read_at: read ? ago(hours / 24) : null, created_at: ago(hours / 24) })
+  told(1, 'announcement', 'Announcement: AI for Beginners', 'Dear all,\n\nWe meet online on Monday at 10 in the morning, not at 9.\n\nBefore we meet:\n1. Finish lesson 3, “Asking a good question”.\n2. Write down one thing at work that you would like to do faster.\n3. Bring an email you had to write this week. Take out any names and figures first.\n\nIf the quiz in lesson 3 gives you trouble, look at question 4 again. Most of us missed it the first time.\n\nSee you on Monday.\nAmara', '/dashboard', false)
+  told(20, 'system', 'Your instructor answered your question', 'On "Checking what it tells you"', '/courses', false)
+  told(50, 'announcement', 'Announcement: Digital Marketing with AI', 'The recording of Thursday is in lesson 2.', '/dashboard', true)
+  for (let n = 0; n < 16; n++) told(80 + n * 30, 'completion', `You finished lesson ${16 - n}`, null, '/dashboard', true)
+  db.institutions.push({ id: academy, type: 'training_center', terminology_pack: null, name: 'Abuja Digital Academy', slug: 'abuja-academy', status: 'approved' })
+  const AI = [
+    ['Getting to know AI', ['What AI is, and what it is not', 'Where you already use it', 'Asking a good question']],
+    ['Using AI at work', ['Writing emails and reports', 'Checking what it tells you', 'Keeping customer details private']],
+  ]
+  const MARKETING = [['Your customers', ['Who you are selling to', 'What they search for']], ['Content with AI', ['Posts for a week in an hour', 'Pictures and captions', 'What worked last month']]]
+  const asks = ['What should you do with a figure an AI tool gives you?', 'Which of these tasks suits an AI tool best?', 'What makes a question to an AI tool clear?', 'Which of these should you never paste into an AI tool?', 'Why can two answers to one question differ?']
+  for (const who of ['academy', 'academyasked']) {
+    const id_ = instructor(who, { full_name: 'Amara Nwosu' })
+    db.institution_members.push({ id: id(12), user_id: id_, institution_id: academy, role: 'instructor', status: 'active', created_at: ago(40) })
+    const stop = (i) => (i < 11 ? { done: 6 } : i < 24 ? { done: 3 + (i % 3) } : i < 31 ? { done: 2, retry: true } : i < 33 ? { done: 4, retry: true } : { done: i % 3 })
+    const made = [
+      course({ instructor: id_, title: 'AI for Beginners', modules: AI, learners: 42, stops: stop, seed: 41 }),
+      course({ instructor: id_, title: 'Digital Marketing with AI', modules: MARKETING, learners: 28, stops: going, seed: 42, createdDaysAgo: 80 }),
+      course({ instructor: id_, title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), status: 'draft', createdDaysAgo: 6 }),
+    ]
+    for (const { row, lessons } of made) {
+      row.institution_id = academy
+      for (const quiz of db.quizzes) if (lessons.some((lesson) => lesson.id === quiz.lesson_id)) quiz.questions.forEach((question, i) => { question.question = asks[i] })
+      // They joined over the last two months, and not all on two days.
+      db.course_enrollments.filter((one) => one.course_id === row.id).forEach((one, i) => { one.enrolled_at = ago(3 + ((i * i) % 62)) })
+    }
+    if (who === 'academyasked') {
+      ;[['Can I use these tools on my phone?', 1], ['My manager asks where a figure came from. What do I say?', 4], ['Is it safe to paste a customer’s message into it?', 5]].forEach(([question, at], i) =>
+        db.lesson_questions.push({ id: id(11), course_id: made[0].row.id, lesson_id: made[0].lessons[at].id, user_id: people[i + 3].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2) }))
+    }
+  }
+
   return { db, people: people_by_key }
 }

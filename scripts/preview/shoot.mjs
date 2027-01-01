@@ -144,6 +144,36 @@ const SHOTS = [
     `new Promise((r) => setTimeout(r, 2500))`,
     `(() => { for (const words of ['Choose who looks after their courses now.', 'Our own biology', 'Viewer Ade']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }]),
   ['questions-sent-1440', 'sending', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 2000 }],
+  // --- Instructor home, questions and course results (redesign/instructor) ---
+  ...[LAPTOP, PHONE, [360, 740]].map((size) => [`ins-home-${size[0]}`, 'class45', size, { full: true }]),
+  ...['none', 'questions', 'draft', 'empty', 'steady', 'pair', 'finished', 'halfway', 'failing', 'dean'].flatMap((who) =>
+    [LAPTOP, PHONE].map((size) => [`ins-state-${who}-${size[0]}`, who, size, { full: true }])),
+  ['ins-help-390', 'class45', PHONE, { steps: [press('See who needs help'), `(() => { if (document.activeElement?.id !== 'pupils') throw new Error('focus is not on the list') })()`] }],
+  ['ins-steps-1440', 'empty', LAPTOP, { full: true, steps: [press('Getting started')] }],
+  ['ins-all-1440', 'class45', LAPTOP, { full: true, steps: [press('Show all 4')] }],
+  ...[LAPTOP, PHONE].flatMap((size) => [
+    [`ins-questions-${size[0]}`, 'questions', size, { path: '/instructor/questions', full: true }],
+    [`ins-questions-none-${size[0]}`, 'empty', size, { path: '/instructor/questions', full: true }],
+  ]),
+  // The final set: a training organisation.
+  ...[LAPTOP, PHONE, [360, 740]].map((size) => [`final-home-${size[0]}`, 'academy', size, { full: true }]),
+  ...[LAPTOP, PHONE].map((size) => [`final-questions-${size[0]}`, 'academyasked', size, { path: '/instructor/questions', full: true }]),
+  ...[LAPTOP, PHONE].flatMap((size) => [false, true].map((open) => [`final-results${open ? '-open' : ''}-${size[0]}`, 'academy', size, { full: true, steps: [
+    `(() => { [...document.querySelectorAll('a')].find((a) => a.getAttribute('href').endsWith('/analytics')).click() })()`,
+    `(async () => { for (let i = 0; i < 80; i++) { if (document.body.innerText.includes('joined.')) return; await new Promise((r) => setTimeout(r, 250)) } throw new Error('the results did not open') })()`,
+    ...(open ? [`document.querySelectorAll('details').forEach((d) => { d.open = true })`, `document.getElementById('message-text').focus()`, type('We meet online on Monday at 10.'), press('Send message'), `new Promise((r) => setTimeout(r, 1500))`,
+      `(() => { if (!document.body.innerText.includes('Send this to 42 learners now?')) throw new Error('not asked first') })()`] : [])] }])),
+  // The bell of somebody without an email address: the message opened, and the list down to "Show older".
+  ...[LAPTOP, [360, 740]].flatMap((size) => [
+    [`final-bell-${size[0]}`, 'academylearner', size, { path: '/dashboard', settle: 1500, steps: [`document.querySelector('[aria-controls=notifications]').click()`, `new Promise((r) => setTimeout(r, 1200))`, `document.querySelector('#notifications li button').click()`] }],
+    [`final-bell-older-${size[0]}`, 'academylearner', size, { path: '/dashboard', settle: 1000, steps: [`document.querySelector('[aria-controls=notifications]').click()`, `new Promise((r) => setTimeout(r, 1200))`, press('Show older'), `new Promise((r) => setTimeout(r, 1000))`,
+      `(() => { const n = document.querySelectorAll('#notifications li').length; if (n !== 19) throw new Error(n + ' shown, not 19'); const small = [...document.querySelectorAll('#notifications button, #notifications a')].filter((b) => b.getBoundingClientRect().height < 48); if (small.length) throw new Error(small.length + ' under 48px'); document.querySelector('#notifications .overflow-y-auto').scrollTo(0, 9999) })()`] }],
+  ]),
+  // By way of Home, as people go there.
+  ...['class45', 'few', 'edited', 'big400', 'long55'].flatMap((who) => [LAPTOP, PHONE].map((size) => [`ins-results-${who}-${size[0]}`, who, size, { full: true, steps: [
+    `(() => { [...document.querySelectorAll('a')].find((a) => a.getAttribute('href').endsWith('/analytics')).click() })()`,
+    `(async () => { for (let i = 0; i < 80; i++) { if (document.body.innerText.includes('joined.')) return; await new Promise((r) => setTimeout(r, 250)) } throw new Error('the results did not open') })()`,
+    ...(who === 'class45' ? [`document.querySelectorAll('details').forEach((d) => { d.open = true })`] : [])] }])),
 ]
 
 const profile = mkdtempSync(join(tmpdir(), 'instructor-shots-'))

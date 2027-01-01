@@ -114,7 +114,8 @@ function comparison(text) {
 
 function query(db, table, params, person) {
   let rows = db[table] ?? []
-  if (table === 'notifications') rows = rows.filter((row) => row.user_id === person)
+  // Each person sees their own; the server, which comes with its key and not as a person, sees all.
+  if (table === 'notifications' && person) rows = rows.filter((row) => row.user_id === person)
   const select = params.get('select') ?? '*'
   for (const [column, text] of params) {
     if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(column)) continue

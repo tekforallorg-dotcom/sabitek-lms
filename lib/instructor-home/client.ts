@@ -3,8 +3,9 @@ import { useSyncExternalStore } from 'react'
 import { useAuth, watchPerson } from '@/hooks/useAuth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { supabase } from '@/lib/supabase'
+import type { Delivery, Reach } from './announce'
 import { createAnswers } from './inbox'
-import type { CourseList, HomeSelected, Inbox, InstructorHome } from './types'
+import type { CourseList, CourseResults, HomeSelected, Inbox, InstructorHome } from './types'
 
 /**
  * The browser's copy of the instructor's data, in two parts that load and fail
@@ -388,13 +389,13 @@ export const GIVE_UP_AFTER = 30_000
  * browser has one session: between somebody signing in and this copy hearing of
  * it, a request made for the last person would carry the new one's.
  */
-async function fetchAs(person: string | null, path: string, init: RequestInit = {}): Promise<Response> {
+async function fetchAs(person: string | null, path: string, init: RequestInit = {}, giveUpAfter = GIVE_UP_AFTER): Promise<Response> {
   const limit = new AbortController()
   const tooLong = new Promise<never>((_, reject) =>
     limit.signal.addEventListener('abort', () => reject(new Error('The server took too long')))
   )
   // Not stopped when the answer begins: what is in it can stall as well.
-  setTimeout(() => limit.abort(), GIVE_UP_AFTER)
+  setTimeout(() => limit.abort(), giveUpAfter)
   const send = async () => {
     const {
       data: { session },
@@ -531,4 +532,54 @@ async function postAnswer(questionId: string, courseId: string, answer: string, 
     reason: 'We could not check that your answer was sent. It is still here: check your internet and send it again.',
     unsure: true,
   }
+}
+
+/**
+ * How one course is going, by its address. Somebody who has signed in since it
+ * was asked for gets nothing of it: then it throws, as when it failed.
+ */
+export async function fetchResults(slug: string): Promise<CourseResults> {
+  const visit = homeStore.visit()
+  const res = await fetchAs(homeStore.getSnapshot().person, `/api/instructor/course-analytics?slug=${encodeURIComponent(slug)}`)
+  const results = res.ok ? ((await res.json()) as CourseResults) : null
+  const refusal = res.ok ? null : await refusalIn(res)
+  if (homeStore.visit() !== visit) throw new Error('Somebody else is here now')
+  if (results) return results
+  if (refusal === 'person') homeStore.refused('person', null)
+  // What Home holds about a course that is not theirs any more goes as well.
+  const held = refusal === 'course' && homeStore.getSnapshot().courses?.find((course) => course.slug === slug)
+  if (held) homeStore.refused('course', held.id)
+  throw new RequestError(res.status, refusal)
+}
+
+/** How many a message to this course would reach. */
+export const fetchReach = (courseId: string) => ask<Reach>(`/api/instructor/announce?courseId=${courseId}`, courseId)
+
+/** The server stops after a minute, and says how many are left. */
+const SENDING_TAKES = 75_000
+
+export type MessageResult =
+  | { kind: 'sent'; delivery: Delivery }
+  /** The server said no, and nothing was sent. */
+  | { kind: 'not-sent'; reason: string }
+  /** Word of it was lost. Sending the same again is safe: nobody gets it twice. */
+  | { kind: 'unsure' }
+
+/** One message to everybody on a course. `day`: when this message was first tried. */
+export async function sendMessage(courseId: string, message: string, day: string): Promise<MessageResult> {
+  const visit = homeStore.visit()
+  try {
+    const res = await fetchAs(
+      homeStore.getSnapshot().person,
+      '/api/instructor/announce',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId, message, day }) },
+      SENDING_TAKES
+    )
+    if (res.ok) return { kind: 'sent', delivery: await res.json() }
+    if (await act(res.clone(), courseId, visit)) return { kind: 'not-sent', reason: 'It was not sent. This account may not write to this course.' }
+    if (res.status < 500) return { kind: 'not-sent', reason: (await res.json()).error ?? 'It was not sent.' }
+  } catch {
+    // No answer from the server.
+  }
+  return { kind: 'unsure' }
 }
