@@ -3,6 +3,8 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { STAFF_HOME } from '@/lib/permissions'
+import { isClassEmail } from '@/lib/class-accounts'
+import { isClassListAccount } from '@/lib/class-accounts.server'
 
 
 /**
@@ -23,6 +25,12 @@ export async function POST(
 
     const { data: { user } } = await supabaseAdmin.auth.getUser(token)
     if (!user) return ApiErrors.unauthorized()
+
+    // A class-list account is a pupil's: teachers of the school can replace its
+    // password, so it must never come to hold a staff role, here or at another school.
+    if (isClassEmail(user.email) || (await isClassListAccount(user.id))) {
+      return ApiErrors.forbidden('A school sign-in account cannot join a team. Ask for an invite to your own email address.')
+    }
 
     const { data: invite } = await supabaseAdmin
       .from('institution_invites')

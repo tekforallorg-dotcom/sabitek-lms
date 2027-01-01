@@ -4,6 +4,7 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { topupSchema, WALLET_LIMITS } from '@/lib/validations/wallet'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isClassEmail } from '@/lib/class-accounts'
 
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY!
@@ -55,6 +56,11 @@ export async function POST(request: NextRequest) {
     const email = userProfile?.email || user.email
     if (!email) {
       return ApiErrors.badRequest('User email not found')
+    }
+    // A class-list account has no mailbox. The payment provider sends receipts to
+    // the address it is given, so no payment is started for one.
+    if (isClassEmail(email) || isClassEmail(user.email)) {
+      return ApiErrors.badRequest('A school sign-in account cannot make payments. Ask your school.')
     }
 
     // 4. Generate unique reference
