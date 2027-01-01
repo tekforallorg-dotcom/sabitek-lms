@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createCanvas, Path2D as CanvasPath2D } from '@napi-rs/canvas'
 import jsQR from 'jsqr'
 import sharp from 'sharp'
@@ -41,6 +42,9 @@ import {
  */
 
 const INVITE = 'https://www.sabitek.app/join/7f3c9a1e5b2d4f60a8c1e9d3b7f2a4c6'
+/** Shaped like the real ones, and the same in every run. */
+const secretFor = (value: string) =>
+  createHash('sha256').update(value).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
 const CERTIFICATE = 'https://www.sabitek.app/verify/SABITEK-AI-1760000000000'
 const LANDING = 'https://www.sabitek.app/c/federal-government-college-abuja-jss2-ai-literacy'
 const LINKS = [INVITE, CERTIFICATE, LANDING]
@@ -209,6 +213,8 @@ describe('as shown on screen', () => {
     for (const letters of ['AI', 'ABCDE', 'COURSE', '%E1%BB%8CA']) {
       for (let i = 0; i < 25; i++) values.push(`https://www.sabitek.app/verify/SABITEK-${letters}-${1760000000000 + i * 7919333}`)
     }
+    // With the secret each certificate's own link carries.
+    for (const value of values.slice()) values.push(`${value}?t=${secretFor(value)}`)
     // One that failed when the code was simply scaled to 112 pixels.
     values.push('https://www.sabitek.app/verify/SABITEK-%E1%BB%8CA-1760451401981')
 
@@ -217,7 +223,7 @@ describe('as shown on screen', () => {
     // The decoder used here has isolated blind spots: one clean image, eight pixels to a module,
     // read back in 81 of 90 framings and not in the other 9. A camera never sees one exact framing,
     // so a code passes if it is read in any of three (the white around it varies). First-framing
-    // misses are counted for each size and screen density on its own and kept to 2 in 101, so that
+    // misses are counted for each size and screen density on its own and kept to 2 in 100, so that
     // a real problem, which fails nearly every code at one size, still fails here.
     const missesBySize: string[] = []
     for (const [moduleSize, margin] of [[2, 1], [3, 2]]) {
@@ -238,7 +244,7 @@ describe('as shown on screen', () => {
           }
           if (!seen) failures.push(`${value}: ${moduleSize}px modules at density ${density}`)
         }
-        if (firstFramingMisses > 2) missesBySize.push(`${moduleSize}px modules at density ${density}: ${firstFramingMisses} of ${values.length}`)
+        if (firstFramingMisses > values.length / 50) missesBySize.push(`${moduleSize}px modules at density ${density}: ${firstFramingMisses} of ${values.length}`)
       }
     }
     expect(failures).toEqual([])
@@ -265,7 +271,7 @@ describe('as shown on screen', () => {
     // The helper asks the page for a canvas; give it a real one.
     vi.stubGlobal('document', { createElement: () => createCanvas(1, 1) })
     for (const letters of ['AI', 'ABCDE', '%E1%BB%8CA']) {
-      const value = `https://www.sabitek.app/verify/SABITEK-${letters}-1760000000000`
+      const value = `https://www.sabitek.app/verify/SABITEK-${letters}-1760000000000?t=7f3c9a1e-5b2d-4f60-a8c1-e9d3b7f2a4c6`
       const address = qrPngDataUrl(value, CERTIFICATE_QR_STYLE, 600, { margin: 4 })
       expect(address?.startsWith('data:image/png;base64,')).toBe(true)
       const image = await pixelsOf(sharp(Buffer.from(address!.split(',')[1], 'base64')))

@@ -22,8 +22,8 @@ if (!supabaseUrl || !supabaseServiceRoleKey) {
  * signUp, setSession, exchangeCodeForSession, updateUser). Those attach a user
  * session to the client they are called on, and every later query on this
  * shared instance would then run as that user. Routes that need them build
- * their own throwaway client: see app/api/auth/verify-reset/route.ts and
- * app/auth/confirm/route.ts. `auth.getUser(token)` and `auth.admin.*` are fine.
+ * their own throwaway client: see app/auth/confirm/route.ts.
+ * `auth.getUser(token)` and `auth.admin.*` are fine.
  */
 export const supabaseAdmin = createClient<Database>(supabaseUrl, supabaseServiceRoleKey, {
   auth: {

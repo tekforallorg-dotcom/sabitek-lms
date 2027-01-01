@@ -23,11 +23,23 @@ let readOnce = false
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
-function sessionOf({ id, email }) {
+function sessionOf({ id, email }, method = 'password') {
   const expires_at = Math.floor(Date.now() / 1000) + 36000
-  const access_token = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: id, exp: expires_at, aud: 'authenticated', role: 'authenticated' })}.${part('made-up')}`
+  const access_token = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: id, exp: expires_at, aud: 'authenticated', role: 'authenticated', amr: [{ method, timestamp: Math.floor(Date.now() / 1000) }] })}.${part('made-up')}`
   return { access_token, refresh_token: 'made-up', token_type: 'bearer', expires_in: 36000, expires_at, user: { id, email, aud: 'authenticated', app_metadata: {}, user_metadata: {} } }
 }
+
+// A certificate to look at, and a class to be invited to, for "classmate".
+const ours = db.courses.find((course) => course.title === 'Our own biology')
+db.certificates = [{
+  id: '00000021-0000-4000-8000-000000000001', user_id: people.classmate.id, course_id: ours.id, kind: 'course', program_id: null,
+  certificate_number: 'SABITEK-OOB-1790000000000', grade_percentage: 84, issued_at: '2026-12-11T09:00:00Z', revoked_at: null,
+  instructor_name: 'Writer Ade', verify_token: '7f3c9a1e-5b2d-4f60-a8c1-e9d3b7f2a4c6',
+}]
+db.cohort_invites = [{
+  id: '00000022-0000-4000-8000-000000000001', token: 'made-up-class-invite', cohort_id: '00000014-0000-4000-8000-000000000002', type: 'LINK',
+  status: 'ACTIVE', expires_at: null, max_uses: null, use_count: 0, created_at: '2026-12-01T09:00:00Z',
+}]
 
 createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${PORT}`)
@@ -57,6 +69,12 @@ createServer(async (request, response) => {
 
   let text = ''
   for await (const chunk of request) text += chunk
+  // A password email's link: /auth/confirm?type=recovery&token_hash=classmate
+  if (url.pathname === '/auth/v1/verify') {
+    const user = people[JSON.parse(text).token_hash]
+    return user ? send({ status: 200, body: sessionOf(user, 'otp') }) : send({ status: 403, body: { code: 403, error_code: 'otp_expired', msg: 'Made-up: used or too old' } })
+  }
+  if (url.pathname.startsWith('/auth/v1/admin/users/')) return send({ status: 200, body: { id: url.pathname.split('/').pop() } })
   // The sign-in form: a made-up address signs in with anything typed as the password.
   if (url.pathname === '/auth/v1/logout') return send({ status: 204 })
   if (url.pathname === '/auth/v1/token') {

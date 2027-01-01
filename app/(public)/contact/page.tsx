@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { SUPPORT_EMAIL } from '@/lib/support-address';
 import {
   Mail, AlertTriangle, School, GraduationCap,
   Lightbulb, CheckCircle, Loader2
@@ -75,8 +76,7 @@ export default function ContactPage() {
       } else {
         setFormState('error');
       }
-    } catch (error) {
-      console.error('Form submission error:', error);
+    } catch {
       setFormState('error');
     }
   };
@@ -214,11 +214,11 @@ export default function ContactPage() {
 
             {/* Success Message */}
             {formState === 'success' && (
-              <div className="bg-green-50 border border-green-200 rounded-lg p-4">
+              <div role="status" className="bg-green-50 border border-green-200 rounded-lg p-4">
                 <div className="flex items-center gap-2 text-green-800">
                   <CheckCircle className="w-5 h-5" />
                   <p className="text-sm font-medium">
-                    Thank you! Your message has been sent successfully. We&apos;ll get back to you within 1-2 working days.
+                    Thank you! Your message has been sent. We&apos;ll get back to you within 1-2 working days.
                   </p>
                 </div>
               </div>
@@ -226,11 +226,12 @@ export default function ContactPage() {
 
             {/* Error Message */}
             {formState === 'error' && (
-              <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+              <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
                 <div className="flex items-center gap-2 text-red-800">
                   <AlertTriangle className="w-5 h-5" />
                   <p className="text-sm font-medium">
-                    Sorry, something went wrong. Please try again or email us directly at impact@tekforall.org
+                    Your message was not sent. It is still here, so you can try again, or write to us at{' '}
+                    <a href={`mailto:${SUPPORT_EMAIL}`} className="underline">{SUPPORT_EMAIL}</a>
                   </p>
                 </div>
               </div>

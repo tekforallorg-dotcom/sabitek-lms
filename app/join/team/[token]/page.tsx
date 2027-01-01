@@ -1,11 +1,13 @@
 'use client'
-import { useEffect, useState, use } from 'react'
+import { useCallback, useEffect, useState, use } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/hooks/useAuth'
+import { SignedInAs } from '@/components/auth/SignedInAs'
 import { supabase } from '@/lib/supabase'
 import { enter } from '@/lib/enter'
+import { signInPath } from '@/lib/post-auth-redirect'
 import { toast } from '@/components/ui/toast'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Building2, CheckCircle, XCircle, ArrowRight, Loader2 } from 'lucide-react'
@@ -21,7 +23,11 @@ const ERROR_COPY: Record<string, string> = {
   expired: 'This invite has expired. Ask your admin to send a new one.',
   revoked: 'This invite was revoked. Contact your admin for a new invite.',
   exhausted: 'This invite has already been fully used. Ask your admin for a new one.',
+  again: 'We could not open your invite just now. Your link is still good. Please try again.',
 }
+
+/** The invite could not be looked up this time. */
+const AGAIN = 'again'
 
 export default function JoinTeamPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params)
@@ -31,32 +37,40 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [accepting, setAccepting] = useState(false)
+  const here = `/join/team/${encodeURIComponent(token)}`
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/join/team/${encodeURIComponent(token)}/preview`)
+      const json = await res.json().catch(() => ({}))
+      if (res.ok) setPreview(json.data)
+      // Only these two are about the invite itself. Anything else may pass.
+      else if (res.status === 404 || res.status === 410) setError(json.error || 'invalid')
+      else setError(res.status === 400 ? 'invalid' : AGAIN)
+    } catch {
+      setError(AGAIN)
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
 
   useEffect(() => {
-    const run = async () => {
-      try {
-        const res = await fetch(`/api/join/team/${encodeURIComponent(token)}/preview`)
-        const json = await res.json().catch(() => ({}))
-        if (!res.ok) {
-          setError(json.error || 'invalid')
-        } else {
-          setPreview(json.data)
-        }
-      } catch {
-        setError('invalid')
-      } finally {
-        setLoading(false)
-      }
-    }
-    run()
-  }, [token])
+    void load()
+  }, [load])
 
   const handleAccept = async () => {
     setAccepting(true)
     try {
       const { data: { session } } = await supabase.auth.getSession()
       if (!session) {
-        router.push(`/auth/login`)
+        router.push(signInPath(here))
+        return
+      }
+      // Somebody else signed in meanwhile, in another tab: show their name first.
+      if (session.user.id !== user?.id) {
+        enter(here)
         return
       }
       const res = await fetch(`/api/join/team/${encodeURIComponent(token)}/accept`, {
@@ -100,20 +114,26 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
                 <XCircle className="w-7 h-7 text-white" />
               </div>
               <h1 className="text-2xl font-medium tracking-tight text-gray-900 mb-3">
-                Invite not{' '}
-                <span className="font-serif italic text-red-600">available</span>
+                {error === AGAIN ? 'Please' : 'Invite not'}{' '}
+                <span className="font-serif italic text-red-600">{error === AGAIN ? 'try again' : 'available'}</span>
               </h1>
-              <p className="text-sm text-gray-500 leading-relaxed mb-7">
+              <p role="alert" className="text-sm text-gray-500 leading-relaxed mb-7">
                 {ERROR_COPY[error] || ERROR_COPY.invalid}
               </p>
-              <Link href="/">
-                <Button
-                  variant="outline"
-                  className="w-full h-11 bg-white border-gray-200 hover:border-gray-200 hover:bg-white text-gray-700 text-sm font-medium rounded-full shadow-sm transition-all"
-                >
-                  Back to Home
+              {error === AGAIN ? (
+                <Button onClick={load} className="w-full h-11 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full">
+                  Try again
                 </Button>
-              </Link>
+              ) : (
+                <Link href="/">
+                  <Button
+                    variant="outline"
+                    className="w-full h-11 bg-white border-gray-200 hover:border-gray-200 hover:bg-white text-gray-700 text-sm font-medium rounded-full shadow-sm transition-all"
+                  >
+                    Back to Home
+                  </Button>
+                </Link>
+              )}
             </div>
           ) : preview ? (
             <div className="px-6 sm:px-8 py-10 text-center">
@@ -136,23 +156,26 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
               </p>
 
               {user ? (
-                <Button
-                  onClick={handleAccept}
-                  disabled={accepting}
-                  className="group relative overflow-hidden w-full h-12 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
-                >
-                  {accepting ? (
-                    <span className="flex items-center gap-2">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Joining...
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-2">
-                      Accept Invitation
-                      <ArrowRight className="w-4 h-4 transition-transform" />
-                    </span>
-                  )}
-                </Button>
+                <div className="space-y-3">
+                  <SignedInAs />
+                  <Button
+                    onClick={handleAccept}
+                    disabled={accepting}
+                    className="group relative overflow-hidden w-full h-12 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
+                  >
+                    {accepting ? (
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Joining...
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-2">
+                        Accept Invitation
+                        <ArrowRight className="w-4 h-4 transition-transform" />
+                      </span>
+                    )}
+                  </Button>
+                </div>
               ) : (
                 <div className="space-y-3">
                   <Link href={`/auth/register?invite=${encodeURIComponent(token)}`} className="block">
@@ -161,7 +184,7 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
                       <ArrowRight className="w-4 h-4 ml-2 transition-transform" />
                     </Button>
                   </Link>
-                  <Link href="/auth/login" className="block">
+                  <Link href={signInPath(here)} className="block">
                     <Button
                       variant="outline"
                       className="w-full h-11 bg-white border-gray-200 hover:border-gray-200 hover:bg-white text-gray-700 text-sm font-medium rounded-full shadow-sm transition-all"
@@ -169,9 +192,6 @@ export default function JoinTeamPage({ params }: { params: Promise<{ token: stri
                       I already have an account
                     </Button>
                   </Link>
-                  <p className="text-xs text-gray-400 pt-1">
-                    After signing in, come back to this link to accept.
-                  </p>
                 </div>
               )}
             </div>

@@ -1,7 +1,9 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { List, X, Clock, Check, ArrowRight, GraduationCap, Printer } from 'lucide-react'
+import { List, X, Clock, Check, ArrowRight, GraduationCap, Printer, WifiLow } from 'lucide-react'
 import { cleanLessonHtml } from '@/lib/lessons/clean-html'
+import { holdPictures, showPicture } from '@/lib/lessons/low-data'
+import { useLowData } from '@/hooks/useLowData'
 import '@/styles/lesson-content.css'
 
 interface TocItem {
@@ -29,7 +31,11 @@ export default function LessonReader({
   continueHref?: string | null
 }) {
   // Written by somebody else: cleaned every time it is shown, never trusted as stored.
-  const html = useMemo(() => cleanLessonHtml(content), [content])
+  const [lowData, setLowData] = useLowData()
+  const html = useMemo(() => {
+    const clean = cleanLessonHtml(content)
+    return lowData ? holdPictures(clean) : clean
+  }, [content, lowData])
   const articleRef = useRef<HTMLDivElement>(null)
   const [toc, setToc] = useState<TocItem[]>([])
   const [activeId, setActiveId] = useState<string>('')
@@ -79,6 +85,7 @@ export default function LessonReader({
     // Lightbox on click
     const onClick = (e: Event) => {
       const target = e.target as HTMLElement
+      if (showPicture(target)) return
       if (target.tagName === 'IMG') {
         setLightboxSrc((target as HTMLImageElement).src)
       }
@@ -139,14 +146,25 @@ export default function LessonReader({
           <Clock className="w-3.5 h-3.5 text-red-400" />
           {readingMinutes} min read
         </span>
-        <div className="flex items-center gap-2 lesson-print-hide">
+        <div className="flex flex-wrap justify-end items-center gap-2 lesson-print-hide">
           <button
             onClick={() => window.print()}
-            title="Save this lesson as a PDF for offline reading"
+            title="Print this lesson, or save it as a PDF for when there is no internet"
             className="inline-flex items-center gap-2 px-3 py-2 rounded-full bg-gray-50 border border-gray-200 text-xs font-medium text-gray-600 hover:text-red-600 transition-colors cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            Save as PDF
+            Print or save
+          </button>
+          <button
+            onClick={() => setLowData(!lowData)}
+            aria-pressed={lowData}
+            title="Words first. Each picture loads when you tap it."
+            className={`inline-flex items-center gap-2 px-3 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              lowData ? 'bg-red-50 border-red-200 text-red-600' : 'bg-gray-50 border-gray-200 text-gray-600 hover:text-red-600'
+            }`}
+          >
+            <WifiLow className="w-3.5 h-3.5" />
+            Low data{lowData ? ': on' : ''}
           </button>
         {toc.length > 1 && (
           <button

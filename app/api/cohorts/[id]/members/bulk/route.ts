@@ -189,7 +189,7 @@ export async function POST(
       if (isClassFull(insertError)) {
         results.push({ email, status: 'seat_limit', message: 'Cohort seat limit reached' })
       } else if (insertError) {
-        console.error(`Bulk invite error for ${email}:`, insertError)
+        console.error('Bulk invite error:', insertError.code)
         results.push({ email, status: 'error', message: 'Failed to invite' })
       } else {
         results.push({ email, status: 'invited', message: 'Invited successfully' })

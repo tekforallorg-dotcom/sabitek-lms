@@ -3,8 +3,9 @@ import { useState, useSyncExternalStore } from 'react'
 import { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { UserProfile } from '@/types'
-import { takeReturnPath } from '@/lib/post-auth-redirect'
+import { RETURN_KEY, takeReturnPath } from '@/lib/post-auth-redirect'
 import { enter } from '@/lib/enter'
+import { arrive, hasLeft, leave } from '@/lib/leave'
 import { createAuthStore, DEFAULT_HOME_ROUTE, type ResolvedRoute } from '@/lib/auth-store'
 
 interface AuthReturn {
@@ -23,7 +24,8 @@ interface AuthReturn {
   /** `stayed`: no error, and nowhere to go either: somebody signed out in another tab meanwhile. */
   signIn: (email: string, password: string) => Promise<{ error: any; stayed?: boolean }>
   signUp: (email: string, password: string, fullName: string, role: string, inviteToken?: string | null) => Promise<{ error: any; needsVerification?: boolean }>
-  signOut: () => Promise<void>
+  /** Goes to the front page, or to `next`: a path on this site. */
+  signOut: (next?: string) => Promise<void>
 }
 
 async function fetchProfile(userId: string): Promise<UserProfile | null> {
@@ -99,6 +101,20 @@ export function watchPerson(listener: (userId: string | null) => void) {
   const tell = () => listener(authStore.getSnapshot().user?.id ?? null)
   authStore.subscribe(tell)
   tell()
+}
+
+if (typeof window !== 'undefined') {
+  // Before anything else that follows the person: they start with a clean browser.
+  watchPerson((userId) => {
+    if (userId) arrive(userId, RETURN_KEY)
+  })
+  // "Back" can bring a page out of the browser's memory as it was left, with
+  // the last person's work on it. It is loaded afresh when they are gone.
+  window.addEventListener('pageshow', async (event) => {
+    if (!event.persisted) return
+    const { data: { session } } = await supabase.auth.getSession()
+    if (hasLeft() || (session?.user.id ?? null) !== (authStore.getSnapshot().user?.id ?? null)) window.location.reload()
+  })
 }
 
 /**
@@ -217,18 +233,13 @@ export function useAuth(): AuthReturn {
     }
   }
 
-  const signOut = async () => {
-    try {
-      setBusy(true)
-      await supabase.auth.signOut()
-      authStore.signedOut()
-      setRouteResolving(false)
-      enter('/')
-      setBusy(false)
-    } catch (error) {
-      console.error('Error signing out:', error)
-      setBusy(false)
-    }
+  const signOut = async (next = '/') => {
+    setBusy(true)
+    await leave(() => supabase.auth.signOut())
+    authStore.signedOut()
+    setRouteResolving(false)
+    enter(next)
+    setBusy(false)
   }
 
   return {
