@@ -9,7 +9,7 @@ import { isClassListAccount } from '@/lib/class-accounts.server'
 
 const WHY_NOT: Record<string, string> = {
   not_found: 'Invite not found',
-  invite_closed: 'This invite is no longer active',
+  invite_closed: 'This invite has expired or has been used. Ask your school admin for a new one.',
   school_closed: 'This institution is not approved yet, so its invites are not open',
   // What somebody does is changed by the admin on the team list, where an
   // instructor's courses are handed over first.
@@ -50,19 +50,14 @@ export async function POST(
       .single()
 
     if (!invite) return ApiErrors.notFound('Invite not found')
-    if (invite.status !== 'ACTIVE') return ApiErrors.conflict('This invite is no longer active')
     // An invite only works for an institution a platform admin has approved:
     // accepting it can create an account and make someone an instructor.
     const invitingInstitution = Array.isArray(invite.institution) ? invite.institution[0] : invite.institution
     if (invitingInstitution?.status !== 'approved') {
       return ApiErrors.conflict('This institution is not approved yet, so its invites are not open')
     }
-    if (invite.expires_at && new Date(invite.expires_at) < new Date()) {
-      return ApiErrors.conflict('This invite has expired')
-    }
-    if (invite.max_uses !== null && invite.use_count >= invite.max_uses) {
-      return ApiErrors.conflict('This invite has been fully used')
-    }
+    // (Whether it is still open is asked as the place is taken, after "are they on
+    // the team already": the answer to their last try may have been lost.)
     // An invite sent to one address is for the account with that address,
     // not for whoever ends up holding the link. Registering checks the same.
     if (invite.email && (user.email || '').toLowerCase() !== String(invite.email).toLowerCase()) {

@@ -216,6 +216,9 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       `)
       .single()
 
+    if (error?.message.includes('seats_taken')) {
+      return ApiErrors.badRequest(`${error.details} learners already have a place in this class. Remove some first, or set the limit to ${error.details} or more.`)
+    }
     if (error) {
       console.error('Error updating cohort:', error)
       return ApiErrors.internal('Failed to update cohort')

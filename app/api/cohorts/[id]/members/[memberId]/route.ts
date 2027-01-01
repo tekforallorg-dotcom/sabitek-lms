@@ -141,6 +141,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     switch (input.action) {
       /* ─── APPROVE ─── */
       case 'approve': {
+        // Already done: the answer to the first try was lost, or a colleague was quicker.
+        if (member.status === 'active') return apiSuccess({ message: 'Member approved successfully' })
         if (member.status !== 'pending_approval') {
           return ApiErrors.badRequest(
             `Cannot approve a member with status "${member.status}". Only pending members can be approved.`
@@ -198,6 +200,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
       /* ─── REJECT ─── */
       case 'reject': {
+        if (member.status === 'removed') return apiSuccess({ message: 'Application rejected' })
         if (member.status !== 'pending_approval') {
           return ApiErrors.badRequest(
             `Cannot reject a member with status "${member.status}". Only pending members can be rejected.`
@@ -248,6 +251,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
       /* ─── REMOVE ─── */
       case 'remove': {
+        if (member.status === 'removed') return apiSuccess({ message: 'Member removed from cohort' })
         if (!['active', 'invited', 'pending_approval'].includes(member.status)) {
           return ApiErrors.badRequest(
             `Cannot remove a member with status "${member.status}".`

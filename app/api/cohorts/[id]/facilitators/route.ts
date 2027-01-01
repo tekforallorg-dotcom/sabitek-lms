@@ -24,7 +24,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     const [team, assigned] = await Promise.all([
       supabaseAdmin
         .from('institution_members')
-        .select('user_id, user:users!institution_members_user_id_fkey(full_name, email)')
+        .select('user_id, user:users!institution_members_user_id_fkey(full_name, email, status)')
         .eq('institution_id', school)
         .eq('role', 'facilitator')
         .eq('status', 'active'),
@@ -35,6 +35,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     const runs = new Set(assigned.data.map((row) => row.user_id))
     return apiSuccess({
       facilitators: team.data
+        .filter((one) => one.user?.status === 'active')
         .map((one) => ({
           user_id: one.user_id,
           full_name: one.user?.full_name || one.user?.email || 'Facilitator',

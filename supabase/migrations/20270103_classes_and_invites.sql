@@ -4,8 +4,9 @@
 -- Run once, after 20261219_class_accounts.sql and 20270101_role_access.sql.
 -- Safe to run again. Undo with 20270103_classes_and_invites_rollback.sql.
 --
--- 1. A class is never fuller than its seat limit. Every way in counted first and
---    wrote afterwards, so two pupils could both take the last place.
+-- 1. A class is never fuller than its seat limit, and the limit is never lower than
+--    its pupils. Every way in counted first and wrote afterwards, so two pupils
+--    could both take the last place.
 -- 2. An invite is used and the place given in one step, so an invite for one
 --    person admits one person.
 -- 3. A staff invite sent to an address is accepted by somebody who has shown the
@@ -62,6 +63,129 @@ revoke execute on function public.cohort_keeps_its_seats() from public, anon, au
 drop trigger if exists cohort_keeps_its_seats on public.cohort_members;
 create trigger cohort_keeps_its_seats before insert or update of status, cohort_id on public.cohort_members
   for each row execute function public.cohort_keeps_its_seats();
+
+-- The limit itself cannot go below the pupils who are in.
+create or replace function public.cohort_seats_cover_its_members()
+returns trigger
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+  v_used integer;
+begin
+  -- The class's row is held from here on, and a pupil joining waits for it.
+  if new.seat_limit is null or (old.seat_limit is not null and new.seat_limit >= old.seat_limit) then
+    return new;
+  end if;
+  select count(*) into v_used
+    from public.cohort_members
+   where cohort_id = new.id and status::text in ('active', 'pending_approval', 'invited');
+  if new.seat_limit < v_used then
+    raise exception 'seats_taken' using errcode = 'P0001', detail = v_used::text;
+  end if;
+  return new;
+end;
+$function$;
+
+revoke execute on function public.cohort_seats_cover_its_members() from public, anon, authenticated;
+drop trigger if exists cohort_seats_cover_its_members on public.cohorts;
+create trigger cohort_seats_cover_its_members before update of seat_limit on public.cohorts
+  for each row execute function public.cohort_seats_cover_its_members();
+
+-- Putting a pupil who was here before back in their class: as it was, with the
+-- locks taken in the order a pupil joining by themselves takes them.
+create or replace function public.add_class_account_to_cohort(
+  p_user_id uuid,
+  p_cohort_id uuid,
+  p_institution_id uuid,
+  p_actor uuid,
+  p_sponsorship text
+)
+ returns text
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_limit integer;
+  v_used integer;
+  v_status text;
+begin
+  -- The school, their own row if they were here before, then the class: a pupil who
+  -- comes back by the class link at this moment holds their row and waits for the class.
+  perform 1 from institutions i where i.id = p_institution_id for no key update;
+  select cm.status::text
+    into v_status
+    from cohort_members cm
+   where cm.cohort_id = p_cohort_id and cm.user_id = p_user_id
+     for update;
+
+  select c.seat_limit
+    into v_limit
+    from cohorts c
+    join programs p on p.id = c.program_id
+   where c.id = p_cohort_id
+     and p.institution_id = p_institution_id
+     for update of c;
+  if not found then
+    return 'no_cohort';
+  end if;
+
+  if not exists (
+    select 1 from class_accounts ca where ca.user_id = p_user_id and ca.institution_id = p_institution_id
+  ) then
+    return 'not_class_account';
+  end if;
+
+  -- Holding a seat: nothing to add.
+  if v_status in ('active', 'pending_approval', 'invited') then
+    return 'already_member';
+  end if;
+  -- Finished with the class: they stay on its completed list, and the caller is told so.
+  if v_status = 'completed' then
+    return 'completed';
+  end if;
+
+  if v_limit is not null then
+    select count(*)
+      into v_used
+      from cohort_members cm
+     where cm.cohort_id = p_cohort_id
+       and cm.status in ('active', 'pending_approval', 'invited');
+    if v_used >= v_limit then
+      return 'class_full';
+    end if;
+  end if;
+
+  if v_status is not null then
+    -- They were taken out of this class, or left it: the same row comes back, without what was
+    -- written down about their leaving.
+    update cohort_members
+       set status = 'active',
+           joined_at = now(),
+           invited_by = p_actor,
+           removed_at = null,
+           removed_by = null,
+           removal_reason = null,
+           withdrawn_at = null,
+           withdrawal_reason = null
+     where cohort_id = p_cohort_id and user_id = p_user_id;
+  else
+    insert into cohort_members (cohort_id, user_id, status, sponsorship, invited_by, joined_at)
+    values (
+      p_cohort_id,
+      p_user_id,
+      'active',
+      coalesce(p_sponsorship, 'institution_sponsored')::sponsorship_type,
+      p_actor,
+      now()
+    );
+  end if;
+  return 'added';
+end;
+$function$;
+
 
 -- 2 ---------------------------------------------------------------------------
 -- A pupil takes a place with a class invite. The answer is in "result":
@@ -124,6 +248,11 @@ exception
     return jsonb_build_object('result', 'already_member', 'member', to_jsonb(v_member));
   when raise_exception then
     if sqlerrm = 'class_full' then
+      -- Full because they themselves took the last seat another way.
+      select * into v_member from public.cohort_members where cohort_id = v_invite.cohort_id and user_id = p_user_id;
+      if found then
+        return jsonb_build_object('result', 'already_member', 'member', to_jsonb(v_member));
+      end if;
       return jsonb_build_object('result', 'class_full');
     end if;
     raise;
@@ -163,7 +292,9 @@ begin
     );
   end if;
 
+  -- (An old invite without an address would admit whoever holds the link.)
   if v_invite.status::text <> 'ACTIVE'
+     or v_invite.email is null
      or (v_invite.expires_at is not null and v_invite.expires_at <= now())
      or (v_invite.max_uses is not null and v_invite.use_count >= v_invite.max_uses) then
     return jsonb_build_object('result', 'invite_closed');
@@ -176,7 +307,7 @@ begin
 
   -- The address they sign in with now, not the copy on the profile.
   select lower(email), email_confirmed_at into v_email, v_confirmed from auth.users where id = p_user_id;
-  if v_invite.email is not null and v_email is distinct from lower(btrim(v_invite.email)) then
+  if v_email is distinct from lower(btrim(v_invite.email)) then
     return jsonb_build_object('result', 'other_address');
   end if;
   if v_confirmed is null then
@@ -321,6 +452,15 @@ drop policy if exists "Cohort managers can update cohorts" on public.cohorts;
 create policy "Cohort managers can update cohorts" on public.cohorts for update
   using (public.can_manage_program((select auth.uid()), program_id));
 
+-- Reading, the same: whoever works with the class, and who is in it. Invites hold
+-- the key to the class, so they are for those who run it.
+drop policy if exists "Program members can view cohorts" on public.cohorts;
+create policy "Program members can view cohorts" on public.cohorts for select
+  using (public.can_manage_cohort((select auth.uid()), id) or public.is_cohort_member((select auth.uid()), id));
+drop policy if exists cohort_invites_select_staff on public.cohort_invites;
+create policy cohort_invites_select_staff on public.cohort_invites for select
+  using (public.can_manage_cohort((select auth.uid()), cohort_id));
+
 -- 5 ---------------------------------------------------------------------------
 create or replace function public.courses_check_school()
 returns trigger
@@ -336,6 +476,8 @@ begin
     return new;
   end if;
 
+  -- The school, then the person: the order a change of the team takes them in.
+  perform 1 from public.institutions where id = new.institution_id for key share;
   -- Not somebody who is leaving at this moment (teaching_follows_place takes the same lock).
   perform 1 from public.users where id = new.instructor_id for update;
 

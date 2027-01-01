@@ -189,7 +189,9 @@ function RegisterPageContent() {
                 {[
                   'Check your inbox for the verification email',
                   'Click the verification link in the email',
-                  teamInvite ? `Accept your place at ${teamInvite.institution_name}` : 'Sign in to start learning',
+                  teamInvite
+                    ? `Open your invite again to take your place at ${teamInvite.institution_name}`
+                    : 'Sign in to start learning',
                 ].map((step, i) => (
                   <li key={i} className="flex items-start gap-3">
                     <span className="w-[18px] h-[18px] rounded-full bg-red-600 flex items-center justify-center flex-shrink-0 mt-1">

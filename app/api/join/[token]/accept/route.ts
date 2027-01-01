@@ -78,29 +78,8 @@ export async function POST(
 
     const cohort = invite.cohort as any
 
-    // ── 2. Validate invite is usable ──
-    const now = new Date()
-
-    if (invite.status !== 'ACTIVE') {
-      return ApiErrors.badRequest(`This invite is ${invite.status.toLowerCase()}`)
-    }
-    if (invite.expires_at && new Date(invite.expires_at) < now) {
-      return ApiErrors.badRequest('This invite has expired')
-    }
-    if (invite.max_uses !== null && invite.use_count >= invite.max_uses) {
-      return ApiErrors.badRequest('This invite has reached its maximum uses')
-    }
-
-    // ── 3. Validate cohort is joinable ──
-    if (cohort.status !== 'active') {
-      return ApiErrors.badRequest(
-        cohort.status === 'draft'
-          ? 'This class is not open yet. Ask your teacher to open it.'
-          : 'This class has closed. Ask your teacher for a new link.'
-      )
-    }
-
-    // ── 4. Idempotency check: already a member? ──
+    // ── 2. Already in the class? ──
+    // Before the invite is looked at: the answer to their last try may have been lost.
     const { data: existingMember } = await supabaseAdmin
       .from('cohort_members')
       .select('id, status, sponsorship, joined_at, applied_at, created_at')
@@ -118,6 +97,28 @@ export async function POST(
         cohort_name: cohort.name,
         program_name: cohort.program.name,
       })
+    }
+
+    // ── 3. Validate invite is usable ──
+    const now = new Date()
+
+    if (invite.status !== 'ACTIVE') {
+      return ApiErrors.badRequest(`This invite is ${invite.status.toLowerCase()}`)
+    }
+    if (invite.expires_at && new Date(invite.expires_at) < now) {
+      return ApiErrors.badRequest('This invite has expired')
+    }
+    if (invite.max_uses !== null && invite.use_count >= invite.max_uses) {
+      return ApiErrors.badRequest('This invite has reached its maximum uses')
+    }
+
+    // ── 4. Validate cohort is joinable ──
+    if (cohort.status !== 'active') {
+      return ApiErrors.badRequest(
+        cohort.status === 'draft'
+          ? 'This class is not open yet. Ask your teacher to open it.'
+          : 'This class has closed. Ask your teacher for a new link.'
+      )
     }
 
     // ── 4b. Domain allowlist check ──
