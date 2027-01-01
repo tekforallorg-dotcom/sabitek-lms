@@ -182,10 +182,9 @@ export async function announce(
   }
 }
 
-/** The day a message was first sent, as the page has it. Today, unless it was just before midnight. */
+/** The day a message was first sent, as the page has it: today, unless that was just before midnight. */
 export function dayOfMessage(day: unknown, now = Date.now()): string {
   const today = new Date(now).toISOString().slice(0, 10)
-  if (day === undefined) return today
   if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || Math.abs(Date.parse(day) - Date.parse(today)) > DAY) {
     throw new HomeError('Reload the page, then send it again.', 400)
   }

@@ -74,7 +74,7 @@ const request = (who: string | null, init: { query?: string; body?: unknown }) =
   })
 }
 const send = async (who: string | null, message = 'See you on Monday', more: Row = {}, course = courseOf(who ?? 'class45')) => {
-  const response = await route.POST(request(who, { body: { courseId: course.id, message, ...more } }))
+  const response = await route.POST(request(who, { body: { courseId: course.id, message, day: new Date().toISOString().slice(0, 10), ...more } }))
   return { status: response.status, body: (await response.json()) as Delivery & { error?: string; code?: string } }
 }
 const reach = async (who: string, course = courseOf(who)) => (await route.GET(request(who, { query: `?courseId=${course.id}` }))).json()
@@ -97,6 +97,19 @@ describe('who may write to a course', () => {
     expect([closed.status, closed.body.code]).toEqual([403, ACCOUNT_CLOSED])
     expect(calls).not.toContain('course_enrollments')
     expect([posted, notices()]).toEqual([[], []])
+  })
+})
+
+describe('a page that was opened before the release', () => {
+  it('is told to reload, where it looks for what went wrong, and nothing is sent or written', async () => {
+    const response = await route.POST(request('class45', { body: { courseId: courseOf('class45').id, message: 'See you on Monday' } }))
+    // That page shows `error` whenever the answer is not ok.
+    expect(response.ok).toBe(false)
+    expect(await response.json()).toEqual({ error: 'Sabitek was updated. Reload this page, then send your message again.' })
+    expect([posted, notices()]).toEqual([[], []])
+    expect(calls).not.toContain('course_enrollments')
+    // Whoever may not be here is still told that first.
+    expect((await route.POST(request('suspended', { body: { courseId: 'x', message: 'x' } }))).status).toBe(403)
   })
 })
 
