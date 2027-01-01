@@ -123,7 +123,7 @@ async function takeTurns(people, browser, turns) {
     }
     await run(`[...document.querySelectorAll('header button')].filter((b) => b.offsetParent).at(-1)?.click()`)
     await sleep(300)
-    if (!(await press('Logout'))) { problems.push(`${name}: no way to sign out`); break }
+    if (!(await press('Sign out'))) { problems.push(`${name}: no way to sign out`); break }
     await until(`location.pathname === '/' || location.pathname === '/auth/login'`)
     await sleep(1500)
     if (!(await press('Login'))) await run(`location.pathname === '/auth/login' || (location.href = '/auth/login')`)

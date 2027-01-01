@@ -469,6 +469,13 @@ describe('a closed account', () => {
     now *= 3
     expect(await isClosed('a')).toBe(false)
   })
+  it('for lessons and grades only a record that says "active" will do', async () => {
+    const states: Record<string, string | null> = { open: 'active', shut: 'suspended', nobody: null }
+    const isClosed = createAccountGate(async (who) => states[who])
+    expect([await isClosed.active('open'), await isClosed.active('shut'), await isClosed.active('nobody')]).toEqual([true, false, false])
+    // A sign-up that has not finished can still open the ordinary pages.
+    expect(await isClosed('nobody')).toBe(false)
+  })
   it('a status that cannot be read shuts nobody out, and is asked for again', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const read = vi.fn(async (): Promise<string | null> => { throw new Error('down') })
@@ -476,7 +483,7 @@ describe('a closed account', () => {
     expect([await isClosed('a'), await isClosed('a')]).toEqual([false, false])
     expect(read).toHaveBeenCalledTimes(2)
     // Who has to be sure is told that it is not known.
-    expect(await isClosed.known('a')).toBeNull()
+    expect(await isClosed.active('a')).toBeNull()
     quiet.mockRestore()
   })
 })

@@ -15,4 +15,4 @@ const gate = createAccountGate(async (userId) => {
 
 export const isAccountClosed = gate
 /** Null when it could not be read: for a route that must not guess. */
-export const closedIfKnown = gate.known
+export const isAccountActive = gate.active

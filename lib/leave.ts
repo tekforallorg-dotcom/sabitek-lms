@@ -48,6 +48,18 @@ function dropSessionCookies(browser: Browser): void {
 }
 
 /**
+ * A reset begins: this browser's mark, made before the link is sent. Signing
+ * out takes it away, so an answer that is still on its way then comes back to a
+ * browser where it is worth nothing. A second link shares the mark.
+ */
+export function beginReset(browser: Pick<Browser, 'document'> = window): void {
+  if (left) return
+  const mark = browser.document.cookie.match(new RegExp(`(?:^|; )${RESET_OPEN_COOKIE}=([\\w-]+)`))?.[1] ?? crypto.randomUUID()
+  const secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : ''
+  browser.document.cookie = `${RESET_OPEN_COOKIE}=${mark}; Path=/; Max-Age=900; SameSite=Strict${secure}`
+}
+
+/**
  * A password somebody was choosing here is not for the next person to choose.
  * Taking the number away is enough, connection or not: the proof, which scripts
  * cannot reach, is worth nothing without it. The server is told as well, when

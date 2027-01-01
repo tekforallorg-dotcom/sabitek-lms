@@ -147,9 +147,9 @@ function UploadedVideo({ title, src }: { title: string; src: string | null }) {
 
 const isPowerPoint = (url: URL) => /\.pptx?$/i.test(url.pathname)
 
-/** A file uploaded to this site. Our storage answers with a web page as plain text, never as a page. */
+/** A file uploaded for a course. That bucket takes pictures, PDFs and slides only; others take anything. */
 function isOurs(url: URL): boolean {
-  const storage = new URL('/storage/v1/object/', process.env.NEXT_PUBLIC_SUPABASE_URL)
+  const storage = new URL('/storage/v1/object/public/course-materials/', process.env.NEXT_PUBLIC_SUPABASE_URL)
   return url.origin === storage.origin && url.pathname.startsWith(storage.pathname)
 }
 

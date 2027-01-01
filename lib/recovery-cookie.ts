@@ -8,8 +8,9 @@ import { RESET_OPEN_COOKIE } from '@/lib/leave'
  *
  *   - the proof itself, sealed by this server, so that nobody can make one up
  *     or read it, and out of reach of scripts;
- *   - which reset it is: a number the page can take away. Signing out does
- *     that, with or without a connection, and the proof is worthless.
+ *   - this browser's mark, which the page makes before it sends the link and
+ *     the proof is sealed with. Signing out takes it away, with or without a
+ *     connection, and the proof is worthless, even one still on its way.
  *
  * It never becomes this browser's session, so a half-finished reset signs
  * nobody in, and it lasts a quarter of an hour.
@@ -22,6 +23,8 @@ export interface Reset {
   /** The form sends it back: it changes the account it shows, or nothing. */
   id: string
   token: string
+  /** The mark this browser had when it sent the link. */
+  mark: string
   /** Which link it came from, hashed. The same link sent again finds it. */
   link: string
   at: number
@@ -51,16 +54,23 @@ export function sealedReset(request: NextRequest): Reset | null {
   }
 }
 
+export const browserMark = (request: NextRequest) => request.cookies.get(RESET_OPEN_COOKIE)?.value || null
+
 /** The reset in progress here, if nobody has signed out since. */
 export function openReset(request: NextRequest): Reset | null {
   const reset = sealedReset(request)
-  return reset && request.cookies.get(RESET_OPEN_COOKIE)?.value === reset.id ? reset : null
+  return reset && browserMark(request) === reset.mark ? reset : null
 }
 
-export function keepReset(response: NextResponse, { id, token, link }: Omit<Reset, 'at'>): void {
-  const common = { sameSite: 'strict', secure: process.env.NODE_ENV === 'production', maxAge: LASTS_S } as const
-  response.cookies.set(RECOVERY_COOKIE, seal({ id, token, link, at: Date.now() }), { ...common, path: PATH, httpOnly: true })
-  response.cookies.set(RESET_OPEN_COOKIE, id, { ...common, path: '/' })
+export function keepReset(response: NextResponse, { id, token, mark, link }: Omit<Reset, 'at'>): void {
+  // The mark is the page's to make and to take away: never written from here.
+  response.cookies.set(RECOVERY_COOKIE, seal({ id, token, mark, link, at: Date.now() }), {
+    sameSite: 'strict',
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: LASTS_S,
+    path: PATH,
+    httpOnly: true,
+  })
 }
 
 export function dropReset(response: NextResponse): void {

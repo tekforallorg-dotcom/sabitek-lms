@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { createServerClient } from '@supabase/ssr'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { fromPasswordEmail } from '@/lib/recovery-session'
-import { dropReset, keepReset, linkMark, openReset, sealedReset } from '@/lib/recovery-cookie'
+import { browserMark, dropReset, keepReset, linkMark, openReset, sealedReset } from '@/lib/recovery-cookie'
 
 /**
  * Choosing a new password after opening the email. Whose account it is comes
@@ -83,23 +83,27 @@ export async function POST(request: NextRequest) {
         : null
   if (!link) return refuse('expired')
 
-  const mark = linkMark(Object.values(link)[0])
+  // Without it the reset could not be ended by signing out. The link is not spent.
+  const mark = browserMark(request)
+  if (!mark) return refuse('busy')
+
+  const which = linkMark(Object.values(link)[0])
   const before = openReset(request)
-  const got = before?.link === mark ? before : await tokenFor(request, link)
+  const got = before?.link === which ? before : await tokenFor(request, link)
   if (typeof got === 'string') return refuse(got)
   const owner = await ownerOf(got.token)
   if (typeof owner === 'string') {
     if (owner === 'expired' || got === before) return refuse(owner)
     // The link is spent and only its owner's name is missing: keep what it gave.
     const response = refuse('busy')
-    keepReset(response, { id: crypto.randomUUID(), token: got.token, link: mark })
+    keepReset(response, { id: crypto.randomUUID(), token: got.token, mark, link: which })
     return response
   }
   if (got === before) return NextResponse.json({ email: owner.email, id: before.id })
 
   const id = crypto.randomUUID()
   const response = NextResponse.json({ email: owner.email, id })
-  keepReset(response, { id, token: got.token, link: mark })
+  keepReset(response, { id, token: got.token, mark, link: which })
   return response
 }
 

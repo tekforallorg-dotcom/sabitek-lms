@@ -76,8 +76,8 @@ export async function loadClassToday(cohortId: string, programId: string): Promi
   }
 }
 
-/** Today's lesson of each class this pupil is in. */
-export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
+/** Today's lesson of each class this pupil is in, each read once: what is shown is what is started. */
+async function pupilToday(userId: string) {
   const places = must(
     await supabaseAdmin
       .from('cohort_members')
@@ -90,7 +90,9 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
   const chosen = must(
     await supabaseAdmin
       .from('cohort_today')
-      .select('cohort_id, lesson_id, course_id, lessons!inner(title, slug), courses!inner(title, slug, status)')
+      .select(
+        'cohort_id, lesson_id, course_id, lessons!inner(title, slug), courses!inner(id, title, slug, status, instructor_id, institution_id, is_free, price)'
+      )
       .in('cohort_id', places.map((place) => place.cohort_id))
       .eq('day', schoolDay())
   ).filter((row) => row.courses.status === 'published')
@@ -122,7 +124,7 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
         : (await isLessonLocked(userId, row.lesson_id, row.course_id))
           ? ('locked' as const)
           : ('open' as const)
-      return {
+      const shown: PupilToday = {
         cohort_id: row.cohort_id,
         cohort_name: places.find((place) => place.cohort_id === row.cohort_id)!.cohorts.name,
         lesson_title: row.lessons.title,
@@ -130,9 +132,12 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
         state,
         href: state === 'locked' ? `/courses/${row.courses.slug}` : `/courses/${row.courses.slug}/lessons/${row.lessons.slug}`,
       }
+      return { shown, lessonId: row.lesson_id, course: row.courses as CourseFacts }
     })
   )
 }
+
+export const loadPupilToday = async (userId: string): Promise<PupilToday[]> => (await pupilToday(userId)).map((one) => one.shown)
 
 /**
  * A pupil pressed the card. A new class has not enrolled in the course yet, and
@@ -140,23 +145,15 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
  * where to go; null when it is not (or no longer) their lesson for today.
  */
 export async function startToday(userId: string, cohortId: string): Promise<string | null> {
-  const lesson = (await loadPupilToday(userId)).find((one) => one.cohort_id === cohortId)
-  if (!lesson) return null
-  const { data: row, error } = await supabaseAdmin
-    .from('cohort_today')
-    .select('lesson_id, courses!inner(id, status, instructor_id, institution_id, is_free, price)')
-    .eq('cohort_id', cohortId)
-    .single()
-  if (error) throw new Error(error.message)
-  const course = row.courses as CourseFacts
-  if (!(await mayGoOnLearning(userId, course))) return null
+  const today = (await pupilToday(userId)).find((one) => one.shown.cohort_id === cohortId)
+  if (!today || !(await mayGoOnLearning(userId, today.course))) return null
 
   const enrolled = await supabaseAdmin
     .from('course_enrollments')
-    .upsert({ user_id: userId, course_id: course.id, progress_percentage: 0 }, { onConflict: 'user_id,course_id', ignoreDuplicates: true })
+    .upsert({ user_id: userId, course_id: today.course.id, progress_percentage: 0 }, { onConflict: 'user_id,course_id', ignoreDuplicates: true })
   if (enrolled.error) throw new Error(enrolled.error.message)
-  if (lesson.state !== 'locked') noteLessonOpened(userId, row.lesson_id)
-  return lesson.href
+  if (today.shown.state !== 'locked') noteLessonOpened(userId, today.lessonId)
+  return today.shown.href
 }
 
 /** Counts the pupil in the teacher's "opened" figure. A courtesy: never holds up or fails the lesson. */

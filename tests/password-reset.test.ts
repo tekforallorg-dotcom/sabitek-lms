@@ -92,10 +92,13 @@ function browser(...signedIn: string[]) {
   for (const who of signedIn) jar.set('sb-made-up-auth-token', `base64-${part({ access_token: token(who, 'password'), refresh_token: 'r' })}`)
   return {
     jar,
-    async ask(method: 'GET' | 'POST' | 'PUT' | 'DELETE', body?: unknown) {
+    async ask(method: 'GET' | 'POST' | 'PUT' | 'DELETE', body?: unknown, meanwhile = () => {}) {
+      // The page does this before it sends a link (beginReset in lib/leave.ts).
+      if (method === 'POST' && !jar.has('sabitek-reset-open')) jar.set('sabitek-reset-open', crypto.randomUUID())
       const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
       const handler = (await import('@/app/auth/reset-password/link/route'))[method]
       const answer = await handler(new NextRequest(`${PAGE}/link`, { method, headers: { cookie }, ...(body !== undefined && { body: JSON.stringify(body) }) }))
+      meanwhile()
       for (const set of answer.headers.getSetCookie()) {
         const [name, value] = set.split(';')[0].split('=')
         if (/Max-Age=0/.test(set)) jar.delete(name)
@@ -106,7 +109,7 @@ function browser(...signedIn: string[]) {
     /** What a script on the page can reach. */
     document: {
       get cookie() { return [...jar].filter(([name]) => name !== 'sabitek-reset').map(([k, v]) => `${k}=${v}`).join('; ') },
-      set cookie(text: string) { if (text.includes('Max-Age=0')) jar.delete(text.split('=')[0]) },
+      set cookie(text: string) { const [name, value] = text.split(';')[0].split('='); if (text.includes('Max-Age=0')) jar.delete(name); else jar.set(name, value) },
     },
   }
 }
@@ -131,6 +134,20 @@ describe('which exchanged sessions came from a password email', () => {
 })
 
 describe('choosing a new password', () => {
+  it('signing out while the link is still being checked: the late answer is worth nothing', async () => {
+    const pc = browser(ADA)
+    const answer = await pc.ask('POST', { tokenHash: letterFor(ADA).tokenHash }, () => endReset(pc))
+    expect(answer.status).toBe(200)
+    expect(pc.jar.has('sabitek-reset')).toBe(true)
+    expect((await pc.ask('GET')).status).toBe(400)
+    expect((await pc.ask('PUT', { password: 'mine-now', id: answer.body.id })).status).toBe(400)
+  })
+  it('a page that made no mark does not spend the link', async () => {
+    const { POST } = await import('@/app/auth/reset-password/link/route')
+    const { tokenHash } = letterFor(ADA)
+    expect((await POST(new NextRequest(`${PAGE}/link`, { method: 'POST', body: JSON.stringify({ tokenHash }) }))).status).toBe(503)
+    expect((await browser().ask('POST', { tokenHash })).status).toBe(200)
+  })
   it('being signed in, or having any session to hand, is not enough', async () => {
     const pc = browser(BOLA)
     expect((await pc.ask('GET')).status).toBe(400)

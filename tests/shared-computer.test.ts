@@ -297,11 +297,12 @@ describe('the page where a new password is chosen', () => {
       const [status, body] = answers.shift()!
       return Response.json(body, { status })
     })
-    vi.stubGlobal('window', { ...window, history: { replaceState: () => {} } })
+    const document = { cookie: '' }
+    vi.stubGlobal('window', { ...window, document, history: { replaceState: () => {} } })
     const { default: Page } = await import('@/app/auth/reset-password/page')
     const page = renderPage(createElement(Page))
     await settle()
-    return { page, sent, forget }
+    return { page, sent, forget, document }
   }
   const choose = async (page: Awaited<ReturnType<typeof open>>['page']) => {
     page.type('Enter new password', 'new-one')
@@ -313,7 +314,9 @@ describe('the page where a new password is chosen', () => {
   }
 
   it('names the account, and sends which reset it is showing', async () => {
-    const { page, sent, forget } = await open({ tokenHash: 'h' }, true, [[200, ADA], [409, { error: 'other_link' }]])
+    const { page, sent, forget, document } = await open({ tokenHash: 'h' }, true, [[200, ADA], [409, { error: 'other_link' }]])
+    // The mark that signing out takes away, made before the link was sent.
+    expect(document.cookie).toMatch(/^sabitek-reset-open=[\w-]{36}; Path=\/; Max-Age=900; SameSite=Strict/)
     expect(page.text()).toContain('You are changing the password forada@school.test')
     expect(forget).toHaveBeenCalled()
     await choose(page)

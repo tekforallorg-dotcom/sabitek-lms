@@ -146,7 +146,7 @@ describe('a video is built from an id, never from what was saved', () => {
     const ours = 'https://ours.supabase.co/storage/v1/object/public/course-materials/pdfs/a.pdf'
     expect(previewAddress('PDF', ours)).toBe(`${ours}#toolbar=1&navpanes=0&scrollbar=1&view=FitH`)
     for (const file of [
-      'https://files.example/a.pdf', 'https://ours.supabase.co.evil.example/storage/v1/object/public/a.pdf', 'http://ours.supabase.co/storage/v1/object/public/a.pdf',
+      'https://files.example/a.pdf', 'https://ours.supabase.co/storage/v1/object/public/avatars/a.pdf', 'https://ours.supabase.co.evil.example/storage/v1/object/public/a.pdf', 'http://ours.supabase.co/storage/v1/object/public/a.pdf',
       'https://evil.example/?https://ours.supabase.co/storage/v1/object/a.pdf', 'https://ours.supabase.co/functions/v1/a.pdf',
       'https://ours.supabase.co/storage/v1/object/../../../functions/v1/a.pdf', 'https://ours.supabase.co/storage/v1/object/public/a.html', 'https://ours.supabase.co@evil.example/storage/v1/object/a.pdf',
     ]) expect(previewAddress('PDF', file), file).toBeNull()

@@ -2,7 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { enter } from '@/lib/enter'
-import { leave } from '@/lib/leave'
+import { beginReset, leave } from '@/lib/leave'
 import { RESET_PAGE, forgetRecoveryLink, recoveryLink } from '@/lib/recovery-link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -42,6 +42,7 @@ async function checkLink(): Promise<Opened | { why: Why }> {
     // Loaded again before the first answer came: the link is spent, and what it
     // gave is on its way. `keepalive` lets that first request finish.
     const waits = fresh ? [0] : [0, 1000, 2500]
+    beginReset()
     let why: Why = 'busy'
     for (const wait of waits) {
       await new Promise((resolve) => setTimeout(resolve, wait))
