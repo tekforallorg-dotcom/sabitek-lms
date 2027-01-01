@@ -13,6 +13,7 @@ vi.mock('@/hooks/useAuth', () => ({
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: (to: string) => void here.to.push(to) }) }))
 vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) } } }))
 vi.mock('@/lib/ask-server', () => ({
+  inTime: (work: unknown) => work,
   askServer: async (path: string) => (here.asked.push(path), path.startsWith('/api/home') ? here.home : { kind: 'ok', data: { members: [], invites: [] } }),
   answerOf: async () => ({ kind: 'ok', data: { role: 'institution_admin', institution_id: 'o1' } }),
 }))
@@ -35,7 +36,7 @@ const open = async (page: () => React.ReactNode, auth: object) => {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('window', { innerWidth: 1200, scrollTo: () => {} })
+  vi.stubGlobal('window', { innerWidth: 1200, scrollTo: () => {}, addEventListener: () => {}, removeEventListener: () => {} })
   vi.stubGlobal('navigator', {})
   Object.assign(here, { asked: [], to: [], home: { kind: 'ok', data: { look: 'old' } } })
 })

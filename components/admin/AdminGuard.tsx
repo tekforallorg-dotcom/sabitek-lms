@@ -1,7 +1,7 @@
 'use client'
 import { useEffect } from 'react'
 import { useAdminAuth } from '@/hooks/useAdminAuth'
-import { useAuth } from '@/hooks/useAuth'
+import { revalidateHomeRoute, useAuth } from '@/hooks/useAuth'
 import GuardWait from '@/components/auth/GuardWait'
 
 /**
@@ -20,6 +20,15 @@ export default function AdminGuard({ children }: { children: React.ReactNode }) 
   useEffect(() => {
     if (person) void refresh()
   }, [person, refresh])
+
+  // And when they come back to a page that stood open, at most once a minute.
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState === 'visible') revalidateHomeRoute()
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [])
 
   if (loading || !isAdmin) {
     return (

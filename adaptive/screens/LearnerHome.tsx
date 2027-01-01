@@ -1,11 +1,11 @@
 'use client'
 import { useCallback, useEffect, useState } from 'react'
-import { isStill, placeOf, type Heard } from '@/adaptive/belongs'
+import { isStill, placeOf, whatNow, type Heard, type OnScreen } from '@/adaptive/belongs'
 import { askHome } from '@/adaptive/head-start'
-import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
 import { useWhichPage } from '@/adaptive/which-page'
 import OldDashboard from '@/components/dashboard/OldDashboard'
+import GuardWait from '@/components/auth/GuardWait'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
@@ -13,8 +13,7 @@ import { isClassEmail } from '@/lib/class-accounts'
 import HomePage from './HomePage'
 import OldPageNote from './OldPageNote'
 
-/** `offline`: the server was not heard, or not to be made sense of. `sent`: on the way to another page. */
-type State = { of: string; home: Home | 'offline' | 'sent' }
+type State = { of: string; home: OnScreen }
 
 /**
  * The learner's home: the one from before, or the one put together for them.
@@ -36,8 +35,7 @@ export default function LearnerHome() {
 
   const accept = useCallback((heard: Heard) => {
     if (!userId) return
-    const old = { look: 'old' } as const
-    setState({ of: userId, home: heard.kind === 'home' ? heard.home : heard.kind === 'sent' ? 'sent' : heard.status === null ? 'offline' : old })
+    setState({ of: userId, home: whatNow(heard, userId, '/dashboard') })
   }, [userId])
 
   useEffect(() => {
@@ -65,7 +63,9 @@ export default function LearnerHome() {
       </>
     )
   }
-  if (stale || home === 'sent') return <SabiPageLoader text="Opening your home page..." />
+  // Leaving, which takes a page that answers: after a while it offers a way out by itself.
+  if (home === 'sent') return <GuardWait text="Opening your home page..." />
+  if (stale) return <SabiPageLoader text="Opening your home page..." />
   if (!home) return which === 'old' ? <OldDashboard /> : <SabiPageLoader text="Opening your home page..." />
   if (home === 'offline') return <ConnectionProblem title="We could not open your page." onRetry={() => setState(null)} />
   if (home.look === 'old') return <OldDashboard />

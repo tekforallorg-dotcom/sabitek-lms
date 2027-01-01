@@ -37,9 +37,18 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
   /** Goes up with every change of theirs: figures asked for before one do not undo it. */
   const turn = useRef(0)
 
+  /** False once it is not on the screen: an answer that comes later is for nobody. */
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
+
   /** What the server said, if it is still this page's. False: nothing could be shown, and what is there stays. */
   const take = useCallback((heard: Heard): boolean => {
-    if (heard.kind === 'failed') return false
+    if (heard.kind === 'failed' || !shown.current) return false
     if (heard.kind === 'home' && heard.home.look === 'new' && samePlace(placeOf(heard.home), placeOf(first))) setHome(heard.home)
     else onOther(heard)
     return true

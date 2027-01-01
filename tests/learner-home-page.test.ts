@@ -80,7 +80,7 @@ let listeners: (() => void)[] = []
 beforeEach(() => {
   vi.useFakeTimers()
   listeners = []
-  vi.stubGlobal('window', { innerWidth: 1200, scrollTo: () => {}, addEventListener: () => {}, removeEventListener: () => {} })
+  vi.stubGlobal('window', { get location() { return { pathname: here.path } }, innerWidth: 1200, scrollTo: () => {}, addEventListener: () => {}, removeEventListener: () => {} })
   vi.stubGlobal('navigator', {})
   vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: (_: string, tell: () => void) => void listeners.push(tell), removeEventListener: (_: string, tell: () => void) => void (listeners = listeners.filter((one) => one !== tell)) })
   Object.assign(here, { session: 'ada', path: '/dashboard', asked: [], sent: [], went: [], sentTo: [], confirmed: { route: '/dashboard', place: LEARNER }, next: null })
@@ -349,6 +349,7 @@ describe('an answer belongs to one person, one role and one organisation', () =>
   })
 
   it('staff taken off the team while the page is open leave it as well', async () => {
+    here.path = '/institution/dashboard'
     here.confirmed = at('institution_admin')
     here.reply = () => ok({ ...staff('institution_admin'), figures: { next_step: null } })
     const drawn = await open(person('ada', 'Ada Obi'), OrganisationHome)

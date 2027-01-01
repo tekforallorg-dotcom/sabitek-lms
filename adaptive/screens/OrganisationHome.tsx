@@ -1,13 +1,14 @@
 'use client'
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { isStill, placeOf, type Heard } from '@/adaptive/belongs'
+import { isStill, placeOf, whatNow, type Heard, type OnScreen } from '@/adaptive/belongs'
 import { askHome } from '@/adaptive/head-start'
-import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
 import { plainLink } from '@/adaptive/ui/parts'
 import { useWhichPage } from '@/adaptive/which-page'
+import GuardWait from '@/components/auth/GuardWait'
 import OldDashboard from '@/components/institution/OldDashboard'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
 import HomePage from './HomePage'
@@ -21,13 +22,15 @@ import OldPageNote from './OldPageNote'
 export default function OrganisationHome() {
   const { user, userProfile, menu, confirmedPlace } = useAuth()
   const wentBack = useOldPage(user?.id)
-  const [home, setHome] = useState<Home | 'sent' | null>(null)
+  const [home, setHome] = useState<OnScreen | null>(null)
   const userId = user?.id
   const which = useWhichPage()
   // What was read for them in another role or organisation goes the moment the record of that changes.
-  const stale = !!home && home !== 'sent' && home.look === 'new' && !isStill(home, confirmedPlace)
+  const stale = !!home && typeof home === 'object' && home.look === 'new' && !isStill(home, confirmedPlace)
 
-  const accept = useCallback((heard: Heard) => setHome(heard.kind === 'home' ? heard.home : heard.kind === 'sent' ? 'sent' : { look: 'old' }), [])
+  const accept = useCallback((heard: Heard) => {
+    if (userId) setHome(whatNow(heard, userId, '/institution/dashboard'))
+  }, [userId])
 
   useEffect(() => {
     // Decided once: a page does not turn into another under somebody's finger.
@@ -54,7 +57,10 @@ export default function OrganisationHome() {
       </>
     )
   }
-  if (!home || stale || home === 'sent') return <SabiPageLoader text="Opening your home page..." />
+  // Leaving, which takes a page that answers: after a while it offers a way out by itself.
+  if (home === 'sent') return <GuardWait text="Opening your home page..." />
+  if (home === 'offline') return <ConnectionProblem title="We could not open your page." onRetry={() => setHome(null)} />
+  if (!home || stale) return <SabiPageLoader text="Opening your home page..." />
   if (home.look === 'old') return <OldDashboard />
 
   const given = userProfile?.full_name?.trim().split(/\s+/)[0]

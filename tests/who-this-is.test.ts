@@ -17,15 +17,16 @@ const world = vi.hoisted(() => ({
   server: {} as Record<string, () => unknown>,
   asked: [] as string[],
   sentTo: [] as string[],
+  boss: false,
 }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: () => {}, push: () => {} }), usePathname: () => world.path }))
 vi.mock('next/link', () => ({ default: 'a' }))
 vi.mock('next/image', () => ({ default: 'img' }))
-vi.mock('@/lib/enter', () => ({ enter: () => {}, arrived: () => {}, sendHome: (to: string) => (world.sentTo.push(to), true) }))
+vi.mock('@/lib/enter', () => ({ CLOSED_PAGE: '/auth/login?closed=1', enter: () => {}, arrived: () => {}, sendHome: (to: string) => (world.sentTo.push(to), true) }))
 vi.mock('@/lib/leave', () => ({ arrive: () => {}, leave: async () => {}, hasLeft: () => false }))
 vi.mock('@/lib/supabase', () => {
   const session = { access_token: 'ada', user: { id: 'ada', email: 'ada@example.com' } }
-  const one = { select: () => one, eq: () => one, single: async () => ({ data: { id: 'ada', full_name: 'Ada Obi', role: 'learner', status: 'active' }, error: null }) }
+  const one = { select: () => one, eq: () => one, single: async () => ({ data: { id: 'ada', full_name: 'Ada Obi', role: 'learner', status: 'active', is_super_admin: world.boss }, error: null }) }
   return { supabase: { auth: { getSession: async () => ({ data: { session }, error: null }), onAuthStateChange: () => {} }, from: () => one } }
 })
 vi.mock('@/components/institution/OldDashboard', () => ({ default: () => 'THE OLD PAGE' }))
@@ -64,16 +65,16 @@ beforeEach(() => {
   vi.useFakeTimers()
   back = []
   seen = ''
-  Object.assign(world, { path: '/institution/dashboard', asked: [], sentTo: [] })
+  Object.assign(world, { path: '/institution/dashboard', asked: [], sentTo: [], boss: false })
   const kept = new Map([['sabitek-home:ada', JSON.stringify({ route: '/institution/dashboard', displayRole: null, institutionName: null, menu: MENU, at: Date.now() })]])
   const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) }
-  vi.stubGlobal('window', { innerWidth: 1200, scrollTo: () => {}, addEventListener: () => {}, removeEventListener: () => {}, sessionStorage: storage, localStorage: storage })
+  vi.stubGlobal('window', { get location() { return { pathname: world.path } }, innerWidth: 1200, scrollTo: () => {}, addEventListener: () => {}, removeEventListener: () => {}, sessionStorage: storage, localStorage: storage })
   vi.stubGlobal('navigator', {})
   vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: (_: string, tell: () => void) => void back.push(tell), removeEventListener: (_: string, tell: () => void) => void (back = back.filter((one) => one !== tell)) })
   vi.stubGlobal('fetch', async (path: string) => {
     const name = path.split('?')[0].split('/').pop()!
     world.asked.push(name)
-    const answer = world.server[name]()
+    const answer = await world.server[name]()
     return answer === null ? Response.json({ error: 'No' }, { status: 404 }) : Response.json(answer)
   })
 })
@@ -200,5 +201,158 @@ describe('who this is', () => {
     expect(world.asked).toEqual(['resolve-route'])
     expect(seen).not.toContain('LOADING')
     expect(drawn!.all().length).toBe(before)
+  })
+})
+
+/** The tab is come back to, a minute later: the only thing that asks on an idle page. */
+const comeBack = async () => {
+  await vi.advanceTimersByTimeAsync(60_000)
+  back.forEach((tell) => tell())
+  await settle()
+}
+const never = () => new Promise(() => {})
+const LIMIT = 30_000
+const pages = [
+  ['the organisation’s home', '/institution/dashboard', organisation, 'institution_admin', 'Centre o1'],
+  ['the learner’s home', '/dashboard', learner, 'learner', 'Find your first course'],
+] as const
+
+describe('nothing waits without end', () => {
+  it.each(pages)('%s: who this is, asked again and never answered, ends in "Try again", and that asks anew', async (_, path, openIt, role, theirs) => {
+    world.path = path
+    world.server = all(role)
+    const stop = await openIt()
+    expect(drawn!.text()).toContain(theirs)
+    // Somebody else who asked the server heard something different; what it says when it is asked for hangs.
+    const { confirmPlace } = await import('@/hooks/useAuth')
+    let late: (answer: unknown) => void = () => {}
+    world.server['resolve-route'] = () => new Promise((answer) => { late = answer })
+    confirmPlace('ada', { role: 'viewer', organisation: 'o9' })
+    await settle()
+    expect(drawn!.text()).toBe('LOADING')
+    await vi.advanceTimersByTimeAsync(LIMIT)
+    expect(drawn!.text()).toContain('We could not open your page.')
+    // Not behind the one that hangs.
+    world.server = all(role, 'o2')
+    drawn!.press('Try again')
+    await settle()
+    expect(drawn!.text()).toContain(role === 'learner' ? theirs : 'Centre o2')
+    // And that one, when it comes at last, is overtaken.
+    world.asked.length = 0
+    late(resolved(role, 'o1'))
+    await settle()
+    stop()
+    const { confirmedNow } = await import('@/hooks/useAuth')
+    expect(confirmedNow()).toMatchObject({ place: { role, organisation: 'o2' } })
+    expect(drawn!.text()).toContain('Centre o2')
+    expect(world.asked).toEqual([])
+  })
+
+  it.each(pages)('%s: the same when the page opens, and the figures are what hangs', async (_, path, openIt, role) => {
+    world.path = path
+    world.server = { ...all(role), home: never }
+    const stop = await openIt()
+    await vi.advanceTimersByTimeAsync(LIMIT)
+    await settle()
+    stop()
+    expect(drawn!.text()).toContain('We could not open your page.')
+  })
+
+  it('the limit is one for all of it, not one for each question', async () => {
+    world.server = all('institution_admin')
+    const stop = await organisation()
+    const slow = <T,>(value: T) => new Promise<T>((go) => setTimeout(() => go(value), 20_000))
+    let turn = 0
+    // Each answer comes in time, and none agrees with the one before.
+    world.server = { ...world.server, 'resolve-route': () => slow(resolved('program_manager')), home: () => slow(figures('institution_admin', `o${++turn}`)) }
+    await comeBack()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(drawn!.text()).toBe('LOADING')
+    world.asked.length = 0
+    await vi.advanceTimersByTimeAsync(LIMIT)
+    stop()
+    expect(drawn!.text()).toContain('We could not open your page.')
+    const asked = world.asked.length
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(world.asked.length).toBe(asked)
+  })
+})
+
+describe('only the page that is on the screen sends anybody anywhere', () => {
+  it.each(pages)('%s: the word that they belong elsewhere comes after they opened another page, and they stay there', async (_, path, openIt, role) => {
+    world.path = path
+    world.server = all(role)
+    const stop = await openIt()
+    const { onlyTheirs, whatNow } = await import('@/adaptive/belongs')
+    const { confirmPlace } = await import('@/hooks/useAuth')
+    let come: (answer: unknown) => void = () => {}
+    world.server['resolve-route'] = () => new Promise((answer) => { come = answer })
+    confirmPlace('ada', { role: 'viewer', organisation: 'o9' })
+    await settle()
+    // They open a lesson, or the course builder, and the home is gone.
+    world.path = role === 'learner' ? '/courses/ai/lessons/one' : '/instructor/courses/create'
+    drawn!.close()
+    drawn = null
+    const other = role === 'learner' ? 'institution_admin' : 'facilitator'
+    come(resolved(other))
+    await settle()
+    stop()
+    expect(world.sentTo).toEqual([])
+    // The rule itself moves nobody, and says where they belong.
+    world.server = all(other)
+    expect(await onlyTheirs('ada', path, async () => ({ kind: 'ok', data: figures(role) as never }))).toEqual({ kind: 'elsewhere', route: ROUTE[other] })
+    expect(world.sentTo).toEqual([])
+    // Asked of a page that is still drawn while the address is another one already, or the person is: nothing either.
+    whatNow({ kind: 'elsewhere', route: ROUTE[other] }, 'ada', path)
+    world.path = path
+    whatNow({ kind: 'elsewhere', route: ROUTE[other] }, 'bola', path)
+    expect(world.sentTo).toEqual([])
+    whatNow({ kind: 'elsewhere', route: ROUTE[other] }, 'ada', path)
+    expect(world.sentTo).toEqual([ROUTE[other]])
+  })
+})
+
+describe('an account closed while the page is open', () => {
+  const closed = (role: Role) => ({ ...resolved(role), menu: null, place: null, closed: true })
+  it.each(pages)('%s: the figures go, and they end where closed accounts end', async (_, path, openIt, role, theirs) => {
+    world.path = path
+    world.server = all(role)
+    const stop = await openIt()
+    expect(drawn!.text()).toContain(theirs)
+    world.server['resolve-route'] = () => closed(role)
+    await comeBack()
+    stop()
+    expect(drawn!.text()).toBe('LOADING')
+    expect(new Set(world.sentTo)).toEqual(new Set(['/auth/login?closed=1']))
+    const { confirmedNow } = await import('@/hooks/useAuth')
+    expect(confirmedNow()).toMatchObject({ place: null, closed: true })
+  })
+
+  it('heard first from the figures, which are refused: the same', async () => {
+    world.path = '/dashboard'
+    world.server = all('learner')
+    const real = fetch
+    vi.stubGlobal('fetch', async (path: string) => (path.includes('/api/home') ? (world.asked.push('home'), Response.json({ error: 'This account is not active', code: 'account_closed' }, { status: 403 })) : real(path)))
+    let asks = 0
+    world.server['resolve-route'] = () => (asks++ === 0 ? resolved('learner') : closed('learner'))
+    const stop = await learner()
+    stop()
+    expect(world.sentTo).toContain('/auth/login?closed=1')
+    expect(drawn!.text()).toBe('LOADING')
+  })
+
+  it('a platform admin: the same, from a page of the admin area', async () => {
+    Object.assign(world, { path: '/admin', boss: true })
+    const boss = { route: '/admin', menu: null, place: null }
+    world.server = { 'resolve-route': () => boss }
+    const stop = await open(async () => ({ default: (await import('@/components/admin/AdminGuard')).default }), async () => ({ default: () => 'ALL THE FIGURES' }))
+    expect(drawn!.text()).toBe('ALL THE FIGURES')
+    await comeBack()
+    expect([drawn!.text(), world.sentTo]).toEqual(['ALL THE FIGURES', []])
+    world.server = { 'resolve-route': () => ({ route: '/dashboard', menu: null, place: null, closed: true }) }
+    await comeBack()
+    stop()
+    expect(drawn!.text()).toBe('LOADING')
+    expect(new Set(world.sentTo)).toEqual(new Set(['/auth/login?closed=1']))
   })
 })

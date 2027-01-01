@@ -37,6 +37,8 @@ export async function loadAreaFacts(userId: string): Promise<AreaFacts | null> {
     return {
       isSuperAdmin: isPlatformAdmin(profile),
       role: profile?.role ?? null,
+      // No record at all is a sign-up that has not finished, not a closed account.
+      closed: !!profile?.status && profile.status !== 'active',
       membershipRoles: ((membershipRes.data || []) as { role: string }[]).map((m) => m.role),
     }
   } catch (error) {

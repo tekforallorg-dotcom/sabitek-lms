@@ -432,6 +432,17 @@ describe('whose page it is', () => {
       expect(await home(who), who).toEqual({ look: 'old' })
     }
   })
+  it('a closed account is nobody here, whatever it was, and is told so', async () => {
+    for (const who of ['musa', 'amina', 'organiser', 'runner', 'trainer', 'boss']) {
+      const before = await menu(who)
+      expect(before, who).toMatchObject({ closed: false })
+      people[who].status = 'suspended'
+      const after = await menu(who)
+      expect(after, who).toMatchObject({ closed: true, place: null, menu: null })
+      // Where they would belong is answered as it always was: others go by that.
+      if (who !== 'boss') expect(after.route).toBe(before.route)
+    }
+  })
   it('nothing of anybody else is in it', async () => {
     const sent = JSON.stringify(await home('musa'))
     for (const other of ['Amina', 'Femi', 'Kola', '@', people.femi.id, people.musa.id]) expect(sent).not.toContain(other)
