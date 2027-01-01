@@ -85,9 +85,10 @@ describe('a page, whoever it is for', () => {
     expect(ids(at('program_manager'), [{ do: 'first', block: 'results' }], organisation)[1]).toBe('results')
   })
 
-  it('what was asked for does not fall off the end, and a slow line puts pictures last', () => {
+  it('what was asked for does not fall off the end, and a slow line loses nothing', () => {
     expect(ids(at('program_manager', { stage: 'first_week' }), [{ do: 'show', block: 'programme_dates' }])).toContain('programme_dates')
-    expect(ids(at('learner', { slow: true })).at(-1)).toBe('my_courses')
+    // A learner's courses are text: a slow line is no reason to move them down.
+    expect(ids(at('learner', { slow: true }))[1]).toBe('my_courses')
     for (const context of everyContext()) expect(ids({ ...context, slow: true }).sort()).toEqual(ids({ ...context, slow: false }).sort())
   })
 

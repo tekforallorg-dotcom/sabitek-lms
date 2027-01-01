@@ -8,7 +8,7 @@
  *   node scripts/preview/shoot.mjs <output folder> [part of a shot's name]
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildWorld } from './fixtures.mjs'
@@ -30,6 +30,7 @@ const slugOf = (title) => {
 }
 const LEARN = `/courses/${slugOf('AI for Beginners: Understanding Artificial Intelligence').slug}`
 const LEARN_LESSON = (n) => slugOf('AI for Beginners: Understanding Artificial Intelligence').lessons[n]
+const COVER = !process.env.COVER ? '0' : `document.querySelectorAll('img[src*="made-up-cover"]').forEach((img) => { img.removeAttribute('srcset'); img.src = 'data:image/jpeg;base64,${readFileSync(process.env.COVER).toString('base64')}' })`
 
 /** name, instructor, size, then optionally: path, steps to run, full page */
 const SHOTS = [
@@ -55,6 +56,17 @@ const SHOTS = [
     press('Use the new page'), `new Promise((r) => setTimeout(r, 3000))`, `(() => { if (!document.body.innerText.includes('people are waiting to join Cohort 4')) throw new Error('not back') })()`] }],
   ['fits-off-1440', 'principal', LAPTOP, { path: '/institution/dashboard', full: true, steps: [`(() => { const asked = performance.getEntriesByType('resource').filter((one) => one.name.includes('/api/home')); if (asked.length) throw new Error('asked for the new page'); if (document.querySelector('header nav').innerText.includes('Team')) throw new Error('has the new menu') })()`] }],
   ['fits-access-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [press('Change this page'), `document.getElementById('wish').focus()`, type('show me the passwords'), press('Change it'), `new Promise((r) => setTimeout(r, 1500))`, `(() => { if (!document.body.innerText.includes('Sign-in names')) throw new Error('no sign-in names') })()`] }],
+  // The learner's home, one person for each situation. COVER=<picture>: what stands in for the made-up course cover.
+  ...[LAPTOP, PHONE, [360, 740]].flatMap((size) => ['amina', 'musa', 'tunde', 'zara', 'bisi', 'femi', 'kola', 'gozi', 'both', 'sade', 'ife', 'hauwa', 'dayo'].map((who) => [`learner-${who}-${size[0]}`, who, size, { path: '/dashboard', full: true, steps: [COVER] }])),
+  ['learner-menu-390', 'musa', PHONE, { path: '/dashboard', steps: [press('Open menu')] }],
+  ['learner-panel-1440', 'amina', LAPTOP, { path: '/dashboard', steps: [press('Change this page')] }],
+  ['learner-panel-360', 'amina', [360, 740], { path: '/dashboard', steps: [press('Change this page')] }],
+  ...[['amina', 'Continue learning'], ['musa', 'Start lesson'], ['femi', 'Review lesson'], ['kola', 'Continue learning'], ['gozi', 'Continue learning'], ['sade', 'Start first lesson'], ['tunde', 'Browse courses'], ['zara', 'Join a cohort']].map(([who, label]) =>
+    [`learner-go-${who}-1440`, who, LAPTOP, { path: '/dashboard', steps: [press(label), `new Promise((r) => setTimeout(r, 6000))`, `(() => { if (location.pathname === '/dashboard') throw new Error('still at home') ; if (/locked|Enrollment Required/i.test(document.querySelector('h1')?.textContent ?? '')) throw new Error('sent to a closed door') })()`] }]),
+  ['learner-check-1440', 'ife', LAPTOP, { path: '/dashboard', steps: [press('Check for courses'), `new Promise((r) => setTimeout(r, 2500))`, `(() => { if (!document.body.innerText.includes('Nothing new yet.')) throw new Error('not told') })()`] }],
+  ['learner-review-1440', 'bisi', LAPTOP, { path: '/dashboard', steps: [press('Review courses'), `new Promise((r) => setTimeout(r, 1000))`, `(() => { if (document.activeElement.id !== 'my-courses') throw new Error('the list is not reached') })()`] }],
+  ['learner-old-1440', 'amina', LAPTOP, { path: '/dashboard', full: true, steps: [press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!/learner dashboard/i.test(document.body.innerText) || document.querySelector('header nav').innerText.includes('Certificates')) throw new Error('not the old page and menu') })()`] }],
+  ['learner-lost-390', 'dayo', PHONE, { path: '/dashboard', steps: [`(() => { const real = window.fetch; window.fetch = async (...a) => { if (String(a[0]).includes('/api/home')) throw new TypeError('Failed to fetch'); return real(...a) } })()`, press('Use the old page'), `new Promise((r) => setTimeout(r, 1500))`, press('Use the new page'), `new Promise((r) => setTimeout(r, 1500))`, `(() => { if (!document.body.innerText.includes('We could not open your page.')) throw new Error('not told') })()`] }],
   ['fits-settings-1440', 'organiser', LAPTOP, { path: '/institution/settings', full: true, settle: 2500 }],
   ['home-1440', 'class45', LAPTOP, { full: true }], ['home-1024', 'class45', [1024, 768]], ['home-768', 'class45', [768, 1024], { full: true }],
   ['home-390', 'class45', PHONE, { full: true }], ['home-360', 'class45', [360, 740]],

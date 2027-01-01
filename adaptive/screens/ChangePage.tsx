@@ -1,10 +1,10 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
+import type { Ask } from '@/adaptive/ask'
 import type { NewHome } from '@/adaptive/home'
 import { LONGEST_WISH } from '@/adaptive/engine/understand'
 import { say } from '@/adaptive/packs/words'
 import { mainButton, plainLink, Title } from '@/adaptive/ui/parts'
-import type { Ask } from './OrganisationHome'
 
 const NOT_DONE = {
   cannot: 'That is not something this page can do. You can choose from the list below.',
@@ -73,7 +73,7 @@ export default function ChangePage({ home, ask, onClose }: { home: NewHome; ask:
               maxLength={LONGEST_WISH}
               autoComplete="off"
               onChange={(event) => setWish(event.target.value)}
-              placeholder={say('Put my {programs} first', words)}
+              placeholder={home.role === 'learner' ? 'Make the letters bigger' : say('Put my {programs} first', words)}
               className="min-h-12 w-full rounded-xl border border-gray-300 bg-white px-4 text-base text-gray-900 placeholder:text-gray-500 focus:border-red-600 focus:outline-none focus:ring-1 focus:ring-red-600"
             />
             <button type="submit" disabled={busy || !wish.trim()} className={`${mainButton} shrink-0 whitespace-nowrap`}>{busy ? 'Changing...' : 'Change it'}</button>

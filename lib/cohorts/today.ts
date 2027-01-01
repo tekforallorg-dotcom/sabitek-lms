@@ -22,6 +22,8 @@ export interface ClassToday {
 export interface PupilToday {
   cohort_id: string
   cohort_name: string
+  course_id: string
+  lesson_id: string
   lesson_title: string
   course_title: string
   state: 'open' | 'done' | 'locked'

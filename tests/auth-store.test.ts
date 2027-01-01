@@ -72,6 +72,26 @@ describe('shared sign-in state', () => {
     expect(store.getSnapshot()).toMatchObject({ menu: null, confirmedMenu: null })
   })
 
+  it('whose page it is comes from the server only: not remembered, gone with the person, and asked again on demand', async () => {
+    let now = 1_000
+    let place: ResolvedRoute['place'] = { role: 'institution_admin', organisation: 'o1' }
+    const fetchRoute = vi.fn(async (): Promise<ResolvedRoute | null> => ({ route: '/institution/dashboard', displayRole: null, institutionName: null, menu: [], place }))
+    const { store, storage, emit } = setup({ fetchRoute, now: () => now })
+    store.subscribe(() => {})
+    await tick()
+    expect(store.getSnapshot()).toMatchObject({ confirmedPlace: place, menuHeardAt: 1_000 })
+    expect(JSON.parse(storage.data.get('sabitek-home:u1')!)).toEqual({ route: '/institution/dashboard', displayRole: null, institutionName: null, menu: [], at: 1_000 })
+    // However recent the last answer is.
+    place = { role: 'program_manager', organisation: 'o1' }
+    now = 1_001
+    expect(await store.verifyRoute()).toBe('/institution/dashboard')
+    expect(fetchRoute).toHaveBeenCalledTimes(1)
+    expect(await store.reconfirmRoute()).toBe('/institution/dashboard')
+    expect(store.getSnapshot()).toMatchObject({ confirmedPlace: place, menuHeardAt: 1_001 })
+    emit('SIGNED_OUT', null)
+    expect(store.getSnapshot()).toMatchObject({ confirmedPlace: undefined, menuHeardAt: null })
+  })
+
   it('asks for the session, the profile and the home route once, however many components subscribe', async () => {
     const { store, deps } = setup()
 

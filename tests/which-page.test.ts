@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderPage } from './render-page'
 
 const here = vi.hoisted(() => ({ auth: {} as Record<string, unknown>, asked: [] as string[], to: [] as string[], home: {} as unknown }))
-vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ user: { id: 'u1' }, userProfile: null, ...here.auth }) }))
+vi.mock('@/hooks/useAuth', () => ({
+  useAuth: () => ({ user: { id: 'u1' }, userProfile: null, ...here.auth }),
+  confirmedNow: () => ({ userId: 'u1', route: '/institution/dashboard', place: null }),
+  reconfirmHomeRoute: async () => '/institution/dashboard',
+}))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: (to: string) => void here.to.push(to) }) }))
 vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) } } }))
 vi.mock('@/lib/ask-server', () => ({

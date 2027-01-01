@@ -46,10 +46,19 @@ export interface MenuItem {
   href: string
 }
 
+/** Whose new page somebody has: one person can have another role, in another organisation, the next time the server is asked. */
+export interface PagePlace {
+  role: string
+  /** null: somebody who learns on their own. */
+  organisation: string | null
+}
+
 export interface ResolvedRoute {
   route: string
   /** Their own menu; none: the usual one. */
   menu?: MenuItem[] | null
+  /** What their new page is of; none: their page is the old one. Never remembered. */
+  place?: PagePlace | null
   displayRole: string | null
   institutionName: string | null
 }
@@ -59,6 +68,10 @@ export interface AuthSnapshot {
   menu: MenuItem[] | null | undefined
   /** The same from the server, on this visit. Pages are chosen by this one. */
   confirmedMenu: MenuItem[] | null | undefined
+  /** When the server said so, on this visit or the last. */
+  menuHeardAt: number | null
+  /** What their new page is of, from the server, on this visit. undefined: not heard yet. */
+  confirmedPlace: PagePlace | null | undefined
   user: User | null
   userProfile: UserProfile | null
   loading: boolean
@@ -136,6 +149,8 @@ const INITIAL: AuthSnapshot = {
   institutionName: null,
   menu: undefined,
   confirmedMenu: undefined,
+  menuHeardAt: null,
+  confirmedPlace: undefined,
   homeRoute: null,
   confirmedHomeRoute: null,
 }
@@ -148,6 +163,8 @@ const SIGNED_OUT: AuthSnapshot = {
   institutionName: null,
   menu: null,
   confirmedMenu: undefined,
+  menuHeardAt: null,
+  confirmedPlace: undefined,
   homeRoute: DEFAULT_HOME_ROUTE,
   confirmedHomeRoute: DEFAULT_HOME_ROUTE,
 }
@@ -214,26 +231,27 @@ export function createAuthStore(deps: AuthStoreDeps) {
     }
   }
 
-  function readRemembered(userId: string): ResolvedRoute | null {
+  function readRemembered(userId: string): (ResolvedRoute & { at: number | null }) | null {
     try {
       const raw = storage()?.getItem(cacheKey(userId))
       if (!raw) return null
-      const parsed = JSON.parse(raw) as Partial<ResolvedRoute>
+      const parsed = JSON.parse(raw) as Partial<ResolvedRoute & { at: number }>
       if (!isHomeRoute(parsed.route)) return null
       return {
         route: parsed.route,
         displayRole: typeof parsed.displayRole === 'string' ? parsed.displayRole : null,
         institutionName: typeof parsed.institutionName === 'string' ? parsed.institutionName : null,
         menu: isMenu(parsed.menu) ? parsed.menu : parsed.menu === null ? null : undefined,
+        at: typeof parsed.at === 'number' ? parsed.at : null,
       }
     } catch {
       return null
     }
   }
 
-  function remember(userId: string, resolved: ResolvedRoute) {
+  function remember(userId: string, { place: _, ...resolved }: ResolvedRoute) {
     try {
-      storage()?.setItem(cacheKey(userId), JSON.stringify(resolved))
+      storage()?.setItem(cacheKey(userId), JSON.stringify({ ...resolved, at: now() }))
     } catch {
       // Private windows and blocked site data: carry on without it.
     }
@@ -300,6 +318,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
       institutionName: resolved.institutionName,
       menu: resolved.menu ?? null,
       confirmedMenu: resolved.menu ?? null,
+      menuHeardAt: now(),
+      confirmedPlace: resolved.place ?? null,
     })
   }
 
@@ -359,6 +379,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
               institutionName: null,
               menu: undefined,
               confirmedMenu: undefined,
+              menuHeardAt: null,
+              confirmedPlace: undefined,
               homeRoute: null,
               confirmedHomeRoute: null,
             }
@@ -369,6 +391,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               displayRole: remembered.displayRole,
               institutionName: remembered.institutionName,
               menu: remembered.menu,
+              menuHeardAt: remembered.at,
             }
           : {}),
       })
@@ -521,6 +544,19 @@ export function createAuthStore(deps: AuthStoreDeps) {
     return ask()
   }
 
+  /**
+   * Ask the server again whoever this person is now, however recent the last
+   * answer: something else it said does not agree with that one. Resolves to
+   * null when it could not answer, or when somebody else is here by then.
+   */
+  async function reconfirmRoute(): Promise<string | null> {
+    const load = currentLoad()
+    if (load) await load.promise.catch(() => null)
+    // An answer on its way may be as old as the one in doubt.
+    if (asking && asking.generation === generation) await asking.promise.catch(() => null)
+    return ask()
+  }
+
   function signedOut() {
     generation += 1
     identity = null
@@ -629,6 +665,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
     refresh,
     revalidateRoute,
     verifyRoute,
+    reconfirmRoute,
     signedOut,
   }
 }

@@ -33,6 +33,8 @@ export interface Context {
   device: 'phone' | 'computer'
   /** A slow line: pictures come last. */
   slow: boolean
+  /** Blocks with nothing in them for this person now, by what the server read: not placed, and not offered. */
+  nothing?: readonly string[]
 }
 
 /**

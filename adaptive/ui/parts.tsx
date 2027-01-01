@@ -8,23 +8,26 @@ export const mainButton =
 export const plainLink =
   'inline-flex min-h-11 items-center text-base font-medium text-red-600 underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 cursor-pointer'
 
-/** A heading with its last word in the brand's italic. */
-export function Title({ children, id, as: Tag = 'h2', size = 'text-2xl sm:text-3xl' }: { children: string; id?: string; as?: 'h1' | 'h2'; size?: string }) {
-  const at = children.lastIndexOf(' ') + 1
+/** A heading with its last word in the brand's italic, or the last `words`. */
+export function Title({ children, id, as: Tag = 'h2', size = 'text-2xl sm:text-3xl', words = 1 }: { children: string; id?: string; as?: 'h1' | 'h2'; size?: string; words?: number }) {
+  const before = children.split(' ').slice(0, -words).join(' ')
+  const at = before ? before.length + 1 : 0
   return (
     <Tag id={id} className={`font-medium tracking-tight text-gray-900 ${size}`}>
       {children.slice(0, at)}
-      <span className="font-serif italic text-red-600">{children.slice(at)}</span>
+      {/* A whole name stays together: on a phone it goes to a line of its own. */}
+      <span className={`font-serif italic text-red-600 ${words > 1 ? 'inline-block' : ''}`}>{children.slice(at)}</span>
     </Tag>
   )
 }
 
 /** A block: its heading, and one white card. */
-export function Block({ id, title, children, link }: { id: string; title: string; children: ReactNode; link?: { href: string; label: string } }) {
+export function Block({ id, title, children, link, beside }: { id: string; title: string; children: ReactNode; link?: { href: string; label: string }; beside?: string | null }) {
   return (
     <section aria-labelledby={`block-${id}`} className="flex h-full min-w-0 flex-col">
       <div className="mb-2 flex min-h-12 flex-wrap items-center justify-between gap-x-6">
         <Title id={`block-${id}`}>{title}</Title>
+        {beside && <p className="min-w-0 break-words pb-2 text-base text-gray-600 sm:pb-0">{beside}</p>}
         {link && <Link href={link.href} className={plainLink}>{link.label}</Link>}
       </div>
       <div className="flex-1 rounded-xl border border-gray-200 bg-white">{children}</div>
@@ -51,6 +54,27 @@ export function Squares({ of, done, says, later = false }: { of: number; done: n
       {Array.from({ length: shown }, (_, i) => (
         <span key={i} className={`aspect-square rounded ${later ? 'border border-gray-400' : i < red ? 'bg-red-600' : 'bg-gray-200'}`} />
       ))}
+    </div>
+  )
+}
+
+/**
+ * How far along, where the sentence beside it has the figures: a small part for
+ * each step while they can be told apart, and one thin line after that.
+ */
+const STEPS_SEEN = 24
+export function Steps({ of, done }: { of: number; done: number }) {
+  if (of > STEPS_SEEN) return <Line of={of} done={done} />
+  return (
+    <div aria-hidden="true" className="flex w-full max-w-lg gap-1 sm:gap-2">
+      {Array.from({ length: of }, (_, i) => <span key={i} className={`h-3 min-w-0 flex-1 rounded ${i < done ? 'bg-red-600' : 'bg-gray-200'}`} />)}
+    </div>
+  )
+}
+export function Line({ of, done }: { of: number; done: number }) {
+  return (
+    <div aria-hidden="true" className="h-1 w-full overflow-hidden rounded-full bg-gray-200">
+      <div className="h-full rounded-full bg-red-600" style={{ width: `${of > 0 ? (done / of) * 100 : 0}%` }} />
     </div>
   )
 }
