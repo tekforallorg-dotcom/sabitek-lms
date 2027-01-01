@@ -185,8 +185,16 @@ export function answer(db, { method, url, headers, body }) {
   } else {
     // Written to the arrays, so it lasts as long as this process.
     if (method === 'POST') {
-      all = [body].flat().map((row) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...clock(row) }))
-      db[table].push(...all)
+      const columns = params.get('on_conflict')?.split(',')
+      const leave = (headers.prefer ?? '').includes('resolution=ignore-duplicates')
+      all = [body].flat().flatMap((row) => {
+        const there = columns && db[table].find((one) => columns.every((column) => one[column] === row[column]))
+        if (there && leave) return []
+        if (there) return [Object.assign(there, clock(row))]
+        const made = { id: randomUUID(), created_at: new Date().toISOString(), ...clock(row) }
+        db[table].push(made)
+        return [made]
+      })
     } else if (method === 'PATCH') {
       all = query(db, table, params, person?.id)
       for (const row of all) Object.assign(row, clock(body))

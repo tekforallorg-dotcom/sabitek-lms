@@ -103,6 +103,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.stubGlobal('window', Object.assign(new EventTarget(), { open: (to: string) => here.went.push(to) }))
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
   vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
     const path = String(input instanceof Request ? input.url : input)
     const method = init.method ?? 'GET'
@@ -187,7 +188,10 @@ describe('when the connection drops', () => {
     await openIt()
     await see(message)
     instead = () => undefined
+    // Each computer of a class at a moment of its own: this one at once.
+    const moment = vi.spyOn(Math, 'random').mockReturnValue(0)
     window.dispatchEvent(new Event('online'))
+    moment.mockRestore()
     await see(content)
   })
 

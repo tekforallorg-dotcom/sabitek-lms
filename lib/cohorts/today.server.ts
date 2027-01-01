@@ -1,3 +1,4 @@
+import { mayGoOnLearning, type CourseFacts } from '@/lib/access/course-open.server'
 import { isLessonLocked } from '@/lib/access/lesson-open'
 import { schoolDay, type ClassToday, type CourseChoice, type PupilToday } from '@/lib/cohorts/today'
 import { readAll } from '@/lib/read-all'
@@ -52,9 +53,10 @@ export async function loadClassToday(cohortId: string, programId: string): Promi
   ])
   if (chosen.error) throw new Error(chosen.error.message)
   const nobody = { courses, today: null, pupils: members.length, opened: 0, finished: 0 }
-  if (!chosen.data) return nobody
+  // (A course taken off the programme since is not the class's any more.)
+  const lessonId = chosen.data?.lesson_id
+  if (!chosen.data || !lessonId || !courses.some((course) => course.lessons.some((lesson) => lesson.id === lessonId))) return nobody
 
-  const lessonId = chosen.data.lesson_id
   const [opens, done] = await Promise.all([
     readAll(() =>
       supabaseAdmin.from('cohort_today_opens').select('id, user_id').eq('cohort_id', cohortId).eq('lesson_id', lessonId).eq('day', day)
@@ -79,7 +81,7 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
   const places = must(
     await supabaseAdmin
       .from('cohort_members')
-      .select('cohort_id, cohorts!inner(name, status)')
+      .select('cohort_id, cohorts!inner(name, status, program_id)')
       .eq('user_id', userId)
       .eq('status', 'active')
   ).filter((place) => place.cohorts.status === 'active')
@@ -93,6 +95,16 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
       .eq('day', schoolDay())
   ).filter((row) => row.courses.status === 'published')
   if (chosen.length === 0) return []
+  const offered = must(
+    await supabaseAdmin
+      .from('program_courses')
+      .select('program_id, course_id')
+      .in('program_id', places.map((place) => place.cohorts.program_id))
+  )
+  const inProgramme = (row: { cohort_id: string; course_id: string }) => {
+    const programId = places.find((place) => place.cohort_id === row.cohort_id)?.cohorts.program_id
+    return offered.some((one) => one.program_id === programId && one.course_id === row.course_id)
+  }
 
   const done = must(
     await supabaseAdmin
@@ -104,7 +116,7 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
   )
   const finished = new Set(done.map((row) => row.lesson_id))
   return Promise.all(
-    chosen.map(async (row) => {
+    chosen.filter(inProgramme).map(async (row) => {
       const state = finished.has(row.lesson_id)
         ? ('done' as const)
         : (await isLessonLocked(userId, row.lesson_id, row.course_id))
@@ -120,6 +132,31 @@ export async function loadPupilToday(userId: string): Promise<PupilToday[]> {
       }
     })
   )
+}
+
+/**
+ * A pupil pressed the card. A new class has not enrolled in the course yet, and
+ * is not sent away to do it: being in the class is what entitles them. Returns
+ * where to go; null when it is not (or no longer) their lesson for today.
+ */
+export async function startToday(userId: string, cohortId: string): Promise<string | null> {
+  const lesson = (await loadPupilToday(userId)).find((one) => one.cohort_id === cohortId)
+  if (!lesson) return null
+  const { data: row, error } = await supabaseAdmin
+    .from('cohort_today')
+    .select('lesson_id, courses!inner(id, status, instructor_id, institution_id, is_free, price)')
+    .eq('cohort_id', cohortId)
+    .single()
+  if (error) throw new Error(error.message)
+  const course = row.courses as CourseFacts
+  if (!(await mayGoOnLearning(userId, course))) return null
+
+  const enrolled = await supabaseAdmin
+    .from('course_enrollments')
+    .upsert({ user_id: userId, course_id: course.id, progress_percentage: 0 }, { onConflict: 'user_id,course_id', ignoreDuplicates: true })
+  if (enrolled.error) throw new Error(enrolled.error.message)
+  if (lesson.state !== 'locked') noteLessonOpened(userId, row.lesson_id)
+  return lesson.href
 }
 
 /** Counts the pupil in the teacher's "opened" figure. A courtesy: never holds up or fails the lesson. */

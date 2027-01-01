@@ -20,6 +20,19 @@ type Reply = Pick<Response, 'ok' | 'status' | 'json'>
 /** A request that has stalled is a lost one. Nobody waits longer than this without a word. */
 export const GIVE_UP_AFTER = 30_000
 
+/** The same limit for anything else a page waits for: a session, a read by the browser. Throws when it runs out. */
+export async function inTime<T>(work: PromiseLike<T>): Promise<T> {
+  let wait: ReturnType<typeof setTimeout> | undefined
+  const tooLong = new Promise<never>((_, reject) => {
+    wait = setTimeout(() => reject(new Error('No answer in time')), GIVE_UP_AFTER)
+  })
+  try {
+    return await Promise.race([work, tooLong])
+  } finally {
+    clearTimeout(wait)
+  }
+}
+
 export async function answerOf<T>(send: (signal: AbortSignal) => Promise<Reply | null>): Promise<Answer<T>> {
   const limit = new AbortController()
   let wait: ReturnType<typeof setTimeout> | undefined

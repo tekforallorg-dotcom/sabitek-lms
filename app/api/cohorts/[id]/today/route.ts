@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { requireUser } from '@/lib/api-auth'
+import { requireActiveUser } from '@/lib/api-auth'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { schoolDay } from '@/lib/cohorts/today'
 import { loadClassToday } from '@/lib/cohorts/today.server'
@@ -12,9 +12,9 @@ type RouteParams = { params: Promise<{ id: string }> }
 const bodySchema = z.object({ lesson_id: z.string().uuid().nullable() })
 
 async function classFor(request: NextRequest, cohortId: string) {
-  const auth = await requireUser(request)
+  const auth = await requireActiveUser(request)
   if ('error' in auth) return auth
-  if (!(await mayInCohort(auth.user.id, cohortId, 'runCohorts'))) {
+  if (!(await mayInCohort(auth.userId, cohortId, 'runCohorts'))) {
     return { error: ApiErrors.forbidden('You do not run this class') }
   }
   const { data: cohort, error } = await supabaseAdmin
@@ -23,7 +23,7 @@ async function classFor(request: NextRequest, cohortId: string) {
     .eq('id', cohortId)
     .single()
   if (error) throw new Error(error.message)
-  return { cohort, userId: auth.user.id }
+  return { cohort, userId: auth.userId }
 }
 
 /** GET: today's lesson of this class, how many have opened and finished it, and what can be chosen. */

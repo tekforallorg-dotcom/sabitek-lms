@@ -58,6 +58,16 @@ beforeEach(async () => {
   await db.exec(MIGRATION)
 }, 60_000)
 
+it('saving a lesson without a change is not a new version', async () => {
+  await run('insert into lessons (id, course_id, title, lesson_order) values ($1, $2, $3, 1)', [LESSON, COURSE, 'One'])
+  const version = async () => String((await run('select updated_at::text v from lessons where id = $1', [LESSON])).rows[0].v)
+  const before = await version()
+  await run('update lessons set title = title, updated_at = now() where id = $1', [LESSON])
+  expect(await version()).toBe(before)
+  await run(`update lessons set title = 'Two', updated_at = now() where id = $1`, [LESSON])
+  expect(await version()).not.toBe(before)
+})
+
 describe('publishing', () => {
   const lesson = (lessonId: string, type = 'text') =>
     run('insert into lessons (id, course_id, title, content_type, lesson_order) values ($1, $2, $3, $4, 10)', [lessonId, COURSE, type === 'quiz' ? 'Week 1: quiz' : 'Cells', type])

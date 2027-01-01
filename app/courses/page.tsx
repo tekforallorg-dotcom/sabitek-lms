@@ -1,4 +1,5 @@
 'use client'
+import { GIVE_UP_AFTER, inTime } from '@/lib/ask-server'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
@@ -74,12 +75,13 @@ export default function CoursesPage() {
     try {
       // Cached catalog route: the public-course portion is shared-cached for
       // 60s server-side, proprietary courses are merged in fresh per user.
-      const { data: { session } } = await supabase.auth.getSession()
+      const { data: { session } } = await inTime(supabase.auth.getSession())
       if (stale()) return
       // The session on hand must be this person's: never ask with another's.
       if (session && session.user.id === forUser) {
         const res = await fetch('/api/catalog', {
           headers: { Authorization: `Bearer ${session.access_token}` },
+          signal: AbortSignal.timeout(GIVE_UP_AFTER),
         })
         if (stale()) return
         if (res.ok) {

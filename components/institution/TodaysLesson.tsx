@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, Loader2 } from 'lucide-react'
 import { authFetch } from '@/lib/auth-fetch'
 import type { ClassToday } from '@/lib/cohorts/today'
@@ -19,15 +19,20 @@ export default function TodaysLesson({ cohortId }: { cohortId: string }) {
   const [lesson, setLesson] = useState('')
   const [saving, setSaving] = useState(false)
 
+  /** Goes up with every save: figures asked for before it are of the old choice. */
+  const saves = useRef(0)
+
   const load = useCallback(async () => {
+    const asked = saves.current
     try {
       const res = await authFetch(`/api/cohorts/${cohortId}/today`)
       const json = await res.json()
       if (!res.ok) throw new Error(json.error)
+      if (asked !== saves.current) return
       setState(json.data ?? json)
       setFailed(false)
     } catch {
-      setFailed(true)
+      if (asked === saves.current) setFailed(true)
     }
   }, [cohortId])
 
@@ -45,6 +50,7 @@ export default function TodaysLesson({ cohortId }: { cohortId: string }) {
 
   const save = async (lesson_id: string | null) => {
     setSaving(true)
+    saves.current++
     try {
       const res = await authFetch(`/api/cohorts/${cohortId}/today`, {
         method: 'PUT',
@@ -53,7 +59,9 @@ export default function TodaysLesson({ cohortId }: { cohortId: string }) {
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json.error)
+      saves.current++
       setState(json.data ?? json)
+      setFailed(false)
       setChoosing(false)
       toast.success(lesson_id ? "It is on your pupils' home screens now" : 'Taken off')
     } catch (error) {

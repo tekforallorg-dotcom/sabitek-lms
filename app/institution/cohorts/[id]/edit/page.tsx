@@ -240,7 +240,7 @@ export default function EditCohortPage() {
     return <SabiPageLoader text="Loading cohort..." />
   }
 
-  if (failed) {
+  if (failed && !cohort) {
     return <ConnectionProblem title="We could not open this cohort." onRetry={fetchCohort} />
   }
 

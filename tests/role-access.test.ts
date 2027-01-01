@@ -129,6 +129,24 @@ describe("a school's people", () => {
     const mine = async (who: string) => (await ask((await route('learner/today')).GET, who)).body.lessons
     expect(await mine('classmate')).toMatchObject([{ cohort_name: 'SS 1A', lesson_title: lesson.title, course_title: 'Our own biology' }])
     expect([await mine('leaver'), await mine('oldsolo')]).toEqual([[], []])
+
+    // A new class has not enrolled yet: the card does it, for who is in the class.
+    const { POST } = await route('learner/today')
+    const start = (who: string) => ask(POST, who, { method: 'POST', body: { cohort_id: COHORT } })
+    const at = (who: string) => db.course_enrollments.filter((row) => row.user_id === people[who].id && row.course_id === own.id).length
+    db.course_enrollments = db.course_enrollments.filter((row) => row.user_id !== people.classmate.id)
+    expect((await start('classmate')).body.href).toMatch(/^\/courses\/.+\/lessons\/.+/)
+    expect((await start('classmate')).status).toBe(200)
+    expect(at('classmate')).toBe(1)
+    expect((await start('oldsolo')).status).toBe(409)
+    expect(at('oldsolo')).toBe(0)
+    expect((await ask(GET, 'facilitator', here)).body.opened).toBe(1)
+
+    // Taken off the programme meanwhile: nobody's lesson any more.
+    const kept = db.program_courses
+    db.program_courses = kept.filter((row) => row.course_id !== own.id)
+    expect([await mine('classmate'), (await start('classmate')).status, (await ask(GET, 'facilitator', here)).body.today]).toEqual([[], 409, null])
+    db.program_courses = kept
     expect((await put('facilitator', null)).body.today).toBeNull()
     expect(await mine('classmate')).toEqual([])
   })

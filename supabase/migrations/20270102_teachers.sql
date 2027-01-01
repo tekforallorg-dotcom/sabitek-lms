@@ -77,7 +77,14 @@ security definer
 set search_path to ''
 as $function$
 begin
-  new.updated_at := clock_timestamp();
+  -- Saved without a change: the version is the same one.
+  new.updated_at := case
+    when (old.title, old.content, old.content_type, old.video_url, old.youtube_url, old.pdf_url, old.powerpoint_url, old.duration_minutes, old.module_id)
+         is distinct from
+         (new.title, new.content, new.content_type, new.video_url, new.youtube_url, new.pdf_url, new.powerpoint_url, new.duration_minutes, new.module_id)
+    then clock_timestamp()
+    else old.updated_at
+  end;
   return new;
 end;
 $function$;
@@ -132,7 +139,9 @@ begin
         from public.modules where course_id = p_course
     ) placed
    where m.id = placed.id;
-  update public.modules set order_index = order_index - 1000000 where course_id = p_course;
+  -- (Not a module added in another tab at this moment: it has its own place.)
+  update public.modules set order_index = order_index - 1000000
+   where course_id = p_course and order_index > 1000000;
   return v_moved;
 end;
 $function$;

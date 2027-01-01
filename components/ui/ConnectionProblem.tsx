@@ -1,10 +1,14 @@
 'use client'
 import { useEffect, useRef } from 'react'
 
+/** A school line that comes back would be lost again under forty pages at once. */
+const SPREAD_MS = 4_000
+
 /**
  * Shown when a page's data did not come, in place of "not found" or "nothing
  * here yet": those are only said when the server has said them (lib/ask-server).
- * It tries again by itself when the browser is back online.
+ * It tries again by itself when the browser is back online, each computer of a
+ * class at a moment of its own.
  */
 export default function ConnectionProblem({
   title = 'We could not open this page.',
@@ -21,9 +25,16 @@ export default function ConnectionProblem({
     retry.current = onRetry
   })
   useEffect(() => {
-    const online = () => retry.current()
+    let wait: ReturnType<typeof setTimeout> | undefined
+    const online = () => {
+      clearTimeout(wait)
+      wait = setTimeout(() => retry.current(), Math.random() * SPREAD_MS)
+    }
     window.addEventListener('online', online)
-    return () => window.removeEventListener('online', online)
+    return () => {
+      clearTimeout(wait)
+      window.removeEventListener('online', online)
+    }
   }, [])
 
   const Heading = inPage ? 'h2' : 'h1'

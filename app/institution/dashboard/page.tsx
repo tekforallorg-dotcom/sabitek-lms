@@ -248,7 +248,9 @@ export default function InstitutionDashboardPage() {
         if (membership.role !== 'institution_admin') return
         await fetchInvites(membership.institution_id, session.access_token)
       }
-      await Promise.all([loadMembers(), loadInvites()])
+      // The page does not wait for the invites: they are a list further down.
+      loadInvites()
+      await loadMembers()
     } catch (err) {
       console.error('Error fetching institution:', err)
       setFailed(true)

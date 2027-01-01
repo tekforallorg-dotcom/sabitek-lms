@@ -37,7 +37,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
-import { askServer } from '@/lib/ask-server'
+import { askServer, inTime } from '@/lib/ask-server'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { checkPublish, mayPublish, publishRefusal, type PublishCheck } from '@/lib/lessons/publish-check'
 import { generateSlug } from '@/lib/utils'
@@ -288,12 +288,9 @@ export default function CourseManagementPage() {
 
   const fetchCourseData = async () => {
     try {
-      const { data: courseData, error: courseError } = await supabase
-        .from('courses')
-        .select('*')
-        .eq('slug', params.slug)
-        .eq('instructor_id', user?.id)
-        .maybeSingle()
+      const { data: courseData, error: courseError } = await inTime(
+        supabase.from('courses').select('*').eq('slug', params.slug).eq('instructor_id', user?.id).maybeSingle()
+      )
 
       if (courseError) throw courseError
       if (!courseData) {
@@ -305,7 +302,7 @@ export default function CourseManagementPage() {
       // Everything is read before anything is shown: a part that did not come
       // must not look like "No lessons yet".
       const [{ data: lessonsData, error: lessonsError }, modulesAnswer] = await Promise.all([
-        supabase.from('lessons').select('*').eq('course_id', courseData.id).order('lesson_order'),
+        inTime(supabase.from('lessons').select('*').eq('course_id', courseData.id).order('lesson_order')),
         askServer<{ modules: Module[] }>(`/api/courses/${courseData.id}/modules`),
       ])
       if (lessonsError) throw lessonsError
@@ -349,6 +346,17 @@ export default function CourseManagementPage() {
     setPublishCheck(check)
     return check
   }
+
+  // Something is missing for publishing: back from the tab where it was put right, look again.
+  const blocked = publishCheck !== null && !mayPublish(publishCheck)
+  useEffect(() => {
+    if (!blocked) return
+    const back = () => {
+      if (document.visibilityState === 'visible') readPublishCheck(lessons)
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [blocked, lessons])
 
   const handleUpdateCourse = async () => {
     if (!course || !courseForm.title || courseForm.description.length > 500) {
@@ -905,7 +913,10 @@ export default function CourseManagementPage() {
     } catch (error) {
       console.error('Error publishing course:', error)
       toast.error('We could not tell if the course was published. Check your connection, then look at the Publish step again.')
-      // It may be saved all the same, when only the answer was lost.
+      // It may be saved all the same, when only the answer was lost: then the
+      // school admin is still to be told.
+      const { data: now } = await supabase.from('courses').select('status').eq('id', course.id).maybeSingle()
+      if (now?.status === 'published' && course.institution_id) toast.success(`It is published. ${await tellAdmins(course.id)}`)
       fetchCourseData()
     } finally {
       setPublishing(false)
@@ -1318,7 +1329,7 @@ export default function CourseManagementPage() {
               {!isPublished && (
                 <Button
                   onClick={confirmPublish}
-                  disabled={publishing || (publishCheck !== null && !mayPublish(publishCheck))}
+                  disabled={publishing || blocked}
                   size="sm"
                   className="ml-1 relative overflow-hidden bg-green-600 hover:bg-green-700 text-white font-medium rounded-full ring-1 ring-green-600/50 transition-all"
                 >
