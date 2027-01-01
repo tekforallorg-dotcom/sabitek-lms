@@ -249,6 +249,12 @@ drop trigger if exists teaching_follows_place on public.institution_members;
 create trigger teaching_follows_place before insert or update or delete on public.institution_members
   for each row execute function public.teaching_follows_place();
 
+-- Instructors who joined between the new code going live and this file being
+-- run: writing the row once lets the trigger do its work.
+update public.institution_members m set role = m.role
+ where m.role::text = 'instructor' and m.status::text = 'active'
+   and exists (select 1 from public.users u where u.id = m.user_id and u.role = 'learner'::public.user_role);
+
 commit;
 
 -- Check afterwards:

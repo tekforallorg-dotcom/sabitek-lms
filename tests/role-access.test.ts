@@ -184,6 +184,31 @@ describe('what the review found', () => {
     expect(place('manager').role).toBe('program_manager')
   })
 
+  it('before an instructor leaves, somebody takes over the courses', async () => {
+    const { PATCH, DELETE } = await route('institutions/[id]/members/[memberId]')
+    const options = { params: { id: SCHOOL, memberId: place('writer').id } }
+    const ours = () => db.courses.filter((course) => course.institution_id === SCHOOL).map((course) => course.instructor_id)
+    const before = ours()
+    // Nobody else teaches here yet: nothing happens, and it says what to do.
+    const alone = await ask(DELETE, 'principal', { ...options, method: 'DELETE', body: {} })
+    expect(alone).toMatchObject({ status: 409, body: { code: 'courses_need_somebody', instructors: [] } })
+    expect(alone.body.error).toContain('Invite another instructor first')
+    // Somebody else does. A learner, or an instructor of another school, cannot be named.
+    place('viewer').role = 'instructor'
+    for (const body of [{ role: 'viewer' }, { role: 'viewer', courses_to: people.classmate.id }, { role: 'viewer', courses_to: people.outsider.id }]) {
+      const answer = await ask(PATCH, 'principal', { ...options, method: 'PATCH', body })
+      expect(answer).toMatchObject({ status: 409, body: { instructors: [{ id: people.viewer.id }], courses: ['Biology, second term', 'Our own biology'] } })
+    }
+    expect([ours(), place('writer').role]).toEqual([before, 'instructor'])
+    expect((await ask(DELETE, 'principal', { ...options, method: 'DELETE', body: { courses_to: people.viewer.id } })).status).toBe(200)
+    expect(new Set(ours())).toEqual(new Set([people.viewer.id]))
+    expect(place('writer')).toBeUndefined()
+    // As it was, for the tests that follow.
+    for (const course of db.courses) if (course.institution_id === SCHOOL) course.instructor_id = people.writer.id
+    place('viewer').role = 'viewer'
+    db.institution_members.push({ id: options.params.memberId, user_id: people.writer.id, institution_id: SCHOOL, role: 'instructor', status: 'active' })
+  })
+
   it('with a place at two schools, the work is where they carry most, and courses go where they teach', async () => {
     const second = { id: 'second-place', user_id: people.manager.id, institution_id: '00000005-0000-4000-8000-000000000003', role: 'viewer', status: 'active', created_at: '2030-01-01T00:00:00Z' }
     db.institution_members.push(second)

@@ -529,7 +529,7 @@ export default function InstitutionDashboardPage() {
         )}
 
         {/* Two-column body: work on the left, guidance on the right */}
-        <div className={`grid gap-6 items-start ${hasMainColumn ? 'lg:grid-cols-[minmax(0,1fr)_330px]' : ''}`}>
+        <div className={`grid grid-cols-[minmax(0,1fr)] gap-6 items-start ${hasMainColumn ? 'lg:grid-cols-[minmax(0,1fr)_330px]' : ''}`}>
           {hasMainColumn && (
           <div className="space-y-6 min-w-0">
             {/* KPI band: one card, four measures */}

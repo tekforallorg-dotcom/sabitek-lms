@@ -66,6 +66,11 @@ export async function POST(
       if (existing.status === 'active' && existing.role === invite.role) {
         return apiSuccess({ joined: true, already_member: true, role: existing.role })
       }
+      // What somebody does is changed by the admin on the team list, where an
+      // instructor's courses are handed over first.
+      if (existing.status === 'active') {
+        return ApiErrors.badRequest('You are already on this team. Ask your school admin to change what you do.')
+      }
       const { data: updated, error: updateError } = await supabaseAdmin
         .from('institution_members')
         .update({ status: 'active', role: invite.role, accepted_at: new Date().toISOString() })
