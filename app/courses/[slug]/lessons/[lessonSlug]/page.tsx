@@ -21,7 +21,7 @@ import { QuizForm, QuizResult } from '@/components/viewer/LessonQuiz'
 import LessonReader from '@/components/viewer/LessonReader'
 import { NextPanel, NextStep, Quiet, StepActions } from '@/components/viewer/NextStep'
 import { MessageBox, Notice, type Message } from '@/components/viewer/parts'
-import { lessonStep, lockedSentence, quizFacts } from '@/components/viewer/steps'
+import { lessonStep, lockedSentence, missingAnswer, quizFacts } from '@/components/viewer/steps'
 import LessonQuestions from '@/components/lessons/LessonQuestions'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { toast } from '@/components/ui/toast'
@@ -654,7 +654,7 @@ export default function LessonViewerPage() {
       (question, index) => selectedAnswers[question.id || `q-${index}`] === undefined
     )
     if (unanswered !== -1) {
-      setQuizMessage({ text: `Question ${unanswered + 1} still needs an answer.`, retry: false })
+      setQuizMessage({ text: missingAnswer(unanswered), retry: false })
       goToQuestion(unanswered)
       return
     }

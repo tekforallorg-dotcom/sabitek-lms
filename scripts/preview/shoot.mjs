@@ -123,6 +123,7 @@ const SHOTS = [
       [`learn-behind-lesson-${size[0]}`, 'behind', size, { path: `/courses/${slugOf('Writing with care').slug}/lessons/${slugOf('Writing with care').lessons[0]}` }],
     ]
   })),
+  ['learn-reading-1024', 'at0', [1024, 768], { path: `${LEARN}/lessons/${LEARN_LESSON(0)}` }],
   ['none-1440', 'none', LAPTOP], ['none-390', 'none', PHONE], ['draft-1440', 'draft', LAPTOP], ['empty-1440', 'empty', LAPTOP], ['blank-1440', 'blank', LAPTOP],
   ['finished-1440', 'finished', LAPTOP, { full: true }], ['big-1440', 'big400', LAPTOP, { full: true }], ['asked-1440', 'questions', LAPTOP], ['closed-1440', 'unpublished', LAPTOP],
   ['failing-1440', 'failing', LAPTOP], ['halfway-1440', 'halfway', LAPTOP, { full: true }], ['halfway-other-1440', 'halfway', LAPTOP, { full: true, steps: [`(() => { const s = document.querySelector('#pupils').parentElement.querySelector('select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, [...s.options].find((o) => o.text === 'Basic science').value); s.dispatchEvent(new Event('change', { bubbles: true })) })()`], settle: 2500 }], ['home-320', 'class45', [320, 700], { full: true }], ['home-1024-list', 'class45', [1024, 768], { full: true }], ['suspended-1440', 'suspended', LAPTOP],

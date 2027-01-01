@@ -282,6 +282,9 @@ describe('handing in the quiz', () => {
     await press('Submit answers', main())
     expect(main().querySelector('[role=alert]')!.textContent).toBe('Question 2 still needs an answer.')
     expect(document.activeElement).toBe(main().querySelector('[data-question="1"] input'))
+    // The line at the end is out of sight from there, so the question says it too.
+    expect(main().querySelector('[data-question="1"]')!.textContent).toContain('This question still needs an answer.')
+    expect(main().querySelector('[data-question="0"]')!.textContent).not.toContain('needs an answer')
     expect(grades()).toHaveLength(0)
   })
 

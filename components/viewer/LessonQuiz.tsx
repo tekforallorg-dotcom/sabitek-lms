@@ -2,7 +2,7 @@
 import { Check, X } from 'lucide-react'
 import { inside, quietLink, wideButton } from './parts'
 import { Quiet, sentenceClass } from './NextStep'
-import { quizFacts, resultSentence } from './steps'
+import { missingAnswer, quizFacts, resultSentence } from './steps'
 
 export interface ShownQuiz {
   title?: string | null
@@ -31,11 +31,13 @@ const idOf = (question: { id: string }, index: number) => question.id || `q-${in
 const ROW = 'flex min-h-12 items-start gap-3 rounded-lg border px-4 py-3 text-base text-gray-900'
 
 /** The questions with their choices. The whole row of a choice can be pressed. */
-export function QuizQuestions({ questions, chosen, onChoose, disabled }: {
+export function QuizQuestions({ questions, chosen, onChoose, disabled, missing }: {
   questions: ShownQuiz['questions']
   chosen: Record<string, number>
   onChoose: (questionId: string, option: number) => void
   disabled?: boolean
+  /** The question somebody was taken back to, because it has no answer yet. */
+  missing?: number
 }) {
   return (
     <div className="space-y-10">
@@ -44,6 +46,7 @@ export function QuizQuestions({ questions, chosen, onChoose, disabled }: {
         return (
           <fieldset key={id} data-question={index} disabled={disabled} className="min-w-0 scroll-mt-24">
             <legend className="mb-4 break-words text-lg font-medium text-gray-900">{index + 1}. {question.question}</legend>
+            {missing === index && <p className="mb-3 text-base font-medium text-red-700">This question still needs an answer.</p>}
             <div className="space-y-2">
               {(question.options ?? []).map((option, at) => (
                 <label key={at} className={`${ROW} cursor-pointer transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-red-600 ${chosen[id] === at ? 'border-red-600 bg-red-50' : 'border-gray-300 hover:bg-gray-50'}`}>
@@ -75,13 +78,14 @@ export function QuizForm({ quiz, attempts, chosen, onChoose, message, sending, o
   onSubmit: () => void
   onCancel: () => void
 }) {
+  const missing = quiz.questions.findIndex((_, index) => message?.text === missingAnswer(index))
   const answered = quiz.questions.filter((question, index) => chosen[idOf(question, index)] !== undefined).length
   return (
     <div className={inside}>
       <h2 tabIndex={-1} className={`${sentenceClass} scroll-mt-24`}>{quiz.title || 'Quiz'}</h2>
       {quiz.description && <p className="mt-3 break-words text-lg text-gray-600">{quiz.description}</p>}
       <p className="mt-3 text-pretty text-lg text-gray-600">{quizFacts(quiz, attempts)}</p>
-      <div className="mt-8"><QuizQuestions questions={quiz.questions} chosen={chosen} onChoose={onChoose} disabled={sending} /></div>
+      <div className="mt-8"><QuizQuestions questions={quiz.questions} chosen={chosen} onChoose={onChoose} disabled={sending} missing={missing} /></div>
       <div className="mt-8 border-t border-gray-200 pt-6">
         {message && <p role="alert" className="mb-4 text-pretty break-words text-base font-medium text-red-700">{message.text}</p>}
         <p role="status" className="sr-only">{sending ? 'Saving your answers…' : ''}</p>

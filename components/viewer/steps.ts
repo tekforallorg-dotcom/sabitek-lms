@@ -128,3 +128,5 @@ export function resultSentence({ passed, correctAnswers, totalQuestions }: { pas
     ? `You passed with ${correctAnswers} of ${totalQuestions} right.`
     : `You got ${correctAnswers} of ${totalQuestions} right. You need ${neededToPass(totalQuestions, passPercentage)} to pass.`
 }
+
+export const missingAnswer = (index: number) => `Question ${index + 1} still needs an answer.`
