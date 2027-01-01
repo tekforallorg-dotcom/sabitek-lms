@@ -23,6 +23,98 @@ export type Database = {
   }
   public: {
     Tables: {
+      adaptive_answers: {
+        Row: {
+          answer: Json
+          created_at: string
+          key: string
+        }
+        Insert: {
+          answer: Json
+          created_at?: string
+          key: string
+        }
+        Update: {
+          answer?: Json
+          created_at?: string
+          key?: string
+        }
+        Relationships: []
+      }
+      adaptive_defaults: {
+        Row: {
+          institution_id: string
+          preference: Json
+          role: string
+          screen: string
+          set_by: string | null
+          updated_at: string
+        }
+        Insert: {
+          institution_id: string
+          preference: Json
+          role: string
+          screen: string
+          set_by?: string | null
+          updated_at?: string
+        }
+        Update: {
+          institution_id?: string
+          preference?: Json
+          role?: string
+          screen?: string
+          set_by?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "adaptive_defaults_institution_id_fkey"
+            columns: ["institution_id"]
+            isOneToOne: false
+            referencedRelation: "institutions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "adaptive_defaults_set_by_fkey"
+            columns: ["set_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      adaptive_preferences: {
+        Row: {
+          preference: Json
+          role: string
+          screen: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          preference: Json
+          role: string
+          screen: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          preference?: Json
+          role?: string
+          screen?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "adaptive_preferences_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       advisor_ai_cache: {
         Row: {
           created_at: string | null

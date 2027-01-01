@@ -27,6 +27,8 @@ export const DAILY_CALL_LIMITS: Record<string, { learner: number; instructor: nu
   lesson_qa: { learner: 40, instructor: 40 },
   // Summaries are cached per lesson; this only counts fresh generations.
   lesson_summary: { learner: 20, instructor: 60 },
+  // A wish about a page that neither the rules nor a saved answer understood.
+  page_wish: { learner: 10, instructor: 20 },
 }
 
 /** Tokens (input + output) per user per day, across every feature. */
