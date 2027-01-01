@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { catalogueFor } from '@/lib/access/catalogue.server'
 
 
 const supabase = supabaseAdmin
@@ -41,24 +42,10 @@ export async function GET(request: NextRequest) {
 
     console.log('Keywords for matching:', keywords)
 
-    // Get all published courses
-    const { data: courses, error: coursesError } = await supabase
-      .from('courses')
-      .select('id, slug, title, description, thumbnail_url, instructor_id, created_at')
-      .eq('status', 'published')
-      .order('created_at', { ascending: false })
-      .limit(100)
+    // Only what this person is shown anywhere else.
+    const courses = (await catalogueFor(userId)).courses.slice(0, 100)
 
-    if (coursesError) {
-      console.error('Courses query error:', coursesError)
-      return NextResponse.json({ 
-        success: true,
-        recommendations: [],
-        message: 'Could not fetch courses'
-      })
-    }
-
-    if (!courses || courses.length === 0) {
+    if (courses.length === 0) {
       return NextResponse.json({ 
         success: true,
         recommendations: [],

@@ -5,6 +5,7 @@ import { validateBody } from '@/lib/validations'
 import { institutionApplicationSchema } from '@/lib/validations/institution-application'
 import { isFlagEnabled } from '@/lib/feature-flags'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 
 
 /**
@@ -100,12 +101,11 @@ export async function GET(request: NextRequest) {
     // Check super admin
     const { data: profile } = await supabaseAdmin
       .from('users')
-      .select('is_super_admin, platform_role')
+      .select('is_super_admin, status')
       .eq('id', user.id)
       .maybeSingle()
 
-    const profileRow = profile as { is_super_admin: boolean; platform_role: string | null } | null
-    if (!profileRow?.is_super_admin && !profileRow?.platform_role) {
+    if (!isPlatformAdmin(profile)) {
       return ApiErrors.forbidden('Only platform admins can view applications.')
     }
 

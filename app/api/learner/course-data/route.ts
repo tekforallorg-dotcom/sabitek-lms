@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { maySeeCourse } from '@/lib/access/course-open.server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
@@ -55,24 +56,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
-    // Unpublished courses stay hidden unless the viewer owns them / is admin.
-    if (course.status !== 'published') {
-      let allowed = false
-      if (userId) {
-        if (course.instructor_id === userId) {
-          allowed = true
-        } else {
-          const { data: me } = await supabaseAdmin
-            .from('users')
-            .select('is_super_admin')
-            .eq('id', userId)
-            .single()
-          allowed = !!me?.is_super_admin
-        }
-      }
-      if (!allowed) {
-        return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
-      }
+    if (!(await maySeeCourse(userId, course))) {
+      return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 
     // Lessons + modules are needed for everyone (curriculum preview included).

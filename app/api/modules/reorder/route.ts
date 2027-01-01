@@ -3,6 +3,7 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { reorderModulesSchema } from '@/lib/validations/module'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 
 
 async function canManageCourse(userId: string, courseId: string): Promise<boolean> {
@@ -17,11 +18,11 @@ async function canManageCourse(userId: string, courseId: string): Promise<boolea
 
   const { data: userProfile } = await supabaseAdmin
     .from('users')
-    .select('is_super_admin, platform_role')
+    .select('is_super_admin, status')
     .eq('id', userId)
     .single()
 
-  return !!(userProfile?.is_super_admin || userProfile?.platform_role)
+  return isPlatformAdmin(userProfile)
 }
 
 /**

@@ -47,7 +47,7 @@ const builderSteps = [
 
 export default function CreateCoursePage() {
   const router = useRouter()
-  const { user, userProfile, loading } = useAuth()
+  const { user, loading } = useAuth()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [coverImageUrl, setCoverImageUrl] = useState('')
@@ -75,10 +75,8 @@ export default function CreateCoursePage() {
     if (!loading && !user) {
       router.push('/auth/login')
     }
-    if (!loading && userProfile && userProfile.role !== 'instructor') {
-      router.push('/dashboard')
-    }
-  }, [user, userProfile, loading, router])
+    // Who may be here is decided by the guard around the instructor's pages.
+  }, [user, loading, router])
 
   const onSubmit = async (data: CourseInput) => {
     console.log('Form submitted with data:', data)
@@ -111,21 +109,17 @@ export default function CreateCoursePage() {
       // Institution instructors author PROPRIETARY courses: stamp the
       // owning institution so tenancy rules scope visibility to its
       // members and cohorts. Independent instructors stay public (null).
-      let institutionId: string | null = null
-      try {
-        const { data: { session } } = await supabase.auth.getSession()
-        if (session) {
-          const memberRes = await fetch('/api/institutions/my-membership', {
-            headers: { Authorization: `Bearer ${session.access_token}` },
-          })
-          if (memberRes.ok) {
-            const membership = await memberRes.json()
-            institutionId = membership?.institution_id || null
-          }
-        }
-      } catch {
-        // No membership -> public course
+      const { data: { session } } = await supabase.auth.getSession()
+      const memberRes = await fetch('/api/institutions/my-membership?for=teaching', {
+        headers: { Authorization: `Bearer ${session?.access_token}` },
+      })
+      // 404: not at a school. Anything else is not an answer, and a school's
+      // course must not be made public because the connection dropped.
+      if (!memberRes.ok && memberRes.status !== 404) {
+        setError('We could not check your school. Check your internet connection, then try again.')
+        return
       }
+      const institutionId: string | null = memberRes.ok ? (await memberRes.json()).institution_id : null
 
       // Create the course
       const { data: newCourse, error: insertError } = await supabase
@@ -169,7 +163,7 @@ export default function CreateCoursePage() {
     )
   }
 
-  if (!user || userProfile?.role !== 'instructor') {
+  if (!user) {
     return null
   }
 

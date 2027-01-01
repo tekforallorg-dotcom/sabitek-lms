@@ -5,6 +5,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { rateLimit, RATE_LIMIT_STANDARD } from '@/lib/rate-limit'
 import { generateInviteToken } from '@/lib/crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 import { toJson } from '@/lib/db-json'
 
 
@@ -50,11 +51,11 @@ async function checkCohortAccess(
   // 2. Platform admin bypass
   const { data: userProfile } = await supabaseAdmin
     .from('users')
-    .select('is_super_admin, platform_role')
+    .select('is_super_admin, status')
     .eq('id', userId)
     .single()
 
-  if (userProfile?.is_super_admin || userProfile?.platform_role) {
+  if (isPlatformAdmin(userProfile)) {
     return {
       allowed: true,
       cohort: { id: cohort.id, program_id: cohort.program_id, institution_id: institutionId },

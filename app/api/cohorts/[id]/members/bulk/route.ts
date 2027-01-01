@@ -3,6 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { staffMay } from '@/lib/permissions'
 
 
 const bulkInviteSchema = z.object({
@@ -72,7 +73,7 @@ export async function POST(
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager', 'facilitator'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'runCohorts')) {
       return ApiErrors.forbidden('Not authorized to invite members')
     }
 

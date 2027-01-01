@@ -3,6 +3,8 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { createCohortSchema, cohortQuerySchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
+import { staffMay } from '@/lib/permissions'
 
 
 /**
@@ -62,7 +64,7 @@ export async function GET(request: NextRequest) {
         .eq('status', 'active')
         .single()
 
-      if (!membership) {
+      if (!staffMay(membership?.role, 'runCohorts')) {
         return ApiErrors.forbidden('Not a member of this institution')
       }
 
@@ -74,6 +76,7 @@ export async function GET(request: NextRequest) {
         .select('institution_id')
         .eq('user_id', user.id)
         .eq('status', 'active')
+        .in('role', ['institution_admin', 'program_manager', 'facilitator'])
 
       if (!memberships || memberships.length === 0) {
         return apiSuccess({ cohorts: [], total: 0, page, limit })
@@ -171,8 +174,11 @@ export async function POST(request: NextRequest) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'manageCohorts')) {
       return ApiErrors.forbidden('Not authorized to create cohorts')
+    }
+    if (!(await isSchoolOpen(program.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     // Generate slug

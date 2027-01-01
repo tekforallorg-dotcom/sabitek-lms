@@ -242,7 +242,7 @@ describe('a locked lesson stays locked on the server', () => {
       'app/api/learner/lesson-data/route.ts',
       'app/api/learner/course-data/route.ts',
       'app/api/learner/resume/route.ts',
-      'app/api/catalog/route.ts',
+      'lib/access/catalogue.server.ts',
       'app/api/certificates/issue/route.ts',
     ]) {
       const route = read(path)
@@ -263,10 +263,10 @@ describe('team membership', () => {
     expect(get).toMatch(
       /const managesTeam =\s*membership\?\.status === 'active' &&\s*\(membership\.role === 'institution_admin' \|\| membership\.role === 'program_manager'\)/
     )
-    expect(get).toMatch(/if \(!managesTeam && !isPlatformAdmin\) \{\s*return ApiErrors\.forbidden\(/)
+    expect(get).toMatch(/if \(!managesTeam && !isAdmin\) \{\s*return ApiErrors\.forbidden\(/)
     expect(get).not.toContain('isMember')
     // Refused before the list is read.
-    expect(get.indexOf('if (!managesTeam && !isPlatformAdmin)')).toBeLessThan(get.indexOf("select('*, user:users!user_id"))
+    expect(get.indexOf('if (!managesTeam && !isAdmin)')).toBeLessThan(get.indexOf("select('*, user:users!user_id"))
   })
 
   it('the dashboard only asks for the list in those two roles', () => {
@@ -279,14 +279,18 @@ describe('team membership', () => {
   it('inviting someone does not change their account', () => {
     expect(post).not.toMatch(/\.from\('users'\)\s*\.update\(/)
     expect(post).not.toContain("role: 'instructor'")
-    // Accepting the invite is what promotes them.
-    const accept = read('app/api/join/team/[token]/accept/route.ts')
-    expect(accept).toMatch(/if \(invite\.role === 'instructor'\) \{\s*await supabaseAdmin\s*\.from\('users'\)\s*\.update\(\{ role: 'instructor' \}\)/)
+    // Taking up the place is what promotes them, in the database and in the same
+    // step, so that it can be undone with the place. No route does it by itself.
+    expect(read('supabase/migrations/20270101_role_access.sql')).toContain("teaches := new.role::text = 'instructor' and new.status::text = 'active'")
+    for (const path of ['accept', 'register']) {
+      expect(read(`app/api/join/team/[token]/${path}/route.ts`)).not.toContain("role: 'instructor'")
+    }
   })
 
   it("a cohort member who is not staff does not get classmates' rows, names or email addresses", () => {
     const cohort = read('app/api/cohorts/[id]/route.ts')
-    expect(cohort).toContain('.filter((m) => membership || m.user_id === user.id)')
+    expect(cohort).toContain('.filter((m) => runsIt || m.user_id === user.id)')
+    expect(cohort).toContain("const runsIt = staffMay(membership?.role, 'runCohorts')")
     // `membership` is the caller's active staff membership of the institution.
     expect(cohort).toMatch(/const \{ data: membership \} = await supabaseAdmin\s*\.from\('institution_members'\)/)
   })

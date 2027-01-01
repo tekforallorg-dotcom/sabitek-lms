@@ -3,6 +3,8 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
+import { staffMay } from '@/lib/permissions'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
 import { isPlace, placeFigures } from '@/lib/cohorts/places'
 import { readAll } from '@/lib/read-all'
@@ -66,9 +68,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       .select('id')
       .eq('cohort_id', id)
       .eq('user_id', user.id)
-      .single()
+      // Somebody taken off the class is not in it.
+      .in('status', ['active', 'completed', 'invited', 'pending_approval'])
+      .maybeSingle()
 
-    if (!membership && !userMembership) {
+    const runsIt = staffMay(membership?.role, 'runCohorts')
+    if (!runsIt && !userMembership) {
       return ApiErrors.forbidden('Not authorized to view this cohort')
     }
 
@@ -103,7 +108,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     // The class list is for the organisation's staff. A learner gets their own
     // row; the figures below are of the whole class for both.
-    const shown = (members || []).filter((m) => membership || m.user_id === user.id)
+    const shown = (members || []).filter((m) => runsIt || m.user_id === user.id)
     const { data: users } = shown.length > 0
       ? await supabaseAdmin
           .from('users')
@@ -130,8 +135,13 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           : 0,
     }
 
+    // The code opens the class to whoever has it: for those who run it.
+    const { access_code, ...withoutCode } = cohort
     return apiSuccess({
-      ...cohort,
+      ...withoutCode,
+      ...(runsIt && { access_code }),
+      can_run: runsIt,
+      can_manage: staffMay(membership?.role, 'manageCohorts'),
       cohort_members: shown.map((m) => ({ ...m, user: usersMap.get(m.user_id) || null })),
       stats,
     })
@@ -183,8 +193,11 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager', 'facilitator'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'manageCohorts')) {
       return ApiErrors.forbidden('Not authorized to update this cohort')
+    }
+    if (!(await isSchoolOpen(existingCohort.program.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     const body = await request.json()
@@ -269,7 +282,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'manageCohorts')) {
       return ApiErrors.forbidden('Not authorized to delete this cohort')
     }
 

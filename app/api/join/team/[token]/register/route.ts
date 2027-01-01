@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { STAFF_HOME } from '@/lib/permissions'
 
 
 /**
@@ -81,12 +82,13 @@ export async function POST(
     }
     const userId = created.user.id
 
-    // The profile row may be created by trigger; make sure name/role are right.
-    const platformRole = invite.role === 'instructor' ? 'instructor' : 'learner'
+    // The profile row may be created by trigger; make sure the name is right. A
+    // place as an instructor opens the instructor's area by itself, in the
+    // database, which also remembers that this is where it came from.
     await supabaseAdmin
       .from('users')
       .upsert(
-        { id: userId, email, full_name: fullName, role: platformRole },
+        { id: userId, email, full_name: fullName, role: 'learner' },
         { onConflict: 'id' }
       )
 
@@ -133,12 +135,7 @@ export async function POST(
       email,
       role: invite.role,
       institution_name: institution?.name || 'Institution',
-      next_route:
-        invite.role === 'instructor'
-          ? '/instructor'
-          : invite.role === 'viewer'
-          ? '/institution/reports'
-          : '/institution/dashboard',
+      next_route: STAFF_HOME[invite.role],
     })
   } catch (error) {
     console.error('Team invite register error:', error)

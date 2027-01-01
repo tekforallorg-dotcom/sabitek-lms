@@ -75,6 +75,14 @@ const SHOTS = [
     `(async () => { const t = document.querySelector('textarea'); await fetch('${DB}/rest/v1/lesson_questions?id=eq.' + t.id.slice(6), { method: 'PATCH', body: JSON.stringify({ answer: 'Theirs.', answered_at: 'now' }) }); t.focus() })()`,
     type('What I wrote myself.'), press('Send answer'), press('Answered'), `new Promise((r) => setTimeout(r, 1500))`,
     `(() => { for (const words of ['Theirs.', 'What I wrote myself.']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }],
+  // A school admin takes an instructor off the team, and the courses are handed over first.
+  ...[LAPTOP, PHONE].map((size) => [`team-${size[0]}`, 'principal', size, { path: '/institution/dashboard', full: true, steps: [
+    `(async () => { const people = await (await fetch('${DB}/preview/people')).json(); await fetch('${DB}/rest/v1/institution_members?user_id=eq.' + people.viewer.id, { method: 'PATCH', body: JSON.stringify({ role: 'instructor' }) }); location.reload() })()`,
+    `new Promise((r) => setTimeout(r, 5000))`,
+    `(() => { const row = [...document.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'What Writer Ade does'); [...row.parentElement.querySelectorAll('button')].find((b) => b.textContent === 'Remove').click() })()`,
+    `[...document.querySelectorAll('[role=alertdialog] button')].find((b) => b.textContent === 'Remove').click()`,
+    `new Promise((r) => setTimeout(r, 2500))`,
+    `(() => { for (const words of ['Choose who looks after their courses now.', 'Our own biology', 'Viewer Ade']) if (!document.body.innerText.includes(words)) throw new Error('missing: ' + words) })()`] }]),
   ['questions-sent-1440', 'sending', LAPTOP, { path: '/instructor/questions', steps: [`document.querySelector('textarea').focus()`, type('Yes. A half is one of two equal pieces, and a third is one of three.'), press('Send answer')], settle: 2000 }],
 ]
 

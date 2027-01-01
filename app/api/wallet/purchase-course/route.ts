@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { formatNaira } from '@/lib/wallet'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { maySeeCourse } from '@/lib/access/course-open.server'
 import { requireUser } from '@/lib/api-auth'
 
 // Keep in step with FREE_TRIAL_BALANCE_KOBO in lib/wallet/index.ts: buying a
@@ -36,6 +37,16 @@ export async function POST(request: NextRequest) {
         { error: 'Course ID is required' },
         { status: 400 }
       )
+    }
+
+    // The purchase itself only looks at the price and the balance.
+    const { data: course } = await supabaseAdmin
+      .from('courses')
+      .select('id, status, instructor_id, institution_id, is_free, price')
+      .eq('id', courseId)
+      .maybeSingle()
+    if (!course || course.status !== 'published' || !(await maySeeCourse(auth.user.id, course))) {
+      return NextResponse.json({ error: 'Course not found' }, { status: 404 })
     }
 
     const { data, error } = await supabaseAdmin.rpc('wallet_purchase_course', {

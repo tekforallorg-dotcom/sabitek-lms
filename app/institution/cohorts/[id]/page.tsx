@@ -5,6 +5,7 @@ import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import QrStudio from '@/components/qr/QrStudio'
 import { useAuth } from '@/hooks/useAuth'
+import { DashboardCrumb, useStaffMay } from '@/components/auth/StaffRole'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
@@ -184,6 +185,7 @@ function parseEmailsFromCSV(text: string): string[] {
 /* ── Page ── */
 
 function CohortDetailPageContent() {
+  const canManage = useStaffMay()('manageCohorts')
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const params = useParams()
@@ -813,7 +815,7 @@ function CohortDetailPageContent() {
               <span className="font-medium text-gray-900">Cohort Details</span>
             </div>
             <div className="hidden sm:flex items-center gap-2 text-sm text-gray-500">
-              <Link href="/institution/dashboard" className="hover:text-red-600 transition-colors">Dashboard</Link>
+              <DashboardCrumb>Dashboard</DashboardCrumb>
               <ChevronRight className="w-3.5 h-3.5" />
               <Link href="/institution/cohorts" className="hover:text-red-600 transition-colors">Cohorts</Link>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -848,11 +850,13 @@ function CohortDetailPageContent() {
                 </Link>
               </div>
             </div>
+            {canManage && (
             <Link href={`/institution/cohorts/${cohort.id}/edit`}>
               <Button variant="outline" className={secondaryBtn}>
                 <Edit className="w-4 h-4 mr-2" />Edit Cohort
               </Button>
             </Link>
+            )}
           </div>
         </div>
       </div>
@@ -1252,6 +1256,7 @@ function CohortDetailPageContent() {
               {/* ── LINK SUB-TAB ── */}
               {inviteTab === 'link' && (
                 <div className="p-5 sm:p-6 space-y-5">
+                  {canManage && (
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
                     <div>
                       <h3 className="text-sm font-medium text-gray-900">Generate a new invite link</h3>
@@ -1261,6 +1266,7 @@ function CohortDetailPageContent() {
                       {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating...</> : <><Zap className="w-4 h-4 mr-2" />Generate Link</>}
                     </Button>
                   </div>
+                  )}
                   {generateError && (
                     <div className="text-sm text-red-700 bg-red-50 border border-gray-200 rounded-xl p-3 flex items-start gap-2">
                       <AlertCircle className="w-4 h-4 flex-shrink-0 mt-1" /><span>{generateError}</span>
@@ -1307,9 +1313,11 @@ function CohortDetailPageContent() {
                                   <Button size="sm" variant="outline" onClick={() => handleCopyInvite(inv)} className={`h-8 text-xs ${secondaryBtn}`}>
                                     {isCopied ? <><CheckCircle className="w-3.5 h-3.5 mr-2 text-green-600" />Copied</> : <><Copy className="w-3.5 h-3.5 mr-2" />Copy</>}
                                   </Button>
+                                  {canManage && (
                                   <Button size="sm" variant="outline" onClick={() => handleRevokeInvite(inv.id)} disabled={isRevoking} className="h-8 text-xs font-medium rounded-full text-red-700 border-gray-200 bg-white hover:bg-red-50 shadow-sm">
                                     {isRevoking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <><Trash2 className="w-3.5 h-3.5 mr-2" />Revoke</>}
                                   </Button>
+                                  )}
                                 </div>
                               </div>
                             </div>

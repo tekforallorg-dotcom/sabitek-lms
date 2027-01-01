@@ -4,6 +4,7 @@ import { createInstitutionSchema, institutionQuerySchema } from '@/lib/validatio
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { getDefaultPacks, type InstitutionVerticalType } from '@/lib/vertical-packs'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 import { INSTITUTION_PRIVATE_FIELDS } from '@/lib/institutions/private-fields'
 import { toJson } from '@/lib/db-json'
 
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
 
     const token = extractBearerToken(request.headers.get('authorization'))
     let userId: string | null = null
-    let isPlatformAdmin = false
+    let isAdmin = false
 
     if (token) {
       const { data: { user } } = await supabaseAdmin.auth.getUser(token)
@@ -33,10 +34,10 @@ export async function GET(request: NextRequest) {
         userId = user.id
         const { data: userProfile } = await supabaseAdmin
           .from('users')
-          .select('is_super_admin, platform_role')
+          .select('is_super_admin, status')
           .eq('id', user.id)
           .single()
-        isPlatformAdmin = userProfile?.is_super_admin || !!userProfile?.platform_role
+        isAdmin = isPlatformAdmin(userProfile)
       }
     }
 
@@ -44,7 +45,7 @@ export async function GET(request: NextRequest) {
       .from('institutions')
       .select('*, creator:users!created_by(id, full_name, email)', { count: 'exact' })
 
-    if (isPlatformAdmin) {
+    if (isAdmin) {
       if (status) query = query.eq('status', status)
     } else if (userId) {
       query = query.or(`status.eq.approved,created_by.eq.${userId}`)
@@ -71,7 +72,7 @@ export async function GET(request: NextRequest) {
     // allowed email domains are for the institution's creator and platform
     // admins. Everyone else, signed in or not, gets the public profile.
     const visible = (institutions || []).map((inst) => {
-      if (isPlatformAdmin || (userId && inst.created_by === userId)) return inst
+      if (isAdmin || (userId && inst.created_by === userId)) return inst
       const publicProfile: Record<string, unknown> = { ...inst }
       for (const field of INSTITUTION_PRIVATE_FIELDS) delete publicProfile[field]
       return publicProfile

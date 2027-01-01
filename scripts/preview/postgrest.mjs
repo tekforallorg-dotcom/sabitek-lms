@@ -12,6 +12,8 @@ const ONE = {
   users: { table: 'users', key: 'user_id' }, lessons: { table: 'lessons', key: 'lesson_id' },
   courses: { table: 'courses', key: 'course_id' }, institution: { table: 'institutions', key: 'institution_id' },
   institutions: { table: 'institutions', key: 'institution_id' },
+  programs: { table: 'programs', key: 'program_id' }, program: { table: 'programs', key: 'program_id' },
+  cohorts: { table: 'cohorts', key: 'cohort_id' }, user: { table: 'users', key: 'user_id' }, instructor: { table: 'users', key: 'instructor_id' },
 }
 
 /** "alias:table!hint!inner(columns)" */
@@ -56,13 +58,17 @@ function project(db, table, row, select) {
       else out[item] = row[item] ?? null
       continue
     }
-    const [, alias, name, , inner] = embed
-    if (inner === 'count') {
+    const [, alias, name, hints, inner] = embed
+    // "users!courses_instructor_id_fkey": the column the link goes by.
+    const column = hints.match(new RegExp(`!${table}_(\\w+)_fkey`))?.[1]
+    if (table === 'courses' && ['lessons', 'program_courses'].includes(name) && inner !== 'count') {
+      out[alias ?? name] = db[name].filter((other) => other.course_id === row.id).map((other) => project(db, name, other, inner))
+    } else if (inner === 'count') {
       const key = `${table.replace(/s$/, '')}_id`
       out[alias ?? name] = [{ count: db[name].filter((other) => other[key] === row.id).length }]
     } else {
       const { table: target, key } = ONE[name]
-      const found = db[target].find((other) => other.id === row[key])
+      const found = db[target].find((other) => other.id === row[column ?? key])
       out[alias ?? name] = found ? project(db, target, found, inner) : null
     }
   }

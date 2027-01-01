@@ -4,6 +4,8 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { createProgramSchema, programQuerySchema } from '@/lib/validations/program'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
+import { staffMay } from '@/lib/permissions'
 
 
 /**
@@ -56,7 +58,7 @@ export async function GET(request: NextRequest) {
         .eq('status', 'active')
         .single()
 
-      if (!membership) {
+      if (!staffMay(membership?.role, 'seePrograms')) {
         return ApiErrors.forbidden('Not a member of this institution')
       }
 
@@ -68,6 +70,7 @@ export async function GET(request: NextRequest) {
         .select('institution_id')
         .eq('user_id', user.id)
         .eq('status', 'active')
+        .in('role', ['institution_admin', 'program_manager', 'facilitator'])
 
       if (!memberships || memberships.length === 0) {
         return apiSuccess({
@@ -156,8 +159,11 @@ export async function POST(request: NextRequest) {
       .eq('status', 'active')
       .single()
 
-    if (!membership || !['institution_admin', 'program_manager'].includes(membership.role)) {
+    if (!staffMay(membership?.role, 'managePrograms')) {
       return ApiErrors.forbidden('Not authorized to create programs in this institution')
+    }
+    if (!(await isSchoolOpen(validatedData.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     // Generate slug

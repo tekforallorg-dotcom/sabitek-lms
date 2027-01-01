@@ -3,6 +3,7 @@ import { validateBody, extractBearerToken } from '@/lib/validations'
 import { inviteMemberSchema } from '@/lib/validations/institution'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 
 
 export async function GET(
@@ -27,11 +28,11 @@ export async function GET(
 
     const { data: userProfile } = await supabaseAdmin
       .from('users')
-      .select('is_super_admin, platform_role')
+      .select('is_super_admin, status')
       .eq('id', user.id)
       .single()
 
-    const isPlatformAdmin = userProfile?.is_super_admin || !!userProfile?.platform_role
+    const isAdmin = isPlatformAdmin(userProfile)
     // The list carries every member's name and email address. It is for the
     // people who manage the team (the same roles the database rule on this
     // table allows), not for every instructor or viewer who belongs to it.
@@ -39,7 +40,7 @@ export async function GET(
       membership?.status === 'active' &&
       (membership.role === 'institution_admin' || membership.role === 'program_manager')
 
-    if (!managesTeam && !isPlatformAdmin) {
+    if (!managesTeam && !isAdmin) {
       return ApiErrors.forbidden('Only institution admins and program managers can see the team')
     }
 

@@ -91,8 +91,12 @@ export async function POST(
     }
 
     // ── 3. Validate cohort is joinable ──
-    if (cohort.status === 'closed' || cohort.status === 'archived') {
-      return ApiErrors.badRequest('This cohort is no longer accepting members')
+    if (cohort.status !== 'active') {
+      return ApiErrors.badRequest(
+        cohort.status === 'draft'
+          ? 'This class is not open yet. Ask your teacher to open it.'
+          : 'This class has closed. Ask your teacher for a new link.'
+      )
     }
 
     // ── 4. Idempotency check: already a member? ──

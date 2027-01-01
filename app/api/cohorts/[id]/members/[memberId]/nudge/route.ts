@@ -20,7 +20,7 @@ export async function POST(
     const institutionId = (cohort as any).programs?.institution_id
     if (!institutionId) return NextResponse.json({ error: 'Cohort has no institution' }, { status: 400 })
 
-    const auth = await requireInstitutionAdmin(request, institutionId)
+    const auth = await requireInstitutionAdmin(request, institutionId, ['institution_admin', 'program_manager', 'facilitator'])
     if ('error' in auth) return auth.error
 
     const { data: member } = await supabaseAdmin

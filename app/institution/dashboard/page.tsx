@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import TeamMemberActions from '@/components/institution/TeamMemberActions'
 import { isPlatformAdmin } from '@/lib/route-access'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
@@ -88,11 +89,11 @@ interface TeamInvite {
 }
 
 const ROLE_OPTIONS = [
-  { value: 'institution_admin', label: 'Institution Admin', hint: 'Full access to settings, team, and reports' },
+  { value: 'institution_admin', label: 'Institution Admin', hint: 'Runs the school: team, settings, programs and reports' },
   { value: 'program_manager', label: 'Program Manager', hint: 'Manages programs, cohorts, and learners' },
-  { value: 'facilitator', label: 'Facilitator', hint: 'Runs cohorts and supports learners day-to-day' },
-  { value: 'instructor', label: 'Instructor', hint: 'Can create and manage courses' },
-  { value: 'viewer', label: 'Viewer', hint: 'Read-only access to dashboards and reports' },
+  { value: 'facilitator', label: 'Facilitator', hint: 'Runs cohorts: adds, approves and helps learners' },
+  { value: 'instructor', label: 'Instructor', hint: 'Writes courses and sees learners on their own courses' },
+  { value: 'viewer', label: 'Viewer', hint: 'Sees totals in the reports, no learner names' },
 ]
 
 function roleLabel(role: string) {
@@ -528,7 +529,7 @@ export default function InstitutionDashboardPage() {
         )}
 
         {/* Two-column body: work on the left, guidance on the right */}
-        <div className={`grid gap-6 items-start ${hasMainColumn ? 'lg:grid-cols-[minmax(0,1fr)_330px]' : ''}`}>
+        <div className={`grid grid-cols-[minmax(0,1fr)] gap-6 items-start ${hasMainColumn ? 'lg:grid-cols-[minmax(0,1fr)_330px]' : ''}`}>
           {hasMainColumn && (
           <div className="space-y-6 min-w-0">
             {/* KPI band: one card, four measures */}
@@ -588,7 +589,7 @@ export default function InstitutionDashboardPage() {
             ) : (
               <div className="space-y-3">
                 {members.map((member) => (
-                  <div key={member.id} className="flex items-center justify-between p-4 bg-white/70 border border-gray-200 rounded-xl">
+                  <div key={member.id} className="flex flex-wrap items-center justify-between gap-3 p-4 bg-white/70 border border-gray-200 rounded-xl">
                     <div className="flex items-center gap-3">
                       <div className="relative w-10 h-10 bg-red-600 rounded-full flex items-center justify-center overflow-hidden">
                         {member.user.avatar_url ? (
@@ -604,9 +605,24 @@ export default function InstitutionDashboardPage() {
                         <div className="text-sm text-gray-500">{member.user.email}</div>
                       </div>
                     </div>
-                    <span className="px-3 py-1 rounded-full text-xs font-medium bg-red-50 text-red-600 border border-gray-200 capitalize">
-                      {member.role.replace(/_/g, ' ')}
-                    </span>
+                    {userRole === 'institution_admin' && member.user.id !== user?.id ? (
+                      <TeamMemberActions
+                        institutionId={institution.id}
+                        member={member}
+                        roles={ROLE_OPTIONS}
+                        onChange={(role) =>
+                          setMembers((team) =>
+                            role
+                              ? team.map((one) => (one.id === member.id ? { ...one, role } : one))
+                              : team.filter((one) => one.id !== member.id)
+                          )
+                        }
+                      />
+                    ) : (
+                      <span className="px-3 py-1 rounded-full text-xs font-medium bg-red-50 text-red-600 border border-gray-200">
+                        {roleLabel(member.role)}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>

@@ -451,7 +451,8 @@ export function pathGroup(pathname: string): string {
 }
 
 export type Verdict =
-  | { allowed: true; limit: number; remaining: number; resetAt: number }
+  /** `person`: the user id, when the sign-in service confirmed one. */
+  | { allowed: true; limit: number; remaining: number; resetAt: number; person?: string }
   | { allowed: false; limit: number; resetAt: number }
 
 /**
@@ -504,7 +505,10 @@ export async function decideRequest(
   const bucket = worthless ? 'refused' : allowance.bucket
 
   const result = rateLimit(`${caller.key}:${pathGroup(pathname)}:${bucket}`, config)
-  if (result.success) return { allowed: true, limit: result.limit, remaining: result.remaining, resetAt: result.resetAt }
+  if (result.success) {
+    const person = caller.kind === 'person' ? caller.key.slice('user:'.length) : undefined
+    return { allowed: true, limit: result.limit, remaining: result.remaining, resetAt: result.resetAt, ...(person && { person }) }
+  }
   // A held read is worth trying again as soon as checking resumes, which may be sooner than this counter starts over.
   const retryAt = caller.kind === 'unverified' && caller.retryAt ? Math.min(result.resetAt, caller.retryAt) : result.resetAt
   return { allowed: false, limit: result.limit, resetAt: retryAt }

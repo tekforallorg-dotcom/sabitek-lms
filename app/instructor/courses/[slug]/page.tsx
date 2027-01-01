@@ -195,7 +195,7 @@ function Modal({ isOpen, onClose, title, message, type = 'info', actions }: Moda
 export default function CourseManagementPage() {
   const params = useParams()
   const router = useRouter()
-  const { user, userProfile, loading } = useAuth()
+  const { user, loading } = useAuth()
   const [course, setCourse] = useState<Course | null>(null)
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [modules, setModules] = useState<Module[]>([])
@@ -268,13 +268,11 @@ export default function CourseManagementPage() {
     if (!loading) {
       if (!user) {
         router.push('/auth/login')
-      } else if (userProfile?.role !== 'instructor') {
-        router.push('/dashboard')
       } else {
         fetchCourseData()
       }
     }
-  }, [user, userProfile, loading, params.slug, router])
+  }, [user, loading, params.slug, router])
 
   const fetchCourseData = async () => {
     try {

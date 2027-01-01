@@ -301,7 +301,7 @@ describe('a page loads its data once per person', () => {
   it('a catalogue request that fails gets one more try before the page gives up', () => {
     const page = read('app/courses/page.tsx')
     expect(page).toMatch(
-      /if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(forUser, ticket, 1\), 2000\)\s*return\s*\}\s*setCoursesLoading\(false\)/
+      /if \(!loaded && attempt === 0\) \{\s*setTimeout\(\(\) => fetchCourses\(forUser, ticket, 1\), 2000\)\s*return\s*\}\s*setFailed\(!loaded\)\s*setCoursesLoading\(false\)/
     )
   })
 

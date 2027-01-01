@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { STAFF_HOME } from '@/lib/permissions'
 
 
 /**
@@ -65,10 +66,17 @@ export async function POST(
       if (existing.status === 'active' && existing.role === invite.role) {
         return apiSuccess({ joined: true, already_member: true, role: existing.role })
       }
+      // What somebody does is changed by the admin on the team list, where an
+      // instructor's courses are handed over first.
+      if (existing.status === 'active') {
+        return ApiErrors.badRequest('You are already on this team. Ask your school admin to change what you do.')
+      }
       const { data: updated, error: updateError } = await supabaseAdmin
         .from('institution_members')
         .update({ status: 'active', role: invite.role, accepted_at: new Date().toISOString() })
         .eq('id', existing.id)
+        // Two invites opened at once: the first one counts.
+        .neq('status', 'active')
         .select('id')
         .single()
       if (updateError || !updated) {
@@ -97,14 +105,8 @@ export async function POST(
       memberId = inserted.id
     }
 
-    // Instructor invites unlock the platform instructor experience.
-    if (invite.role === 'instructor') {
-      await supabaseAdmin
-        .from('users')
-        .update({ role: 'instructor' })
-        .eq('id', user.id)
-        .eq('role', 'learner') // never downgrade admins etc.
-    }
+    // (A place as an instructor opens the instructor's area by itself: see
+    // teaching_follows_place in supabase/migrations/20270101_role_access.sql.)
 
     // Count the use; exhaust when the cap is reached.
     const newUseCount = (invite.use_count || 0) + 1
@@ -132,12 +134,7 @@ export async function POST(
       joined: true,
       role: invite.role,
       institution_name: institution?.name || 'Institution',
-      next_route:
-        invite.role === 'instructor'
-          ? '/instructor'
-          : invite.role === 'viewer'
-          ? '/institution/reports'
-          : '/institution/dashboard',
+      next_route: STAFF_HOME[invite.role],
     })
   } catch (error) {
     console.error('Team invite accept error:', error)

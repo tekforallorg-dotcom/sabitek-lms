@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { supabase } from '@/lib/supabase'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { createAuditLog } from '@/lib/audit-logger'
 import type { TablesUpdate } from '@/types/supabase'
 
@@ -12,30 +12,8 @@ export async function PATCH(
     // Await params (Next.js 15 requirement)
     const { courseId } = await params
 
-    // Verify admin authentication
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Verify user is super admin
-    const { data: adminProfile, error: profileError } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', user.id)
-      .single()
-
-    if (profileError || !adminProfile?.is_super_admin) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     const body = await request.json()
     const { action, reason } = body
@@ -92,7 +70,7 @@ export async function PATCH(
 
     // Create audit log
     await createAuditLog({
-      actor_user_id: user.id,
+      actor_user_id: auth.userId,
       action: auditAction,
       entity_type: 'course',
       entity_id: courseId,

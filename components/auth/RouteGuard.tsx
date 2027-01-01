@@ -7,6 +7,8 @@ import GuardWait from '@/components/auth/GuardWait'
 import { arrived, sendHome } from '@/lib/enter'
 import { isPlatformAdmin } from '@/lib/route-access'
 import { fetchMyMembership } from '@/lib/my-membership'
+import { STAFF_HOME, staffMayOpen, type StaffRole } from '@/lib/permissions'
+import { StaffRoleProvider } from './StaffRole'
 
 type Requirement = 'auth' | 'learner' | 'instructor' | 'institution'
 
@@ -40,6 +42,9 @@ export default function RouteGuard({
   // between areas.
   const { user, userProfile, loading, confirmedHomeRoute: homeRoute } = useAuth()
   const [membershipState, setMembershipState] = useState<'idle' | 'checking' | 'member' | 'not_member'>('idle')
+
+  // What they do at the school; null for a platform admin, or when it could not be read.
+  const [staffRole, setStaffRole] = useState<StaffRole | null>(null)
 
   // Sign-in state is shared across pages now, so it no longer refreshes itself
   // every time a guard mounts. Ask again here (at most once a minute) so a
@@ -158,8 +163,24 @@ export default function RouteGuard({
                 router.replace('/auth/login')
                 return
               }
-              const res = await fetchMyMembership(session.access_token)
+              // Once more on a poor connection: without an answer nobody's work is known.
+              // One that hangs is given up, or the second would never be sent.
+              const ask = (again = false) =>
+                Promise.race([
+                  fetchMyMembership(session.access_token, { fresh: again }).catch(() => null),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+                ])
+              let res = await ask()
+              if (!res || res.status >= 500 || res.status === 429) {
+                await new Promise((resolve) => setTimeout(resolve, 2000))
+                res = await ask(true)
+              }
+              if (!res) {
+                setStuckFor(user.id)
+                return
+              }
               if (res.ok) {
+                setStaffRole((await res.json()).role ?? null)
                 setMembershipState('member')
               } else if (res.status === 404 || res.status === 403) {
                 // Confirmed non-member: send to their resolved home (never
@@ -167,13 +188,11 @@ export default function RouteGuard({
                 setMembershipState('not_member')
                 if (!sendHome(homeRoute && !homeRoute.startsWith('/institution/') ? homeRoute : '/dashboard')) setStuckFor(user.id)
               } else {
-                // Transient failure: do NOT bounce; let the page's own
-                // error states handle it instead of redirect-looping.
-                setMembershipState('member')
+                // No answer: not sent away, and not let in with half the controls.
+                setStuckFor(user.id)
               }
             } catch {
-              // Network hiccup: fail open to the page rather than loop.
-              setMembershipState('member')
+              setStuckFor(user.id)
             }
           })()
         }
@@ -184,6 +203,20 @@ export default function RouteGuard({
         break
     }
   }, [loading, user, userProfile, require, pathname, membershipState, homeRoute, router, leaveUnlessHomeIs])
+
+  // A page of the school that is not part of their work: on to where theirs starts.
+  const elsewhere =
+    require === 'institution' &&
+    membershipState === 'member' &&
+    staffRole !== null &&
+    pathname !== '/institution/apply' &&
+    !staffMayOpen(staffRole, pathname)
+      ? STAFF_HOME[staffRole]
+      : null
+  const person = user?.id
+  useEffect(() => {
+    if (elsewhere && person && !sendHome(elsewhere)) setStuckFor(person)
+  }, [elsewhere, person])
 
   const resolvingRole = require !== 'auth' && !userProfile
   const resolvingHome =
@@ -208,12 +241,15 @@ export default function RouteGuard({
         userProfile?.role !== 'instructor' &&
         !isPlatformAdmin(userProfile)))
 
-  const waiting = loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving
+  const waiting = loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving || elsewhere !== null
   useEffect(() => {
     if (!waiting) arrived()
   }, [waiting])
 
   if (waiting) return <GuardWait text="Loading..." stuck={stuck} />
 
-  return <>{children}</>
+  if (require !== 'institution') return <>{children}</>
+  return (
+    <StaffRoleProvider value={{ role: staffRole, everything: isPlatformAdmin(userProfile) }}>{children}</StaffRoleProvider>
+  )
 }

@@ -3,6 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { mayAtSchool, schoolOfCohort } from '@/lib/permissions.server'
 import { toJson } from '@/lib/db-json'
 import type { TablesUpdate } from '@/types/supabase'
 
@@ -53,7 +54,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     // Verify access via institution membership
-    const hasAccess = await verifyInstitutionAccess(cohortId, user.id)
+    const hasAccess = await mayRun(cohortId, user.id)
     if (!hasAccess) {
       return ApiErrors.forbidden('Not authorized to view cohort members')
     }
@@ -104,8 +105,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     }
 
     /* ── Authorization: must be institution staff ── */
-    const staffRole = await getInstitutionRole(cohortId, user.id)
-    if (!staffRole || !['institution_admin', 'program_manager', 'facilitator'].includes(staffRole)) {
+    if (!(await mayRun(cohortId, user.id))) {
       return ApiErrors.forbidden('Not authorized to manage cohort members')
     }
 
@@ -283,48 +283,9 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
 /* ── Helpers ── */
 
-async function verifyInstitutionAccess(cohortId: string, userId: string): Promise<boolean> {
-  const { data: cohort } = await supabaseAdmin
-    .from('cohorts')
-    .select('program:programs(institution_id)')
-    .eq('id', cohortId)
-    .single()
-
-  if (!cohort) return false
-
-  const programData = cohort.program as unknown as { institution_id: string }
-
-  const { data: membership } = await supabaseAdmin
-    .from('institution_members')
-    .select('role')
-    .eq('institution_id', programData.institution_id)
-    .eq('user_id', userId)
-    .eq('status', 'active')
-    .single()
-
-  return !!membership
-}
-
-async function getInstitutionRole(cohortId: string, userId: string): Promise<string | null> {
-  const { data: cohort } = await supabaseAdmin
-    .from('cohorts')
-    .select('program:programs(institution_id)')
-    .eq('id', cohortId)
-    .single()
-
-  if (!cohort) return null
-
-  const programData = cohort.program as unknown as { institution_id: string }
-
-  const { data: membership } = await supabaseAdmin
-    .from('institution_members')
-    .select('role')
-    .eq('institution_id', programData.institution_id)
-    .eq('user_id', userId)
-    .eq('status', 'active')
-    .single()
-
-  return membership?.role || null
+async function mayRun(cohortId: string, userId: string): Promise<boolean> {
+  const school = await schoolOfCohort(cohortId)
+  return school !== null && mayAtSchool(userId, school, 'runCohorts')
 }
 
 async function writeAuditLog(

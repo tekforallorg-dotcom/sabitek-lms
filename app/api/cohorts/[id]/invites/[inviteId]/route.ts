@@ -4,6 +4,7 @@ import { revokeInviteSchema } from '@/lib/validations/invite'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { rateLimit, RATE_LIMIT_STANDARD } from '@/lib/rate-limit'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isPlatformAdmin } from '@/lib/route-access'
 
 
 /**
@@ -37,11 +38,11 @@ async function canRevokeInvite(
   // Platform admin bypass
   const { data: userProfile } = await supabaseAdmin
     .from('users')
-    .select('is_super_admin, platform_role')
+    .select('is_super_admin, status')
     .eq('id', userId)
     .single()
 
-  if (userProfile?.is_super_admin || userProfile?.platform_role) {
+  if (isPlatformAdmin(userProfile)) {
     return { allowed: true, invite }
   }
 

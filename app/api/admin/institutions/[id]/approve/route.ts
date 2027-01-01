@@ -1,20 +1,11 @@
 import { NextRequest } from 'next/server'
-import { validateBody, extractBearerToken } from '@/lib/validations'
+import { validateBody } from '@/lib/validations'
 import { approveInstitutionSchema } from '@/lib/validations/institution'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { TablesUpdate } from '@/types/supabase'
 
-
-async function isPlatformAdmin(userId: string): Promise<boolean> {
-  const { data } = await supabaseAdmin
-    .from('users')
-    .select('is_super_admin, platform_role')
-    .eq('id', userId)
-    .single()
-  
-  return data?.is_super_admin || !!data?.platform_role
-}
 
 /**
  * POST /api/admin/institutions/[id]/approve
@@ -27,17 +18,9 @@ export async function POST(
   try {
     const { id } = await params
 
-    // 1. Authenticate
-    const token = extractBearerToken(request.headers.get('authorization'))
-    if (!token) return ApiErrors.unauthorized()
-
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !user) return ApiErrors.unauthorized()
-
-    // 2. Check platform admin
-    if (!(await isPlatformAdmin(user.id))) {
-      return ApiErrors.forbidden('Platform admin access required')
-    }
+    // 1. An active platform admin
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     // 3. Validate request body
     const body = await request.json()
@@ -65,7 +48,7 @@ export async function POST(
     // 6. Build update object
     const updateData: Record<string, unknown> = {
       status,
-      reviewed_by: user.id,
+      reviewed_by: auth.userId,
       review_notes: review_notes || null,
       updated_at: new Date().toISOString(),
     }
@@ -97,7 +80,7 @@ export async function POST(
 
     // 8. Log audit
     await supabaseAdmin.from('audit_logs').insert({
-      actor_user_id: user.id,
+      actor_user_id: auth.userId,
       action: status === 'approved' ? 'institution.approved' : 'institution.rejected',
       entity_type: 'institution',
       entity_id: id,

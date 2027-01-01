@@ -197,6 +197,45 @@ export function buildWorld() {
   course({ instructor: people_by_key.suspended.id, title: 'Basic science', modules: modulesOf(1, 3, 'Part'), learners: 3, stops: spread })
   people_by_key.suspended.status = 'suspended'
 
+  // One school's people, each with one job, and its two classes: see
+  // tests/role-access.test.ts. "writer" teaches there; "outsider" teaches at
+  // another school; "leaver" was taken off the class.
+  const school = uuid(5, 2), other = uuid(5, 3)
+  for (const [where, name] of [[school, 'Hilltop College'], [other, 'Riverside College']]) {
+    db.institutions.push({ id: where, type: 'school', terminology_pack: null, name, slug: name.split(' ')[0].toLowerCase(), status: 'approved', contact_email: 'office@preview.test', contact_phone: '0800', review_notes: 'Ours only', created_by: null })
+  }
+  const joins = (key, where, role, extra = {}) => {
+    const user = instructor(key, { role: role === 'instructor' ? 'instructor' : 'learner', full_name: `${key[0].toUpperCase()}${key.slice(1)} Ade`, ...extra })
+    db.institution_members.push({ id: id(12), user_id: user, institution_id: where, role, status: 'active', created_at: ago(5) })
+    return user
+  }
+  joins('principal', school, 'institution_admin')
+  joins('manager', school, 'program_manager')
+  joins('facilitator', school, 'facilitator')
+  joins('viewer', school, 'viewer')
+  joins('outsider', other, 'instructor')
+  joins('gonestaff', school, 'facilitator', { status: 'suspended' })
+  const ours = course({ instructor: joins('writer', school, 'instructor'), title: 'Our own biology', modules: FRACTIONS, learners: 0 })
+  const unfinished = course({ instructor: people_by_key.writer.id, title: 'Biology, second term', modules: FRACTIONS, status: 'draft' })
+  for (const { row } of [ours, unfinished]) row.institution_id = school
+  const shared = db.courses.find((row) => row.title === 'Basic science' && row.status === 'published')
+  db.programs.push({ id: uuid(13, 2), name: 'Science', institution_id: school, status: 'active', visibility: 'private', created_at: ago(9) })
+  ;[ours.row, unfinished.row, shared].forEach((row, position) =>
+    db.program_courses.push({ id: uuid(16, 10 + position), program_id: uuid(13, 2), course_id: row.id, position, is_required: true, unlock_rules: null }))
+  db.cohorts.push(
+    { id: uuid(14, 2), name: 'SS 1A', slug: 'ss-1a', program_id: uuid(13, 2), status: 'active', enrollment_mode: 'open', access_code: 'SECRET1', created_at: ago(8) },
+    { id: uuid(14, 3), name: 'SS 1B', slug: 'ss-1b', program_id: uuid(13, 2), status: 'draft', enrollment_mode: 'open', access_code: 'SECRET2', created_at: ago(7) },
+  )
+  const learner = (key, extra) => instructor(key, { role: 'learner', full_name: `${key[0].toUpperCase()}${key.slice(1)} Musa`, created_at: ago(90), ...extra })
+  const inClass = (user, status) => {
+    db.cohort_members.push({ id: id(15), cohort_id: uuid(14, 2), user_id: user, status, created_at: ago(6), joined_at: ago(6) })
+    db.course_enrollments.push({ id: id(7), course_id: ours.row.id, user_id: user, enrolled_at: ago(6) })
+  }
+  inClass(learner('classmate'), 'active')
+  inClass(learner('leaver'), 'removed')
+  learner('oldsolo', { created_at: '2026-03-01T00:00:00Z' })
+  learner('newsolo', { created_at: '2027-02-01T00:00:00Z' })
+
   // Platform admins: one as it should be, one whose account was suspended, and
   // one whose own record the browser can read only once (see fake-supabase.mjs).
   instructor('boss', { role: 'learner', is_super_admin: true })

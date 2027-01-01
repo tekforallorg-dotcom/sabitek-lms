@@ -86,6 +86,7 @@ export const HOME_ROUTES = [
   '/dashboard',
   '/admin',
   '/institution/dashboard',
+  '/institution/cohorts',
   '/institution/reports',
   '/instructor',
 ] as const

@@ -26,6 +26,14 @@ interface Course {
   }[]
 }
 
+/** Said when somebody has no course to be shown: why, and what happens next. */
+const EMPTY = {
+  none: ['Your class has no courses yet', 'Your teacher will add them. Look here again later.'],
+  waiting: ['You are not in a class yet', 'Open the class link from your teacher, or ask them to add you. Your courses will be here.'],
+  own: ['You have not published a course yet', 'Your published courses are shown here. Your drafts are on your dashboard.'],
+  'not-yours': ['There are no courses for you here', 'Your work is on your dashboard.'],
+} as const
+
 export default function CoursesPage() {
   const router = useRouter()
   const { user, loading } = useAuth()
@@ -35,6 +43,8 @@ export default function CoursesPage() {
   const [selectedCategory, setSelectedCategory] = useState('all')
   const [selectedLevel, setSelectedLevel] = useState('all')
   const [coursesLoading, setCoursesLoading] = useState(true)
+  const [whyEmpty, setWhyEmpty] = useState<keyof typeof EMPTY>('none')
+  const [failed, setFailed] = useState(false)
 
   // The catalogue is loaded once per signed-in person. It used to be loaded
   // again whenever anything about the sign-in state changed, which on a
@@ -77,6 +87,7 @@ export default function CoursesPage() {
           const list = json.data?.courses || json.courses || []
           setCourses(list)
           setFilteredCourses(list)
+          setWhyEmpty(json.empty ?? 'none')
           loaded = true
         }
       }
@@ -90,6 +101,7 @@ export default function CoursesPage() {
       setTimeout(() => fetchCourses(forUser, ticket, 1), 2000)
       return
     }
+    setFailed(!loaded)
     setCoursesLoading(false)
   }
 
@@ -161,6 +173,18 @@ export default function CoursesPage() {
       </section>
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7">
+        {courses.length === 0 ? (
+          <div role={failed ? 'alert' : undefined} className="bg-white rounded-xl border border-gray-200 p-10 text-center">
+            <h2 className="text-xl font-medium text-gray-900 mb-2">{failed ? 'We could not load your courses' : EMPTY[whyEmpty][0]}</h2>
+            <p className="text-base text-gray-600">{failed ? 'Check your internet connection, then try again.' : EMPTY[whyEmpty][1]}</p>
+            {failed && (
+              <button type="button" onClick={() => window.location.reload()} className="mt-5 min-h-12 rounded-full bg-red-600 px-6 text-base font-medium text-white hover:bg-red-700 cursor-pointer">
+                Try again
+              </button>
+            )}
+          </div>
+        ) : (
+        <>
         {/* ── Filters ── */}
         <div className="relative bg-white rounded-xl border border-gray-200 p-4 mb-5 overflow-hidden">
           <span className="absolute top-0 inset-x-8 h-px bg-gray-200" aria-hidden="true" />
@@ -307,6 +331,8 @@ export default function CoursesPage() {
               </Link>
             ))}
           </div>
+        )}
+        </>
         )}
       </div>
     </div>

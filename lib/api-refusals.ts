@@ -12,3 +12,6 @@ export const ACCOUNT_CLOSED = 'account_closed'
 export const COURSE_REFUSED = 'course_refused'
 /** With a 409: somebody has already answered this question. */
 export const ALREADY_ANSWERED = 'already_answered'
+
+/** An instructor is leaving a school, and nobody was named to look after the courses. */
+export const COURSES_NEED_SOMEBODY = 'courses_need_somebody'

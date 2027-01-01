@@ -49,7 +49,7 @@ describe('sign-in state is loaded once per page, not once per component', () => 
 
   it('the home-route lookup reports a database error instead of answering "learner"', () => {
     const route = read('app/api/auth/resolve-route/route.ts')
-    expect(route).toMatch(/if \(profileResult\.error \|\| membershipResult\.error\) \{[\s\S]*?ApiErrors\.internal/)
+    expect(route).toMatch(/if \(!facts \|\| places\.error\) \{[^}]*ApiErrors\.internal/)
   })
 
   it('the home-route lookup runs its two database reads together', () => {

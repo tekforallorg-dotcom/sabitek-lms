@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
+import { DashboardCrumb, useStaffMay } from '@/components/auth/StaffRole'
 import { supabase } from '@/lib/supabase'
 import { fetchMyMembership } from '@/lib/my-membership'
 import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
@@ -209,6 +210,7 @@ function ShareCohortModal({ cohort, onClose }: { cohort: Cohort; onClose: () => 
 }
 
 export default function CohortsPage() {
+  const canManage = useStaffMay()('manageCohorts')
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const [cohorts, setCohorts] = useState<Cohort[]>([])
@@ -378,7 +380,7 @@ export default function CohortsPage() {
               <span className="font-medium text-gray-900">Cohorts</span>
             </div>
             <div className="flex items-center gap-2 text-sm text-gray-500">
-              <Link href="/institution/dashboard" className="hover:text-red-600 transition-colors">Dashboard</Link>
+              <DashboardCrumb>Dashboard</DashboardCrumb>
               <ChevronRight className="w-3.5 h-3.5" />
               <span className="text-gray-900 font-medium">Cohorts</span>
             </div>
@@ -395,12 +397,14 @@ export default function CohortsPage() {
               <h1 className="text-2xl sm:text-3xl font-medium tracking-tight text-gray-900">Your <span className="font-serif italic text-red-600">cohorts</span></h1>
               <p className="text-gray-600 mt-1">Manage learner groups across your programs</p>
             </div>
-            <Link href="/institution/cohorts/create">
+            {canManage && (
+              <Link href="/institution/cohorts/create">
               <Button className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all gap-2">
                 <Plus className="w-4 h-4" />
                 Create Cohort
               </Button>
             </Link>
+            )}
           </div>
         </div>
       </div>
@@ -441,13 +445,17 @@ export default function CohortsPage() {
               <Users className="w-8 h-8 text-red-500" />
             </div>
             <h3 className="text-lg font-medium text-gray-900 mb-2">No cohorts yet</h3>
-            <p className="text-gray-500 mb-6">Create your first cohort to start organizing learners</p>
+            <p className="text-gray-500 mb-6">
+              {canManage ? 'Create your first cohort to start organizing learners' : 'Your school has not opened one yet. Ask your program manager.'}
+            </p>
+            {canManage && (
             <Link href="/institution/cohorts/create">
               <Button className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all gap-2">
                 <Plus className="w-4 h-4" />
                 Create First Cohort
               </Button>
             </Link>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -494,6 +502,8 @@ export default function CohortsPage() {
                             <Link href={`/institution/cohorts/${cohort.id}`} className="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
                               <Eye className="w-4 h-4" />View
                             </Link>
+                            {canManage && (
+                              <>
                             <Link href={`/institution/cohorts/${cohort.id}/edit`} className="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
                               <Edit className="w-4 h-4" />Edit
                             </Link>
@@ -504,6 +514,8 @@ export default function CohortsPage() {
                               <Archive className="w-4 h-4" />
                               Archive
                             </button>
+                              </>
+                            )}
                           </div>
                         )}
                         </div>

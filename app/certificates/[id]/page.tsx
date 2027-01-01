@@ -32,6 +32,8 @@ import {
 import { toast } from '@/components/ui/toast'
 
 interface Certificate {
+  /** Who taught the course when this was earned. */
+  instructor_name?: string | null
   id: string
   certificate_number: string
   grade_percentage: number
@@ -144,7 +146,10 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
       }
       // The instructor is another user, so their name comes from the
       // public-profile lookup rather than an embed of the users table.
-      if (data.course?.instructor_id) {
+      // What the certificate says comes first: who taught it when it was earned.
+      if (data.course && data.instructor_name) {
+        data.course.instructor = { full_name: data.instructor_name }
+      } else if (data.course?.instructor_id) {
         const profiles = await fetchPublicProfiles([data.course.instructor_id])
         const instructor = profiles.get(data.course.instructor_id)
         if (instructor?.full_name) {

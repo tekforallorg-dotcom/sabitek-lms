@@ -36,6 +36,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'This cohort no longer exists' }, { status: 404 })
     }
 
+    if (cohort.status !== 'active') {
+      return NextResponse.json(
+        { error: cohort.status === 'draft' ? 'This class is not open yet. Ask your teacher to open it.' : 'This class has closed. Ask your teacher for a new link.' },
+        { status: 400 }
+      )
+    }
+
     // Enrollment window
     const now = new Date()
     if (cohort.enrollment_start_date && now < new Date(cohort.enrollment_start_date)) {

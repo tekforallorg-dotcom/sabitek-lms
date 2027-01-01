@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { mayGoOnLearning, maySeeCourse } from '@/lib/access/course-open.server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { getSanitizedLessonQuiz } from '@/lib/quizzes/sanitize'
@@ -39,7 +40,7 @@ export async function GET(request: NextRequest) {
     // Stage 1: resolve the course by slug.
     const { data: course, error: courseError } = await supabaseAdmin
       .from('courses')
-      .select('id, title, slug, status, instructor_id, instructor:users!courses_instructor_id_fkey(full_name)')
+      .select('id, title, slug, status, instructor_id, institution_id, is_free, price, instructor:users!courses_instructor_id_fkey(full_name)')
       .eq('slug', courseSlug)
       .single()
 
@@ -78,8 +79,8 @@ export async function GET(request: NextRequest) {
     // to: the instructor and enrolled learners. Enrolling is gated by the
     // database, so anyone else gets the outline and the page's "Enrollment
     // Required" screen, never the lesson bodies or the quiz.
-    const canView = isInstructor || !!enrollmentRes.data
-    if (!canView && course.status !== 'published') {
+    const canView = isInstructor || (!!enrollmentRes.data && (await mayGoOnLearning(userId, course)))
+    if (!canView && !(await maySeeCourse(userId, course))) {
       return NextResponse.json({ error: 'Course not found', code: 'course_not_found' }, { status: 404 })
     }
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { supabase } from '@/lib/supabase'
+import { matchSignIn } from '@/lib/account-sign-in'
+import { requireSuperAdmin } from '@/lib/api-auth'
 import { createAuditLog } from '@/lib/audit-logger'
 import type { TablesUpdate } from '@/types/supabase'
 
@@ -12,33 +13,11 @@ export async function PATCH(
     // Await params (Next.js 15 requirement)
     const { userId } = await params
 
-    // Verify admin authentication
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    )
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Verify user is super admin
-    const { data: adminProfile, error: profileError } = await supabaseAdmin
-      .from('users')
-      .select('is_super_admin')
-      .eq('id', user.id)
-      .single()
-
-    if (profileError || !adminProfile?.is_super_admin) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    const auth = await requireSuperAdmin(request)
+    if ('error' in auth) return auth.error
 
     // Prevent self-modification
-    if (userId === user.id) {
+    if (userId === auth.userId) {
       return NextResponse.json({ error: 'Cannot modify your own account' }, { status: 400 })
     }
 
@@ -80,20 +59,39 @@ export async function PATCH(
         return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
     }
 
-    // Update user
-    const { error: updateError } = await supabaseAdmin
-      .from('users')
-      .update(updates as TablesUpdate<'users'>)
-      .eq('id', userId)
-
+    const setStatus = (status: unknown) =>
+      supabaseAdmin.from('users').update({ status } as TablesUpdate<'users'>).eq('id', userId)
+    const { error: updateError } = await setStatus(updates.status)
     if (updateError) {
       console.error('Error updating user:', updateError)
       return NextResponse.json({ error: 'Failed to update user' }, { status: 500 })
     }
 
+    try {
+      await matchSignIn({
+        status: async () => {
+          const { data, error } = await supabaseAdmin.from('users').select('status').eq('id', userId).single()
+          if (error) throw new Error(error.message)
+          return data.status
+        },
+        setSignIn: async (open) => {
+          const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { ban_duration: open ? 'none' : '876000h' })
+          if (error) throw new Error(error.message)
+        },
+      })
+    } catch (error) {
+      console.error('Sign-in does not match the account:', error)
+      // A closed account is refused at every request all the same (lib/account-gate.ts).
+      // One that is opened and still cannot sign in is not open: back, and say so.
+      if (action === 'activate') {
+        await setStatus(targetUser.status)
+        return NextResponse.json({ error: 'The account was not opened. Try again.' }, { status: 500 })
+      }
+    }
+
     // Create audit log
     await createAuditLog({
-      actor_user_id: user.id,
+      actor_user_id: auth.userId,
       action: auditAction,
       entity_type: 'user',
       entity_id: userId,
