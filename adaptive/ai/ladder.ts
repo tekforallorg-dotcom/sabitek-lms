@@ -55,6 +55,8 @@ export async function hear(text: string, context: Context, words: Words, helpers
 
 /** What was done, in words, for the line with "Undo" beside it. Made here: an AI's own words are never shown. */
 export function told(changes: Change[], titles: (id: string) => string): string {
+  const firsts = changes.flatMap((change) => (change.do === 'first' ? [`“${titles(change.block)}”`] : [])).reverse()
+  if (firsts.length > 1) return [`${firsts.join(', then ')} are first now.`, told(changes.filter((change) => change.do !== 'first'), titles)].filter(Boolean).join(' ')
   return changes
     .map((change) => {
       switch (change.do) {

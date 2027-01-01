@@ -17,7 +17,7 @@ import { staffMay } from '@/lib/permissions'
  */
 
 /** How much is on a page. Fewer things at first, and on a phone. */
-const MOST: Record<Context['stage'], number> = { first_week: 3, regular: 4, busy: 6 }
+const MOST: Record<Context['stage'], number> = { empty: 1, first_week: 3, regular: 4, busy: 6 }
 const MOST_ON_A_PHONE = 5
 /** With everything somebody added. Past this the one they asked for longest ago makes room. */
 const MOST_EVER = { phone: 6, computer: 8 }
@@ -54,7 +54,7 @@ export function compose(context: Context, organisation: Preference | null = null
     } else if (change.do === 'text') text = change.to
     else if (change.do === 'less') {
       // Said after adding things, it means those as well. What is added after it is still added.
-      most = 3
+      most = Math.min(usual, 3)
       wanted.clear()
     }
     // Not theirs, or gone from the catalogue since it was saved: as if it had not been said.

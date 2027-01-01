@@ -77,6 +77,7 @@ function NewPage({ first, onOld }: { first: NewHome; onOld: () => void }) {
   const [home, setHome] = useState(first)
   const [done, setDone] = useState<{ told: string; before: Preference | null; undoable: boolean } | null>(null)
   const [open, setOpen] = useState(false)
+  const [undoing, setUndoing] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
   const changed = useRef(false)
 
@@ -100,8 +101,10 @@ function NewPage({ first, onOld }: { first: NewHome; onOld: () => void }) {
   }, [])
 
   const undo = async () => {
-    if (!done) return
+    if (!done || undoing) return
+    setUndoing(true)
     if ((await ask({ undo: done.before })) === 'failed') setDone({ ...done, told: 'That could not be undone just now. Please try again.' })
+    setUndoing(false)
   }
 
   const given = userProfile?.full_name?.trim().split(/\s+/)[0]
@@ -163,7 +166,7 @@ function NewPage({ first, onOld }: { first: NewHome; onOld: () => void }) {
         {done && !open && (
           <div className="pointer-events-auto flex flex-wrap items-center gap-x-5 rounded-xl border border-gray-200 bg-white px-5 py-2 text-base text-gray-900 shadow-sm">
             {done.told}
-            {done.undoable && <button type="button" className={plainLink} onClick={undo}>Undo</button>}
+            {done.undoable && <button type="button" disabled={undoing} className={plainLink} onClick={undo}>{undoing ? 'Undoing...' : 'Undo'}</button>}
             <button type="button" className="min-h-11 text-base text-gray-600 hover:text-gray-900 cursor-pointer" onClick={() => setDone(null)}>Close</button>
           </div>
         )}

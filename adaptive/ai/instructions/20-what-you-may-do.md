@@ -7,7 +7,7 @@ The only changes there are:
 - {"do":"less"}               fewer things on the page
 - {"do":"reset"}              as it was at the start
 
-ID is always one of the blocks listed for this page. Use at most 4 changes, in the order they are to be made.
+ID is always one of the blocks listed for this page. Use at most 4 changes. Two blocks to put first are written in the order they should stand: the top one first.
 
 Say only what was asked for. Do not add changes that seem useful.
 

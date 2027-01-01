@@ -95,6 +95,11 @@ describe('the page', () => {
 
   it('leads from nothing to a running cohort, one step at a time', async () => {
     expect((await next()).href).toBe('/institution/programs/create')
+    // Nothing else to show yet, unless it is asked for.
+    expect(order(await open())).toEqual(['next_step'])
+    const asked = await change({ changes: [{ do: 'show', block: 'team' }] })
+    expect(order(asked.home)).toEqual(['next_step', 'team'])
+    await change({ undo: asked.before })
     await run(`insert into programs (id, institution_id, name, slug, status) values ($1, $2, 'AI for Work', 'ai', 'active'), ($3, $4, 'Theirs', 'theirs', 'active')`, [PROGRAM, OURS, THEIR_PROGRAM, THEIRS])
     expect(await next()).toMatchObject({ title: 'AI for Work has no courses yet.', href: `/institution/programs/${PROGRAM}` })
     await run(`insert into courses (id, title, slug, instructor_id, status) values ($1, 'Prompting', 'prompting', $2, 'published')`, [COURSE, ADMIN])

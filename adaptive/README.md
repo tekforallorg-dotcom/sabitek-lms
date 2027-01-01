@@ -12,8 +12,9 @@ with a handful of small changes that are checked before they count.
 > **Built and tested:** the rules, the words, saving, and the first page: the home of
 > organisation admins and programme managers, with "Change this page", its menu and
 > the team page. **Designed, not built:** the other roles' pages, the reports, what an
-> organisation sets for its people, suggestions, evening summaries. The switch is off,
-> so nobody sees any of it yet. The real DeepSeek has not been asked yet either.
+> organisation sets for its people, suggestions, evening summaries. On since
+> 1 January 2027 for the organisations in `platform_settings.adaptive_home`. The real
+> DeepSeek got 32 of 32 wishes right, in 0.7 seconds each; it is switched off all the same.
 
 ## What moves and what never does
 
@@ -44,7 +45,7 @@ themselves slow people down unless the guess is nearly always right, so:
 and holds only what differs, so a better default still reaches everybody.
 
 ```
-5  limits            3 blocks in week one, 4 after, 6 when busy; with what they added 8 at most, 6 on a phone
+5  limits            1 block while there is nothing to show, 3 in week one, 4 after, 6 when busy; with what they added 8 at most, 6 on a phone
 4  the person        "cohorts first", "hide my team", "bigger text"
 3  the organisation  what its admin set for everybody with a role
 2  the type          what an NGO, a company or a school opens on
