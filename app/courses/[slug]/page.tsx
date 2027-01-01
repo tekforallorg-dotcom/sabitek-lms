@@ -494,13 +494,14 @@ export default function CourseDetailPage() {
           showModal(
             left.length === 1 ? 'One quiz left' : 'Some quizzes left',
             `Before you get your certificate, pass:\n\n${left
+              .slice(0, 5)
               .map((quiz) => `• ${quiz.title} in "${quiz.lesson_title}" (you need ${quiz.pass_percentage}%)`)
-              .join('\n')}`,
+              .join('\n')}${left.length > 5 ? `\nand ${left.length - 5} more.` : ''}`,
             'warning',
             [
               { label: 'Close', onClick: closeModal, variant: 'secondary' },
               {
-                label: 'Go to the quiz',
+                label: left.length === 1 ? 'Go to the quiz' : 'Go to the first one',
                 onClick: () => {
                   closeModal()
                   router.push(`/courses/${params.slug}/lessons/${left[0].lesson_slug}`)
