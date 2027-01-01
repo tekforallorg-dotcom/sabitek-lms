@@ -7,6 +7,7 @@ import UserFilters from '@/components/admin/UserFilters'
 import { Users as UsersIcon, ChevronLeft, ChevronRight } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { toast } from '@/components/ui/toast'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import SabiLoader from '@/components/ui/SabiLoader'
 
 export default function UsersManagementPage() {
@@ -20,6 +21,7 @@ export default function UsersManagementPage() {
   const [role, setRole] = useState('')
   const [status, setStatus] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [lastAdmin, setLastAdmin] = useState<{ userId: string; action: string; reason?: string; schools: string[] } | null>(null)
 
   const limit = 20
 
@@ -73,7 +75,7 @@ export default function UsersManagementPage() {
     }
   }
 
-  const handleAction = async (userId: string, action: string, reason?: string) => {
+  const handleAction = async (userId: string, action: string, reason?: string, confirmed = false) => {
     try {
       const { data: { session } } = await supabase.auth.getSession()
       if (!session) {
@@ -87,11 +89,15 @@ export default function UsersManagementPage() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ action, reason }),
+        body: JSON.stringify({ action, reason, confirmed }),
       })
 
       if (!response.ok) {
         const errorData = await response.json()
+        if (response.status === 409 && errorData.schools) {
+          setLastAdmin({ userId, action, reason, schools: errorData.schools })
+          return
+        }
         throw new Error(errorData.error || 'Action failed')
       }
 
@@ -129,6 +135,24 @@ export default function UsersManagementPage() {
 
   return (
     <div className="space-y-6">
+      <ConfirmDialog
+        isOpen={!!lastAdmin}
+        onClose={() => setLastAdmin(null)}
+        title="No admin would be left"
+        message={`${users.find((u) => u.id === lastAdmin?.userId)?.full_name ?? 'This person'} is the only admin of:\n\n${lastAdmin?.schools.join('\n')}\n\nNobody will be able to run ${lastAdmin?.schools.length === 1 ? 'this school' : 'these schools'} until you open the account again. To avoid that, make somebody else an admin first.`}
+        actions={[
+          { label: 'Cancel', onClick: () => setLastAdmin(null), variant: 'secondary' },
+          {
+            label: lastAdmin ? { suspend: 'Suspend anyway', deactivate: 'Deactivate anyway' }[lastAdmin.action] ?? 'Delete anyway' : '',
+            onClick: () => {
+              if (lastAdmin) handleAction(lastAdmin.userId, lastAdmin.action, lastAdmin.reason, true)
+              setLastAdmin(null)
+            },
+            variant: 'danger',
+          },
+        ]}
+      />
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>

@@ -155,6 +155,12 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_reservations: {
+        Row: { expires_at: string; feature: string; id: string; tokens: number; user_id: string }
+        Insert: { expires_at?: string; feature: string; id?: string; tokens: number; user_id: string }
+        Update: { expires_at?: string; feature?: string; id?: string; tokens?: number; user_id?: string }
+        Relationships: []
+      }
       ai_usage: {
         Row: {
           cache_read_tokens: number
@@ -5700,6 +5706,16 @@ export type Database = {
       instructor_can_view_user: { Args: { p_user: string }; Returns: boolean }
       is_blocked: { Args: { user_a: string; user_b: string }; Returns: boolean }
       is_class_email: { Args: { p_email: string }; Returns: boolean }
+      points_since: { Args: { p_since: string; p_user_ids?: string[] }; Returns: Json }
+      popular_courses: { Args: { p_limit: number }; Returns: Json }
+      reserve_ai_use: {
+        Args: { p_call_limit: number | null; p_feature: string; p_token_budget: number; p_tokens: number; p_user_id: string }
+        Returns: Json
+      }
+      settle_ai_use: {
+        Args: { p_cached: number; p_feature: string; p_id: string; p_input: number; p_model: string; p_output: number; p_user_id: string }
+        Returns: undefined
+      }
       note_lesson_opened: { Args: { p_lesson_id: string; p_user_id: string }; Returns: undefined }
       is_cohort_member: {
         Args: { p_cohort_id: string; p_user_id: string }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { matchSignIn } from '@/lib/account-sign-in'
 import { requireSuperAdmin } from '@/lib/api-auth'
+import { schoolsThatNeed } from '@/lib/institutions/admins.server'
 import { createAuditLog } from '@/lib/audit-logger'
 import type { TablesUpdate } from '@/types/supabase'
 
@@ -22,7 +23,7 @@ export async function PATCH(
     }
 
     const body = await request.json()
-    const { action, reason } = body
+    const { action, reason, confirmed } = body
 
     // Get current user data
     const { data: targetUser, error: fetchError } = await supabaseAdmin
@@ -57,6 +58,14 @@ export async function PATCH(
         break
       default:
         return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
+    }
+
+    // Not stopped, but not done by surprise either: the school is then run by nobody.
+    if (action !== 'activate' && targetUser.status === 'active' && confirmed !== true) {
+      const schools = await schoolsThatNeed(userId)
+      if (schools.length > 0) {
+        return NextResponse.json({ error: 'This leaves a school without an admin.', schools }, { status: 409 })
+      }
     }
 
     const setStatus = (status: unknown) =>

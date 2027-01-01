@@ -1,4 +1,5 @@
 'use client'
+import '@/lib/serif-first'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'

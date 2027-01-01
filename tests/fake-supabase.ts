@@ -170,6 +170,8 @@ function query(table: string) {
 
 export const fakeClient = {
   from: query,
+  /** As before a migration has been run: the function is not there. */
+  rpc: async (_name: string): Promise<{ data: unknown; error: unknown }> => ({ data: null, error: { code: 'PGRST202' } }),
   auth: {
     getUser: async () => ({
       data: { user: fake.userId ? { id: fake.userId, email: 'someone@example.com' } : null },

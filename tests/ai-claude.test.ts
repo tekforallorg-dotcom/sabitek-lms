@@ -43,7 +43,10 @@ const inserts = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 
 vi.mock('@/lib/supabase-admin', () => ({
   supabaseAdmin: {
+    // As before the migration: nothing is set aside, and use is recorded as a row.
+    rpc: async () => ({ data: null, error: { code: 'PGRST202' } }),
     from: () => ({
+      select: () => ({ eq: () => ({ gte: () => ({ limit: async () => ({ data: [], error: null }) }) }) }),
       insert: async (row: Record<string, unknown>) => {
         inserts.push(row)
         return { error: null }

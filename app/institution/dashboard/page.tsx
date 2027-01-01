@@ -180,7 +180,7 @@ export default function InstitutionDashboardPage() {
   const fetchTotals = async (institutionId: string, token: string) => {
     setTotalsState('loading')
     try {
-      const res = await fetch(`/api/institutions/${institutionId}/reports`, {
+      const res = await fetch(`/api/institutions/${institutionId}/reports?only=totals`, {
         headers: { Authorization: `Bearer ${token}` },
       })
       if (!res.ok) throw new Error('Failed to load figures')

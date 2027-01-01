@@ -14,7 +14,7 @@ export const institutionApplicationSchema = z.object({
 export type InstitutionApplicationInput = z.infer<typeof institutionApplicationSchema>
 
 export const reviewApplicationSchema = z.object({
-  action: z.enum(['approve', 'reject']),
+  action: z.enum(['approve', 'reject', 'finish_setup', 'send_welcome']),
   review_notes: z.string().trim().max(1000).optional(),
   rejection_reason: z.string().trim().max(1000).optional(),
 })

@@ -6,6 +6,7 @@ import { institutionApplicationSchema } from '@/lib/validations/institution-appl
 import { isFlagEnabled } from '@/lib/feature-flags'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { isPlatformAdmin } from '@/lib/route-access'
+import { adminsOf } from '@/lib/institutions/admins.server'
 
 
 /**
@@ -132,8 +133,11 @@ export async function GET(request: NextRequest) {
       return ApiErrors.internal('Failed to fetch applications.')
     }
 
+    const admins = await adminsOf(applications.map((a) => a.institution_id).filter((id): id is string => !!id))
+
     return apiSuccess({
-      applications: applications || [],
+      // `ready`: somebody can run the school.
+      applications: applications.map((a) => ({ ...a, ready: !!a.institution_id && admins.has(a.institution_id) })),
       total: count || 0,
       page,
       limit,
