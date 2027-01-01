@@ -79,14 +79,44 @@ describe('the organisation report', () => {
       ...tables,
     }
   }
-  async function report() {
-    const res = await reports(ask(`/api/institutions/${SCHOOL}/reports`), { params: Promise.resolve({ id: SCHOOL }) })
+  async function report(query = '') {
+    const res = await reports(ask(`/api/institutions/${SCHOOL}/reports${query}`), { params: Promise.resolve({ id: SCHOOL }) })
     return { status: res.status, ...(await res.json()) }
   }
   const certificates = async (rows: FakeRow[], members?: FakeRow[]) => {
     school({ certificates: rows, ...(members ? { cohort_members: members } : {}) })
     return (await report()).totals.certificates
   }
+
+  it('the dashboard’s short answer gives the same five figures as the report', async () => {
+    // One pupil is recorded as finished, and one has only completed every lesson.
+    // If that comes to count as finished, it has to in the short answer too.
+    const DONE = uuid(42)
+    const lesson = { id: uuid(61), course_id: COURSE.a }
+    school({
+      cohort_members: [member(COHORT.a), member(COHORT.a, { user_id: DONE }), member(COHORT.b, { user_id: DONE, status: 'completed' })],
+      certificates: [certificate({ course_id: COURSE.a })],
+      program_courses: [
+        { id: uuid(51), program_id: PROGRAM.a, course_id: COURSE.a, added_at: null, is_required: true },
+        { id: uuid(52), program_id: PROGRAM.b, course_id: COURSE.b, added_at: null, is_required: true },
+      ],
+      lessons: [lesson],
+      user_progress: [{ id: uuid(62), user_id: DONE, lesson_id: lesson.id, course_id: COURSE.a, completed_at: daysAgo(1) }],
+      course_enrollments: [{ id: uuid(63), user_id: DONE, course_id: COURSE.a, progress_percentage: 100 }],
+    })
+    const { totals } = await report()
+    const short = await report('?only=totals')
+    expect(short.cohorts).toBeUndefined()
+    expect(Object.keys(short.totals).sort()).toEqual(['active_learners', 'certificates', 'completion_rate', 'programs', 'team_members'])
+    expect(totals).toMatchObject(short.totals)
+    expect(totals).toMatchObject({ active_learners: 2, certificates: 1, programs: 2 })
+  })
+
+  it('the dashboard’s short answer is refused to the same people', async () => {
+    school({})
+    fake.tables.institution_members[0].role = 'instructor'
+    expect((await report('?only=totals')).status).toBe(403)
+  })
 
   describe('certificates', () => {
     it('counts the learner’s own program and its courses', async () => {
@@ -291,6 +321,31 @@ describe('the admin routes', () => {
     const { metrics: m } = await (await analytics(ask('/api/admin/analytics?days=30'))).json()
     expect(m.totalUsers).toBe(1)
     expect(m.activeUsers).toEqual({ dau: 1, wau: 1, mau: 1 })
+  })
+
+  it('analytics: the ten courses most people are in, before and after the database counts them', async () => {
+    fake.tables.courses = Array.from({ length: 12 }, (_, i) => ({ id: uuid(20 + i), title: `Course ${i}`, thumbnail_url: null }))
+    fake.tables.course_enrollments = fake.tables.courses.flatMap((course, i) =>
+      Array.from({ length: i + 1 }, (_, n) => ({ id: uuid(1000 + i * 20 + n), user_id: ADMIN, course_id: course.id, enrolled_at: daysAgo(90), completed_at: null }))
+    )
+    const popular = async () => {
+      const { popularCourses, metrics: m } = await (await analytics(ask('/api/admin/analytics?days=30'))).json()
+      return { popularCourses, courses: m.coursesWithEnrollments }
+    }
+    const before = await popular()
+    expect(before.courses).toBe(12)
+    expect(before.popularCourses).toHaveLength(10)
+    expect(before.popularCourses[0]).toEqual({ id: uuid(31), title: 'Course 11', thumbnail: '', enrollments: 12 })
+
+    const rpc = vi.spyOn(fakeClient, 'rpc')
+    rpc.mockResolvedValue({ data: { courses: before.popularCourses, courses_with_enrollments: 12 }, error: null })
+    fake.tables.course_enrollments = []
+    expect(await popular()).toEqual(before)
+    expect(rpc).toHaveBeenCalledWith('popular_courses', { p_limit: 10 })
+    // A figure that cannot be read is not shown as nothing.
+    rpc.mockResolvedValue({ data: null, error: { message: 'down' } })
+    expect((await analytics(ask('/api/admin/analytics'))).status).toBe(500)
+    rpc.mockRestore()
   })
 
   const enrolments = (n: number) =>

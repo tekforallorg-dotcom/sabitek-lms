@@ -4,12 +4,16 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { requireInstitutionAdmin } from '@/lib/api-auth'
 import { memberKey, readCohortMemberProgress } from '@/lib/cohorts/member-progress'
 import { countCohortCertificates, isCompletedPlace, isPlace, placeFigures } from '@/lib/cohorts/places'
+import type { InstitutionTotals } from '@/lib/institutions/dashboard-stats'
 import { readAll, readAllIn } from '@/lib/read-all'
 
 /**
  * Institution reports: the numbers an admin shows their board or funder.
  * Cohort-level progress and completion, program/course inventory, and
  * headline totals - all computed from live rows, never self-reported.
+ *
+ * `?only=totals` is for the dashboard: its five figures, without reading how far
+ * each learner has got in each course. None of the five may depend on that.
  */
 export async function GET(
   request: NextRequest,
@@ -23,6 +27,7 @@ export async function GET(
       'viewer',
     ])
     if ('error' in auth) return auth.error
+    const totalsOnly = request.nextUrl.searchParams.get('only') === 'totals'
 
     // Every query reads all its rows, and one that fails fails the report: a
     // figure is either right or not shown.
@@ -73,7 +78,7 @@ export async function GET(
     }
 
     // progress_pct is a column nothing writes; fill it from real course progress.
-    const memberProgress = await readCohortMemberProgress(cohorts, cohortMembers)
+    const memberProgress = totalsOnly ? new Map<string, number>() : await readCohortMemberProgress(cohorts, cohortMembers)
     for (const m of cohortMembers) {
       m.progress_pct = memberProgress.get(memberKey(m.cohort_id, m.user_id)) ?? 0
     }
@@ -119,6 +124,21 @@ export async function GET(
     // One person in two cohorts is one learner.
     const learnerCount = new Set(places.map((m) => m.user_id)).size
 
+    const certificateCount = countCohortCertificates(certificates, cohortMembers, {
+      programOfCohort: new Map(cohorts.map((c) => [c.id, c.program_id])),
+      coursesOfProgram,
+    })
+    if (totalsOnly) {
+      const totals: InstitutionTotals = {
+        programs: programs.length,
+        active_learners: learnerCount,
+        team_members: teamMembers.filter((m) => m.status === 'active').length,
+        certificates: certificateCount,
+        completion_rate: figures.completion_rate,
+      }
+      return apiSuccess({ totals })
+    }
+
     return apiSuccess({
       totals: {
         programs: programs.length,
@@ -130,10 +150,7 @@ export async function GET(
         places: figures.places,
         completions: figures.completed,
         completion_rate: figures.completion_rate,
-        certificates: countCohortCertificates(certificates, cohortMembers, {
-          programOfCohort: new Map(cohorts.map((c) => [c.id, c.program_id])),
-          coursesOfProgram,
-        }),
+        certificates: certificateCount,
         avg_progress:
           places.length > 0
             ? Math.round(
