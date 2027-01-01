@@ -86,7 +86,7 @@ describe('sending somebody on', () => {
 
   it('twice, and not again when they keep coming back', async () => {
     const tries = []
-    for (const at of [1_000, 3_000, 5_000, 7_000]) tries.push((await load()).sendHome('/instructor', tab(), at))
+    for (const at of [1_000, 30_000, 60_000, 90_000]) tries.push((await load()).sendHome('/instructor', tab(), at))
     expect(tries).toEqual([true, true, false, false])
     expect(went).toEqual(['/instructor', '/instructor'])
   })
@@ -104,7 +104,7 @@ describe('sending somebody on', () => {
     ;(await load()).arrived(tab())
     expect((await load()).sendHome('/instructor', tab(), 2_000)).toBe(true)
     for (const at of [3_000, 3_500]) expect((await load()).sendHome('/admin', tab(), at)).toBe(true)
-    expect((await load()).sendHome('/admin', tab(), 40_000)).toBe(true)
+    expect((await load()).sendHome('/admin', tab(), 130_000)).toBe(true)
   })
 
   it('asked twice while the page is still leaving, it goes once and nothing is wrong', async () => {

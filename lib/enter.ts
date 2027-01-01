@@ -12,7 +12,7 @@
 
 const SENT = 'sabitek-sent'
 /** Sent to one place more than twice in this time, without getting in anywhere: the site disagrees with itself. */
-const LATELY_MS = 30_000
+const LATELY_MS = 120_000
 const AT_MOST = 2
 
 /** Where this page is being left for. A guard can ask twice before it is gone. */
