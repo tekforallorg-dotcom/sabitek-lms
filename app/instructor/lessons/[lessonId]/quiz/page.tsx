@@ -1,466 +1,235 @@
 'use client'
 
-import { useState, useEffect, use } from 'react'
+import { use, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { plainLink, mainButton, Title } from '@/adaptive/ui/parts'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import { thisDevice } from '@/components/course-builder/device'
+import { card, Dialog, Field, Fold, oneLine, SaveBar, secondButton } from '@/components/course-builder/parts'
+import { quizPlace } from '@/components/course-builder/places'
+import QuestionCard from '@/components/course-builder/QuestionCard'
+import { blankQuestion, neededToPass, USUAL_PASS_MARK, type Question, type QuizForm, type QuizRow } from '@/components/course-builder/quiz'
+import Recovery, { standing } from '@/components/course-builder/Recovery'
+import { useUnsaved } from '@/components/course-builder/useUnsaved'
+import { useWork, Work } from '@/components/course-builder/work'
+import { inTime } from '@/lib/ask-server'
+import { isModuleQuiz } from '@/lib/lessons/module-quiz'
 import { supabase } from '@/lib/supabase'
-import { useRouter } from 'next/navigation'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import {
-  Trash2,
-  Plus,
-  Save,
-  ArrowLeft,
-  Clock,
-  Percent,
-  AlertCircle
-} from 'lucide-react'
-import { toast } from '@/components/ui/toast'
-
-interface Question {
-  id: string
-  question: string
-  options: string[]
-  correct_answer: number
-  explanation?: string
-}
-
-interface Quiz {
-  id?: string
-  title: string
-  pass_percentage: number
-  time_limit_minutes: number | null
-  questions: Question[]
-}
 
 interface PageProps {
   params: Promise<{ lessonId: string }>
 }
 
-export default function QuizPage({ params }: PageProps) {
-  const router = useRouter()
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [lessonTitle, setLessonTitle] = useState('')
-  const [lessonId, setLessonId] = useState<string>('')
-  const [courseSlug, setCourseSlug] = useState<string | null>(null)
-  const [quiz, setQuiz] = useState<Quiz>({
-    title: '',
-    pass_percentage: 70,
-    time_limit_minutes: null,
-    questions: []
-  })
+/** What came of opening it. */
+type Opened = 'opening' | 'open' | 'failed' | 'missing' | 'not-theirs'
 
-  const resolvedParams = use(params)
+export default function QuizPage({ params }: PageProps) {
+  const { lessonId } = use(params)
+  const [opened, setOpened] = useState<Opened>('opening')
+  const [lesson, setLesson] = useState<{ title: string; content_type?: string | null } | null>(null)
+  const [course, setCourse] = useState<{ slug: string; title: string; status: string } | null>(null)
+
+  const [work, setWork] = useState<Work<QuizForm, QuizRow> | null>(null)
+  // What happens to the typed text: see work.ts.
+  useWork(work)
+  const [deleted, setDeleted] = useState<{ question: Question; at: number } | null>(null)
+  const [leaving, setLeaving] = useState<null | (() => void)>(null)
+  const page = useRef<HTMLElement>(null)
+
+  const live = course?.status === 'published'
+
+  const open = async () => {
+    setOpened('opening')
+    try {
+      const { data: lessonData, error: lessonError } = await inTime(
+        supabase.from('lessons').select('title, course_id, content_type').eq('id', lessonId).maybeSingle()
+      )
+      if (lessonError) throw lessonError
+      if (!lessonData) return setOpened('missing')
+
+      const { data: { session }, error: sessionError } = await inTime(supabase.auth.getSession())
+      if (sessionError || !session) throw sessionError ?? new Error('Nobody is signed in')
+      const { data: courseData, error: courseError } = await inTime(
+        supabase.from('courses').select('instructor_id, slug, title, status').eq('id', lessonData.course_id).maybeSingle()
+      )
+      if (courseError) throw courseError
+      if (courseData?.instructor_id !== session.user.id) return setOpened('not-theirs')
+
+      // A quiz that could not be read is not "no quiz": saving would then make a second one.
+      const place = quizPlace(lessonId)
+      const quiz = await place.read(lessonId)
+      const title = isModuleQuiz(lessonData) ? lessonData.title : `${lessonData.title}: quiz`
+      // Nothing written yet: the first question is there to write in.
+      const start: QuizForm = { title, pass_percentage: USUAL_PASS_MARK, time_limit_minutes: null, questions: [blankQuestion()] }
+      const made = new Work<QuizForm, QuizRow>({
+        device: thisDevice(), user: session.user.id, course: lessonData.course_id, newItem: `quiz-${lessonId}`, itemOf: () => `quiz-${lessonId}`, start, row: quiz,
+        // The first quiz of a lesson goes by the id of the lesson, so that two tabs find each other's and make no second one.
+        id: lessonId,
+        place: {
+          ...place,
+          // One begun without questions looks as a new one does.
+          formOf: (row) => {
+            const form = place.formOf(row)
+            return { ...form, title: form.title || title, questions: form.questions.length > 0 ? form.questions : start.questions }
+          },
+        },
+      })
+      setDeleted(null)
+      setLesson(lessonData)
+      setCourse(courseData)
+      setWork(made)
+      setOpened('open')
+    } catch (error) {
+      console.error('Error opening the quiz:', error)
+      setOpened('failed')
+    }
+  }
 
   useEffect(() => {
-    setLessonId(resolvedParams.lessonId)
-    fetchLessonAndQuiz(resolvedParams.lessonId)
-  }, [resolvedParams.lessonId])
+    open()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lessonId])
 
-  async function fetchLessonAndQuiz(lessonIdParam: string) {
-    try {
-      setLoading(true)
-      setError(null)
+  // What happened is said at the top of the page, and the button is at the foot of the window.
+  const conflict = work?.conflict
+  useEffect(() => {
+    if (!conflict) return
+    const look = setTimeout(() => window.scrollTo?.(0, 0), 50)
+    return () => clearTimeout(look)
+  }, [conflict])
 
-      const { data: lessonData, error: lessonError } = await supabase
-        .from('lessons')
-        .select('title, course_id')
-        .eq('id', lessonIdParam)
-        .single()
-
-      if (lessonError) throw lessonError
-      setLessonTitle(lessonData.title)
-
-      const { data: { session } } = await supabase.auth.getSession()
-      if (session) {
-        const { data: courseData } = await supabase
-          .from('courses')
-          .select('instructor_id, slug')
-          .eq('id', lessonData.course_id)
-          .single()
-
-        setCourseSlug(courseData?.slug ?? null)
-
-        if (courseData?.instructor_id !== session.user.id) {
-          setError('You are not authorized to edit this quiz')
-          return
-        }
-      }
-
-      const { data: quizData, error: quizError } = await supabase
-        .from('quizzes')
-        .select('*')
-        .eq('lesson_id', lessonIdParam)
-        .single()
-
-      if (quizData) {
-        setQuiz({
-          id: quizData.id,
-          title: quizData.title || '',
-          pass_percentage: quizData.pass_percentage || 70,
-          time_limit_minutes: quizData.time_limit_minutes || null,
-          questions: quizData.questions || []
-        })
-      }
-    } catch (error: any) {
-      console.error('Error fetching data:', error)
-      if (error.code !== 'PGRST116') {
-        setError(error.message)
-      }
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  function addQuestion() {
-    const newQuestion: Question = {
-      id: Date.now().toString(),
-      question: '',
-      options: ['', '', '', ''],
-      correct_answer: 0,
-      explanation: ''
-    }
-    setQuiz(prev => ({
-      ...prev,
-      questions: [...prev.questions, newQuestion]
-    }))
-  }
-
-  function updateQuestion(index: number, field: keyof Question, value: any) {
-    setQuiz(prev => ({
-      ...prev,
-      questions: prev.questions.map((q, i) =>
-        i === index ? { ...q, [field]: value } : q
-      )
-    }))
-  }
-
-  function updateOption(questionIndex: number, optionIndex: number, value: string) {
-    setQuiz(prev => ({
-      ...prev,
-      questions: prev.questions.map((q, i) =>
-        i === questionIndex
-          ? { ...q, options: q.options.map((opt, j) => j === optionIndex ? value : opt) }
-          : q
-      )
-    }))
-  }
-
-  function removeQuestion(index: number) {
-    setQuiz(prev => ({
-      ...prev,
-      questions: prev.questions.filter((_, i) => i !== index)
-    }))
-  }
-
-  async function saveQuiz() {
-    try {
-      setSaving(true)
-      setError(null)
-
-      if (!quiz.title) {
-        setError('Quiz title is required')
-        return
-      }
-
-      if (quiz.questions.length === 0) {
-        setError('At least one question is required')
-        return
-      }
-
-      for (let i = 0; i < quiz.questions.length; i++) {
-        const q = quiz.questions[i]
-        if (!q.question) {
-          setError(`Question ${i + 1}: Question text is required`)
-          return
-        }
-        if (q.options.some(opt => !opt)) {
-          setError(`Question ${i + 1}: All options must be filled`)
-          return
-        }
-      }
-
-      const quizData = {
-        lesson_id: lessonId,
-        title: quiz.title,
-        pass_percentage: quiz.pass_percentage,
-        time_limit_minutes: quiz.time_limit_minutes,
-        questions: quiz.questions,
-        updated_at: new Date().toISOString()
-      }
-
-      if (quiz.id) {
-        const { error: updateError } = await supabase
-          .from('quizzes')
-          .update(quizData)
-          .eq('id', quiz.id)
-
-        if (updateError) {
-          console.error('Update error:', updateError)
-          throw updateError
-        }
-      } else {
-        const { data: newQuizData, error: insertError } = await supabase
-          .from('quizzes')
-          .insert(quizData)
-          .select()
-          .single()
-
-        if (insertError) {
-          console.error('Create error:', insertError)
-          throw insertError
-        }
-
-        if (newQuizData) {
-          setQuiz(prev => ({ ...prev, id: newQuizData.id }))
-        }
-      }
-
-      toast.success('Quiz saved successfully!')
-    } catch (error: any) {
-      console.error('Error saving quiz:', error)
-      toast.error(`Failed to save quiz: ${error.message || 'Unknown error'}`)
-      setError(error.message || 'Failed to save quiz')
-    } finally {
-      setSaving(false)
-    }
-  }
+  useUnsaved(!!work?.unsaved, (go) => {
+    work?.flush()
+    setLeaving(() => go)
+  })
 
   // Back to the course this quiz belongs to; to the list if it is not known.
-  const backHref = courseSlug ? `/instructor/courses/${courseSlug}` : '/instructor'
+  const back = <Link href={course ? `/instructor/courses/${course.slug}` : '/instructor'} className={plainLink}>{course ? `Back to ${course.title}` : 'Back to courses'}</Link>
 
-  const inputClasses = "rounded-xl bg-white/70 border-gray-200 placeholder:text-gray-400 focus:border-red-400 focus:ring-red-400"
-  const labelClasses = "text-sm font-medium text-gray-700"
-
-  if (loading) {
+  if (opened === 'opening') return <SabiPageLoader text="Opening the quiz..." />
+  if (opened === 'failed') return <ConnectionProblem title="We could not open this quiz." onRetry={open} />
+  if (opened !== 'open' || !lesson || !work) {
     return (
-      <div className="min-h-screen bg-gray-50">
-        <div className="container mx-auto px-4 py-8 max-w-4xl">
-          <div className="animate-pulse space-y-4">
-            <div className="h-8 bg-gray-50 rounded-xl w-1/3"></div>
-            <div className="h-64 bg-gray-50 rounded-xl"></div>
-          </div>
-        </div>
-      </div>
+      <main className="mx-auto max-w-3xl px-4 pb-24 pt-6 sm:px-6">
+        {back}
+        <h1 className="mt-4 text-3xl font-medium tracking-tight text-gray-900">{opened === 'missing' ? 'This lesson is not there any more.' : 'This quiz belongs to another instructor.'}</h1>
+        <p className="mt-3 text-lg text-gray-600">{opened === 'missing' ? 'It may have been deleted in another tab.' : 'Only the instructor of a course can change its quizzes.'}</p>
+      </main>
     )
   }
 
+  const { form, row, fault, type: change, state } = work
+  const changeQuestion = (at: number, part: Partial<Question>) => change({ questions: work.form.questions.map((one, i) => (i === at ? { ...one, ...part } : one)) })
+  /** To a field by its name, once it is there. */
+  const goTo = (where: string) =>
+    setTimeout(() => {
+      const field = page.current?.querySelector?.<HTMLElement>(`[data-field="${where}"]`)
+      field?.closest('details')?.setAttribute('open', '')
+      field?.focus()
+      field?.scrollIntoView?.({ block: 'center' })
+    })
+
+  const addQuestion = () => {
+    change({ questions: [...work.form.questions, blankQuestion(work.form.questions.length)] })
+    goTo(`q${form.questions.length}`)
+  }
+  const removeQuestion = (at: number) => {
+    setDeleted({ question: form.questions[at], at })
+    change({ questions: work.form.questions.filter((_, i) => i !== at) })
+  }
+  const putBack = () => {
+    if (!deleted) return
+    const now = work.form.questions
+    change({ questions: [...now.slice(0, deleted.at), deleted.question, ...now.slice(deleted.at)] })
+    setDeleted(null)
+  }
+  /** True: all of it is in the course, and it can be left. */
+  const save = async (): Promise<boolean> => {
+    const outcome = await work.save()
+    if (work.fault) goTo(work.fault.where)
+    if (outcome === 'saved') setDeleted(null)
+    return outcome === 'saved'
+  }
+
+  const many = form.questions.length
+  const passMark = form.pass_percentage ?? USUAL_PASS_MARK
+  const pass = many > 0 ? `Learners pass with ${neededToPass(many, passMark)} of ${many} right.` : ''
+  const settings = `${passMark}% to pass · ${form.time_limit_minutes ? `${form.time_limit_minutes} minutes` : 'No time limit'}`
+  const standingNow = standing(work as never, { live: live && !!row, idle: row && row.questions && work.saved.questions[0]?.question ? pass : 'Write a question, its answers, and choose the right one.' })
+  const says = standingNow === 'Saved.' ? `Saved. ${pass}` : standingNow
+
   return (
     <div className="min-h-screen bg-gray-50">
-      <div className="container mx-auto px-4 py-8 sm:py-10 max-w-4xl">
-        <button
-          onClick={() => router.push(backHref)}
-          className="flex items-center gap-2 text-gray-500 hover:text-red-600 transition-colors mb-6"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span className="text-sm">{courseSlug ? 'Back to Course' : 'Back to Dashboard'}</span>
-        </button>
+      {leaving && (
+        <Dialog
+          title="Save the quiz first?"
+          message={work.onDevice ? 'Your changes are not in the course yet. If you leave, they stay on this device and are offered the next time you open this quiz here.' : 'You have changes here that are not saved.'}
+          onClose={() => setLeaving(null)}
+          actions={[
+            { label: 'Keep editing', onClick: () => setLeaving(null) },
+            { label: 'Leave without saving', onClick: () => { setLeaving(null); leaving() } },
+            { label: 'Save and go on', main: true, onClick: async () => { setLeaving(null); if (await save()) leaving() } },
+          ]}
+        />
+      )}
 
-        <div className="mb-6">
-          <p className="text-xs font-medium uppercase tracking-[0.2em] text-red-600 mb-2">Quiz builder</p>
-          <h1 className="text-2xl sm:text-3xl font-medium tracking-tight text-gray-900">
-            {quiz.id ? 'Edit the' : 'Create a'} <span className="font-serif italic text-red-600">quiz</span> for {lessonTitle}
-          </h1>
+      <main ref={page} className="mx-auto max-w-3xl px-4 pb-24 pt-4 sm:px-6 sm:pt-6">
+        {back}
+        <div className="mb-8 mt-1 break-words">
+          {isModuleQuiz(lesson) ? <p className="mb-1 text-lg text-gray-600">Quiz at the end of a module</p> : <p className="mb-1 text-lg text-gray-600">Quiz for the lesson</p>}
+          <Title as="h1" size="text-3xl sm:text-4xl">{lesson.title}</Title>
         </div>
 
-        {error && (
-          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl mb-6 flex items-center text-sm">
-            <AlertCircle className="w-5 h-5 mr-2 flex-shrink-0" />
-            {error}
-          </div>
-        )}
-
-        {/* Quiz Settings */}
-        <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 mb-8">
-          <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
-          <div className="px-5 sm:px-8 py-5 border-b border-gray-200">
-            <h2 className="text-lg font-medium tracking-tight text-gray-900">Quiz Settings</h2>
-          </div>
-          <div className="px-5 sm:px-8 py-6 space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="title" className={labelClasses}>Quiz Title</Label>
-              <Input
-                id="title"
-                value={quiz.title}
-                onChange={(e) => setQuiz(prev => ({ ...prev, title: e.target.value }))}
-                placeholder="Enter quiz title"
-                className={inputClasses}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="pass_percentage" className={labelClasses}>
-                  <Percent className="w-4 h-4 inline mr-1 text-red-500" />
-                  Pass Percentage
-                </Label>
-                <Input
-                  id="pass_percentage"
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={quiz.pass_percentage}
-                  onChange={(e) => setQuiz(prev => ({
-                    ...prev,
-                    pass_percentage: parseInt(e.target.value) || 70
-                  }))}
-                  className={inputClasses}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="time_limit" className={labelClasses}>
-                  <Clock className="w-4 h-4 inline mr-1 text-red-500" />
-                  Time Limit (minutes)
-                </Label>
-                <Input
-                  id="time_limit"
-                  type="number"
-                  min="0"
-                  value={quiz.time_limit_minutes || ''}
-                  onChange={(e) => setQuiz(prev => ({
-                    ...prev,
-                    time_limit_minutes: e.target.value ? parseInt(e.target.value) : null
-                  }))}
-                  placeholder="No limit"
-                  className={inputClasses}
-                />
-              </div>
-            </div>
-          </div>
+        <div className="[&>*]:mb-6">
+          <Recovery work={work} what="quiz" tell={(other) => (
+            <ol className="list-decimal space-y-3 pl-6">
+              {other.questions.map((one, i) => (
+                <li key={i}>{one.question}<span className="block text-gray-600">{(one.options ?? []).map((option, o) => (o === one.correct_answer ? `${option} (right)` : option)).join(' · ')}</span></li>
+              ))}
+            </ol>
+          )} />
         </div>
 
-        {/* Questions */}
-        <div className="space-y-6">
-          <div className="flex justify-between items-center">
-            <div className="flex items-center gap-3">
-              <h2 className="text-xl font-medium tracking-tight text-gray-900">Questions</h2>
-              <span className="px-3 py-1 bg-red-50 border border-gray-200 text-red-600 rounded-full text-xs font-medium">
-                {quiz.questions.length}
-              </span>
-            </div>
-            <Button
-              onClick={addQuestion}
-              variant="ghost"
-              className="hover:bg-red-50 rounded-full text-gray-400 hover:text-red-500"
-            >
-              <Plus className="w-4 h-4 mr-2" />
-              Add Question
-            </Button>
-          </div>
-
-          {quiz.questions.map((question, qIndex) => (
-            <div key={question.id} className="border border-gray-200 rounded-xl bg-white/70 shadow-sm">
-              <div className="px-5 sm:px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-                <div className="flex items-center gap-3">
-                  <span className="w-8 h-8 rounded-lg bg-red-50 border border-gray-200 text-red-600 flex items-center justify-center text-sm font-medium flex-shrink-0">
-                    {qIndex + 1}
-                  </span>
-                  <h3 className="text-base font-medium tracking-tight text-gray-900">Question {qIndex + 1}</h3>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => removeQuestion(qIndex)}
-                  className="hover:bg-red-50 rounded-full text-gray-400 hover:text-red-500"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Button>
-              </div>
-              <div className="px-5 sm:px-6 py-5 space-y-4">
-                <div className="space-y-2">
-                  <Label className={labelClasses}>Question Text</Label>
-                  <Textarea
-                    value={question.question}
-                    onChange={(e) => updateQuestion(qIndex, 'question', e.target.value)}
-                    placeholder="Enter your question"
-                    rows={3}
-                    className={inputClasses}
-                  />
-                </div>
-
-                <div className="space-y-3">
-                  <Label className={labelClasses}>Answer Options</Label>
-                  <RadioGroup
-                    value={question.correct_answer.toString()}
-                    onValueChange={(value) => updateQuestion(qIndex, 'correct_answer', parseInt(value))}
-                  >
-                    {question.options.map((option, oIndex) => (
-                      <div
-                        key={oIndex}
-                        className={`flex items-center space-x-3 px-3 py-2 rounded-xl border transition-colors ${
-                          question.correct_answer === oIndex
-                            ? 'bg-green-50 border-green-100'
-                            : 'bg-white/70 border-gray-200'
-                        }`}
-                      >
-                        <RadioGroupItem
-                          value={oIndex.toString()}
-                          id={`q${qIndex}-o${oIndex}`}
-                          className="text-red-600 focus:ring-red-500 border-gray-200"
-                        />
-                        <Input
-                          value={option}
-                          onChange={(e) => updateOption(qIndex, oIndex, e.target.value)}
-                          placeholder={`Option ${oIndex + 1}`}
-                          className={`flex-1 ${inputClasses}`}
-                        />
-                        {question.correct_answer === oIndex && (
-                          <span className="px-3 py-1 bg-green-50 border border-green-100 text-green-700 rounded-full text-xs font-medium flex-shrink-0">
-                            Correct
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </RadioGroup>
-                </div>
-
-                <div className="space-y-2">
-                  <Label className={labelClasses}>Explanation (Optional)</Label>
-                  <Textarea
-                    value={question.explanation || ''}
-                    onChange={(e) => updateQuestion(qIndex, 'explanation', e.target.value)}
-                    placeholder="Explain why this answer is correct"
-                    rows={2}
-                    className={inputClasses}
-                  />
-                </div>
-              </div>
-            </div>
+        <div className="space-y-5">
+          {form.questions.map((question, n) => (
+            <QuestionCard key={question.id ?? n} question={question} n={n} fault={fault} change={(part) => changeQuestion(n, part)} onDelete={() => removeQuestion(n)} />
           ))}
-
-          {quiz.questions.length === 0 && (
-            <div className="border border-dashed border-gray-200 bg-gray-50 rounded-xl text-center py-10 px-4 text-sm text-gray-500">
-              No questions added yet. Click &quot;Add Question&quot; to get started.
-            </div>
-          )}
         </div>
 
-        {/* Actions */}
-        <div className="flex gap-3 mt-8">
-          <Button
-            onClick={saveQuiz}
-            disabled={saving || quiz.questions.length === 0}
-            className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
-          >
-            <span className="relative flex items-center">
-              <Save className="w-4 h-4 mr-2" />
-              {saving ? 'Saving...' : (quiz.id ? 'Update Quiz' : 'Save Quiz')}
-            </span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => router.push(backHref)}
-            className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
-          >
-            Cancel
-          </Button>
+        <div className="my-5 flex flex-wrap items-center gap-x-6 gap-y-2">
+          <button type="button" data-field="add" className={secondButton} onClick={addQuestion}>{many === 0 ? 'Add a question' : 'Add another question'}</button>
+          <p role="status" className="text-base text-gray-600">
+            {deleted && <>Question {deleted.at + 1} is deleted. <button type="button" className={plainLink} onClick={putBack}>Undo</button></>}
+          </p>
         </div>
-      </div>
+
+        <div className={`${card} mb-5 px-4 sm:px-8 [&>details]:border-t-0`}>
+            <Fold title="Title, pass mark and time" now={settings}>
+              <Field label="Title" problem={fault?.where === 'title' ? fault.message : null}>
+                {(control) => <input {...control} data-field="title" maxLength={255} value={form.title} onChange={(e) => change({ title: e.target.value })} className={oneLine} />}
+              </Field>
+              <div className="grid gap-6 sm:grid-cols-2">
+                <Field label="Pass mark, in percent" hint={many > 0 ? `${neededToPass(many, passMark)} of ${many} right` : undefined} problem={fault?.where === 'pass' ? fault.message : null}>
+                  {(control) => <input {...control} data-field="pass" type="number" inputMode="numeric" min="1" max="100" value={form.pass_percentage ?? ''} onChange={(e) => change({ pass_percentage: e.target.value ? parseInt(e.target.value) : null })} placeholder={String(USUAL_PASS_MARK)} className={oneLine} />}
+                </Field>
+                <Field label="Time limit, in minutes">
+                  {(control) => <input {...control} type="number" inputMode="numeric" min="0" value={form.time_limit_minutes || ''} onChange={(e) => change({ time_limit_minutes: parseInt(e.target.value) || null })} placeholder="No limit" className={oneLine} />}
+                </Field>
+              </div>
+            </Fold>
+        </div>
+          <SaveBar
+            alone
+            button={
+              <button type="button" onClick={save} disabled={work.busy} className={mainButton}>
+                {state === 'saving' ? 'Saving...' : conflict ? (conflict.now ? 'Save mine instead' : 'Save quiz') : live && row ? 'Save changes' : 'Save quiz'}
+              </button>
+            }
+          >
+            {says}
+          </SaveBar>
+      </main>
     </div>
   )
 }

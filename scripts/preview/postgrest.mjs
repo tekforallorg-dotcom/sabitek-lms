@@ -222,6 +222,10 @@ export function answer(db, { method, url, headers, body }) {
   } else {
     // Written to the arrays, so it lasts as long as this process.
     if (method === 'POST') {
+      // An id is there once.
+      if (!params.get('on_conflict') && [body].flat().some((row) => row.id && db[table].some((one) => one.id === row.id))) {
+        return { status: 409, body: { code: '23505', message: `duplicate key value violates unique constraint "${table}_pkey"` } }
+      }
       const columns = params.get('on_conflict')?.split(',')
       const leave = (headers.prefer ?? '').includes('resolution=ignore-duplicates')
       all = [body].flat().flatMap((row) => {
@@ -235,6 +239,9 @@ export function answer(db, { method, url, headers, body }) {
     } else if (method === 'PATCH') {
       all = query(db, table, params, person?.id)
       for (const row of all) Object.assign(row, clock(body))
+    } else if (method === 'DELETE') {
+      all = query(db, table, params, person?.id)
+      db[table] = db[table].filter((row) => !all.includes(row))
     } else {
       return { status: 405, body: { message: `The preview does not ${method}` } }
     }

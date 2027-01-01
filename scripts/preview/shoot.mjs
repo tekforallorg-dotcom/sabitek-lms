@@ -233,6 +233,27 @@ const SHOTS = [
     ...(who === 'class45' ? [`document.querySelectorAll('details').forEach((d) => { d.open = true })`] : [])] }])),
 ]
 
+// The course builder: a course being made, what it needs next, a lesson being written, its quiz.
+const rest = (ms) => `new Promise((r) => setTimeout(r, ${ms}))`
+const course = (who) => `/instructor/courses/using-data-${who}`
+SHOTS.push(
+  ...[LAPTOP, PHONE, [360, 740]].flatMap((size) => [
+    [`builder-blocked-${size[0]}`, 'builder', size, { path: course('builder'), full: true }],
+    [`builder-lesson-${size[0]}`, 'builder', size, { path: course('builder'), steps: [press('1Understanding data'), rest(2500)] }],
+    [`builder-quiz-${size[0]}`, 'builderready', size, { path: course('builderready'), full: true, steps: [press('1Understanding data'), rest(1500), press('Edit quiz'), rest(3500)] }],
+  ]),
+  ...[LAPTOP, PHONE].flatMap((size) => [
+    [`builder-create-${size[0]}`, 'builder', size, { path: '/instructor/courses/create', full: true }],
+    [`builder-ready-${size[0]}`, 'builderready', size, { path: course('builderready'), full: true }],
+    [`builder-live-${size[0]}`, 'builderlive', size, { path: course('builderlive'), full: true }],
+    [`builder-details-${size[0]}`, 'builder', size, { path: course('builder'), full: true, steps: [press('Edit title'), press('More details')] }],
+    [`builder-module-${size[0]}`, 'builder', size, { path: course('builder'), steps: [press('Edit module')] }],
+    [`builder-order-${size[0]}`, 'builder', size, { path: course('builder'), steps: [press('Change order')] }],
+    [`builder-new-${size[0]}`, 'builder', size, { path: course('builder'), steps: [press('Add a lesson'), rest(2500), press('More text tools')] }],
+    [`builder-question-${size[0]}`, 'builder', size, { path: course('builder'), steps: [press('Add questions'), rest(3500), press('Save quiz')] }],
+  ]),
+)
+
 const profile = mkdtempSync(join(tmpdir(), 'instructor-shots-'))
 const port = 9400 + Math.floor(Math.random() * 400)
 const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--hide-scrollbars', '--no-first-run', '--disable-extensions', 'about:blank'], { stdio: 'ignore' })
