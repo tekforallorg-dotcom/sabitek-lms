@@ -42,11 +42,15 @@ async function ask(handler: Handler, who: string | null, { path = '/', params = 
 const routes = import.meta.glob<Record<string, Handler>>('../app/api/**/route.ts')
 const route = (path: string) => routes[`../app/api/${path}/route.ts`]()
 
+/** The database says no to a change of the team, as its trigger would. */
+let refuseWrites: string | null = null
+
 beforeAll(() => {
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const method = init?.method ?? 'GET'
     const table = url.pathname.split('/').pop()!
+    if (refuseWrites && table === 'institution_members' && method !== 'GET') return Response.json({ code: 'P0001', message: refuseWrites }, { status: 400 })
     if (method === 'DELETE') {
       const gone = url.searchParams.get('id')!.slice(3)
       db[table] = db[table].filter((row) => row.id !== gone)
@@ -146,7 +150,6 @@ describe('the team', () => {
 
 describe('what the review found', () => {
   const place = (who: string) => db.institution_members.find((m) => m.user_id === people[who].id) as Row & { role: string }
-  const person = (who: string) => db.users.find((user) => user.id === people[who].id) as Row & { role: string }
 
   it('only its own admin changes a school', async () => {
     const { PATCH } = await route('institutions/[id]')
@@ -169,32 +172,15 @@ describe('what the review found', () => {
     }
   })
 
-  it('two admins who remove each other at the same moment leave one', async () => {
-    const { DELETE } = await route('institutions/[id]/members/[memberId]')
-    place('manager').role = 'institution_admin'
-    const remove = (who: string, whom: string) => ask(DELETE, who, { params: { id: SCHOOL, memberId: place(whom).id }, method: 'DELETE' })
-    await Promise.all([remove('principal', 'manager'), remove('manager', 'principal')])
-    const left = ['principal', 'manager'].filter((who) => place(who)?.role === 'institution_admin')
-    expect(left.length).toBeGreaterThan(0)
-    for (const [who, role] of [['principal', 'institution_admin'], ['manager', 'program_manager']] as const) {
-      if (place(who)) place(who).role = role
-      else db.institution_members.push({ id: `put-back-${who}`, user_id: people[who].id, institution_id: SCHOOL, role, status: 'active' })
+  it('the database keeps an admin at every school, and its refusal is said in words', async () => {
+    const { PATCH, DELETE } = await route('institutions/[id]/members/[memberId]')
+    const options = { params: { id: SCHOOL, memberId: place('manager').id }, body: { role: 'viewer' } }
+    refuseWrites = 'last_admin'
+    for (const [handler, method] of [[PATCH, 'PATCH'], [DELETE, 'DELETE']] as const) {
+      expect(await ask(handler, 'principal', { ...options, method })).toMatchObject({ status: 400, body: { error: 'Your school needs at least one admin. Nothing was changed.' } })
     }
-  })
-
-  it('teaching ends with the place that gave it, and not for somebody who teaches elsewhere', async () => {
-    const { PATCH } = await route('institutions/[id]/members/[memberId]')
-    const make = (who: string, role: string) => ask(PATCH, 'principal', { params: { id: SCHOOL, memberId: place(who).id }, method: 'PATCH', body: { role } })
-    await make('viewer', 'instructor')
-    expect(person('viewer').role).toBe('instructor')
-    await make('viewer', 'viewer')
-    expect(person('viewer').role).toBe('learner')
-    const open = { id: 'own-public', instructor_id: people.writer.id, institution_id: null, status: 'draft' }
-    db.courses.push(open)
-    await make('writer', 'viewer')
-    expect(person('writer').role).toBe('instructor')
-    await make('writer', 'instructor')
-    db.courses.splice(db.courses.indexOf(open), 1)
+    refuseWrites = null
+    expect(place('manager').role).toBe('program_manager')
   })
 
   it('with a place at two schools, the work is where they carry most, and courses go where they teach', async () => {
@@ -217,6 +203,10 @@ describe('what the review found', () => {
     const { POST } = await route('programs')
     const body = { institution_id: SCHOOL, name: 'Early programme', description: 'Before approval', visibility: 'private' }
     expect((await ask(POST, 'principal', { method: 'POST', body })).body.error).toContain('waiting for approval')
+    const { PATCH } = await route('programs/[id]')
+    expect((await ask(PATCH, 'principal', { params: { id: PROGRAM }, method: 'PATCH', body: { status: 'active' } })).body.error).toContain('waiting for approval')
+    const cohort = await route('cohorts/[id]')
+    expect((await ask(cohort.PATCH, 'principal', { params: { id: DRAFT_COHORT }, method: 'PATCH', body: { status: 'active' } })).body.error).toContain('waiting for approval')
     school.status = 'approved'
   })
 

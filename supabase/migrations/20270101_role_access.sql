@@ -11,10 +11,15 @@
 -- 2. "Platform admin" in the database means an ACTIVE super admin. The unused
 --    platform_role values (support, partnerships ...) no longer count as one.
 -- 3. A school's own course is read by the people who run the school and its
---    cohorts, its author, and learners in a cohort that has it. Not by every
---    viewer and instructor on the team.
+--    cohorts, its author, learners in a cohort that has it, and who bought it.
+--    Not by every viewer and instructor on the team.
 -- 4. A course can be filed under a school only by somebody who teaches there
 --    or runs it.
+-- 5. A school always has an admin. Two who remove each other at the same moment
+--    are taken one after the other, and the second is refused.
+-- 6. Being made an instructor by a school opens the instructor's area, and losing
+--    that place closes it again, in the same step. Somebody who was an
+--    instructor before keeps it.
 begin;
 
 -- 1 ---------------------------------------------------------------------------
@@ -77,6 +82,12 @@ as $function$
                 and im.role::text in ('institution_admin', 'program_manager', 'facilitator')
             )
             or exists (
+              select 1 from public.course_purchases cp
+              where cp.course_id = co.id
+                and cp.user_id = p_user
+                and cp.status::text = 'successful'
+            )
+            or exists (
               select 1
               from public.cohort_members cm
               join public.cohorts c on c.id = cm.cohort_id
@@ -122,6 +133,110 @@ revoke execute on function public.courses_check_school() from public, anon, auth
 drop trigger if exists courses_check_school on public.courses;
 create trigger courses_check_school before insert or update of institution_id on public.courses
   for each row execute function public.courses_check_school();
+
+-- 5 ---------------------------------------------------------------------------
+create or replace function public.institution_keeps_an_admin()
+returns trigger
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+  still_admin boolean := false;
+begin
+  if old.role::text <> 'institution_admin' or old.status::text <> 'active' then
+    return coalesce(new, old);
+  end if;
+  if tg_op = 'UPDATE' then
+    still_admin := new.role::text = 'institution_admin' and new.status::text = 'active'
+                   and new.institution_id = old.institution_id;
+  end if;
+  if still_admin then
+    return new;
+  end if;
+  -- One at a time for each school. No row: the school itself is being deleted.
+  perform 1 from public.institutions where id = old.institution_id for update;
+  if not found then
+    return coalesce(new, old);
+  end if;
+  -- The person's whole account is being deleted: that is not stopped here.
+  if tg_op = 'DELETE' and not exists (select 1 from public.users where id = old.user_id) then
+    return old;
+  end if;
+  if not exists (
+    select 1 from public.institution_members
+    where institution_id = old.institution_id
+      and id <> old.id
+      and role::text = 'institution_admin'
+      and status::text = 'active'
+  ) then
+    raise exception 'last_admin' using errcode = 'P0001';
+  end if;
+  return coalesce(new, old);
+end;
+$function$;
+
+revoke execute on function public.institution_keeps_an_admin() from public, anon, authenticated;
+drop trigger if exists institution_keeps_an_admin on public.institution_members;
+create trigger institution_keeps_an_admin before update or delete on public.institution_members
+  for each row execute function public.institution_keeps_an_admin();
+
+-- 6 ---------------------------------------------------------------------------
+alter table public.institution_members add column if not exists opened_teaching boolean not null default false;
+comment on column public.institution_members.opened_teaching is
+  'This place made the person an instructor (users.role). It is undone when the place ends.';
+
+create or replace function public.teaching_follows_place()
+returns trigger
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+  teaches boolean := false;
+  taught boolean := false;
+  next_place uuid;
+begin
+  if tg_op <> 'DELETE' then
+    teaches := new.role::text = 'instructor' and new.status::text = 'active';
+  end if;
+  if tg_op <> 'INSERT' then
+    taught := old.opened_teaching;
+  end if;
+
+  if teaches then
+    update public.users set role = 'instructor'::public.user_role
+     where id = new.user_id and role = 'learner'::public.user_role;
+    -- Kept as it was, whoever writes it; only the hand-over below sets it from outside.
+    new.opened_teaching := found or taught or (pg_trigger_depth() > 1 and new.opened_teaching);
+    return new;
+  end if;
+
+  -- (When the whole account is being deleted there is nobody left to change.)
+  if taught and exists (select 1 from public.users where id = old.user_id) then
+    -- Teaching somewhere else as well: that place carries it from now on.
+    select id into next_place from public.institution_members
+     where user_id = old.user_id and id <> old.id and role::text = 'instructor' and status::text = 'active'
+     limit 1;
+    if next_place is not null then
+      update public.institution_members set opened_teaching = true where id = next_place;
+    else
+      update public.users set role = 'learner'::public.user_role
+       where id = old.user_id and role = 'instructor'::public.user_role;
+    end if;
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  new.opened_teaching := false;
+  return new;
+end;
+$function$;
+
+revoke execute on function public.teaching_follows_place() from public, anon, authenticated;
+drop trigger if exists teaching_follows_place on public.institution_members;
+create trigger teaching_follows_place before insert or update or delete on public.institution_members
+  for each row execute function public.teaching_follows_place();
 
 commit;
 

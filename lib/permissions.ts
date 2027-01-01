@@ -40,7 +40,7 @@ export function staffMay(role: string | null | undefined, action: StaffAction): 
   return (WHO_MAY[action] as readonly string[]).includes(role ?? '')
 }
 
-/** With a place at more than one school, the pages are about the one where they carry the most; of two alike, the first given. */
+/** With a place at more than one school, the pages are about the one where they carry the most; of two alike, the one they joined first. Given oldest first. */
 export function mostResponsible<T extends { role: string }>(places: T[]): T | null {
   const rank = ({ role }: T) => ['institution_admin', 'program_manager', 'facilitator', 'instructor', 'viewer'].indexOf(role)
   return [...places].sort((a, b) => rank(a) - rank(b))[0] ?? null

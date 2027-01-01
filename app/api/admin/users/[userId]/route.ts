@@ -78,6 +78,10 @@ export async function PATCH(
 
     if (updateError) {
       console.error('Error updating user:', updateError)
+      if (action === 'activate') {
+        const { error } = await setSignIn('876000h')
+        if (error) console.error('Sign-in left open for a closed account:', error.message)
+      }
       return NextResponse.json({ error: 'Failed to update user' }, { status: 500 })
     }
 

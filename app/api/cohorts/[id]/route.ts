@@ -3,6 +3,7 @@ import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateCohortSchema } from '@/lib/validations/program'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
 import { isPlace, placeFigures } from '@/lib/cohorts/places'
@@ -194,6 +195,9 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     if (!staffMay(membership?.role, 'manageCohorts')) {
       return ApiErrors.forbidden('Not authorized to update this cohort')
+    }
+    if (!(await isSchoolOpen(existingCohort.program.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     const body = await request.json()

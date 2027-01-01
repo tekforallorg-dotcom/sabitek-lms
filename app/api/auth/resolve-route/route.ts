@@ -36,7 +36,7 @@ export async function GET(request: NextRequest) {
         .select('role, institution:institutions!inner(name)')
         .eq('user_id', user.id)
         .eq('status', 'active')
-        .order('created_at', { ascending: false }),
+        .order('created_at', { ascending: true }),
     ])
 
     // A failed lookup must not be answered as "this person is a learner": the

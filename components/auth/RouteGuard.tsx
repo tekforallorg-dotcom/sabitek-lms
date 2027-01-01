@@ -164,11 +164,16 @@ export default function RouteGuard({
                 return
               }
               // Once more on a poor connection: without an answer nobody's work is known.
-              const ask = () => fetchMyMembership(session.access_token).catch(() => null)
+              // One that hangs is given up, or the second would never be sent.
+              const ask = (again = false) =>
+                Promise.race([
+                  fetchMyMembership(session.access_token, { fresh: again }).catch(() => null),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+                ])
               let res = await ask()
               if (!res || res.status >= 500 || res.status === 429) {
                 await new Promise((resolve) => setTimeout(resolve, 2000))
-                res = await ask()
+                res = await ask(true)
               }
               if (!res) {
                 setStuckFor(user.id)

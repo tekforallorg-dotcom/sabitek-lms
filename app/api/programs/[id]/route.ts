@@ -4,6 +4,7 @@ import { apiSuccess, ApiErrors } from '@/lib/api-response'
 import { updateProgramSchema } from '@/lib/validations/program'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isSchoolOpen } from '@/lib/permissions.server'
 import { staffMay } from '@/lib/permissions'
 
 
@@ -180,6 +181,9 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     if (!canManageProgram(membership?.role)) {
       return ApiErrors.forbidden('Not authorized to update this program')
+    }
+    if (!(await isSchoolOpen(existingProgram.institution_id))) {
+      return ApiErrors.forbidden('Your school is still waiting for approval. This opens once it is approved.')
     }
 
     const body = await request.json()

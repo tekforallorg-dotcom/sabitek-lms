@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
       `)
       .eq('user_id', user.id)
       .eq('status', 'active')
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: true })
 
     if (error) {
       console.error('Error fetching membership:', error)

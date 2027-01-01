@@ -58,6 +58,13 @@ SELECT EXISTS (
 );
 $function$;
 
+drop trigger if exists institution_keeps_an_admin on public.institution_members;
+drop function if exists public.institution_keeps_an_admin();
+drop trigger if exists teaching_follows_place on public.institution_members;
+drop function if exists public.teaching_follows_place();
+-- The column opened_teaching stays: nothing reads it once the trigger is gone,
+-- and it is needed if the file is run again.
+
 drop trigger if exists courses_check_school on public.courses;
 drop function if exists public.courses_check_school();
 
