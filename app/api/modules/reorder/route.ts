@@ -25,6 +25,42 @@ async function canManageCourse(userId: string, courseId: string): Promise<boolea
   return isPlatformAdmin(userProfile)
 }
 
+/** The database does not have the function yet: the migration has not been run there. */
+const isMissingFunction = ({ code }: { code: string }) => code === 'PGRST202' || code === '42883'
+
+/** Until then, as before: one module after another. */
+async function reorderInSteps(module_ids: string[]) {
+  // Two-phase update to avoid any unique-constraint conflict on (course_id, order_index).
+  // Phase 1: park everything at large positive indices (still satisfies `positive_order_index >= 1`).
+  const phase1Updates = module_ids.map((id, idx) =>
+    supabaseAdmin
+      .from('modules')
+      .update({ order_index: 10000 + idx, updated_at: new Date().toISOString() })
+      .eq('id', id)
+  )
+  const phase1Results = await Promise.all(phase1Updates)
+  const phase1Failed = phase1Results.find(r => r.error)
+  if (phase1Failed?.error) {
+    console.error('Error reordering modules (phase 1):', phase1Failed.error)
+    return ApiErrors.internal('Failed to reorder modules')
+  }
+
+  // Phase 2: assign final positions (1-indexed).
+  const phase2Updates = module_ids.map((id, idx) =>
+    supabaseAdmin
+      .from('modules')
+      .update({ order_index: idx + 1, updated_at: new Date().toISOString() })
+      .eq('id', id)
+  )
+  const phase2Results = await Promise.all(phase2Updates)
+  const phase2Failed = phase2Results.find(r => r.error)
+  if (phase2Failed?.error) {
+    console.error('Error reordering modules (phase 2):', phase2Failed.error)
+    return ApiErrors.internal('Failed to reorder modules')
+  }
+  return null
+}
+
 /**
  * POST /api/modules/reorder
  * Bulk reorder modules within a course.
@@ -67,33 +103,20 @@ export async function POST(request: NextRequest) {
       return ApiErrors.badRequest('All modules must belong to the same course')
     }
 
-    // Two-phase update to avoid any unique-constraint conflict on (course_id, order_index).
-    // Phase 1: park everything at large positive indices (still satisfies `positive_order_index >= 1`).
-    const phase1Updates = module_ids.map((id, idx) =>
-      supabaseAdmin
-        .from('modules')
-        .update({ order_index: 10000 + idx, updated_at: new Date().toISOString() })
-        .eq('id', id)
-    )
-    const phase1Results = await Promise.all(phase1Updates)
-    const phase1Failed = phase1Results.find(r => r.error)
-    if (phase1Failed?.error) {
-      console.error('Error reordering modules (phase 1):', phase1Failed.error)
-      return ApiErrors.internal('Failed to reorder modules')
+    // All of it or nothing, in the database (20270102_teachers.sql).
+    const { error: reorderError } = await supabaseAdmin.rpc('reorder_modules', {
+      p_course: course_id,
+      p_modules: module_ids,
+    })
+    if (reorderError && !isMissingFunction(reorderError)) {
+      console.error('Error reordering modules:', reorderError)
+      return reorderError.message.includes('module_not_in_course')
+        ? ApiErrors.badRequest('All modules must belong to the same course')
+        : ApiErrors.internal('Failed to reorder modules')
     }
-
-    // Phase 2: assign final positions (1-indexed).
-    const phase2Updates = module_ids.map((id, idx) =>
-      supabaseAdmin
-        .from('modules')
-        .update({ order_index: idx + 1, updated_at: new Date().toISOString() })
-        .eq('id', id)
-    )
-    const phase2Results = await Promise.all(phase2Updates)
-    const phase2Failed = phase2Results.find(r => r.error)
-    if (phase2Failed?.error) {
-      console.error('Error reordering modules (phase 2):', phase2Failed.error)
-      return ApiErrors.internal('Failed to reorder modules')
+    if (reorderError) {
+      const failed = await reorderInSteps(module_ids)
+      if (failed) return failed
     }
 
     await supabaseAdmin.from('audit_logs').insert({

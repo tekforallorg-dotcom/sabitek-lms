@@ -44,6 +44,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import ConnectionProblem from '@/components/ui/ConnectionProblem'
+import { answerOf, askServer } from '@/lib/ask-server'
 
 interface Institution {
   id: string
@@ -133,9 +135,10 @@ export default function InstitutionDashboardPage() {
   const router = useRouter()
   const [institution, setInstitution] = useState<Institution | null>(null)
   const [members, setMembers] = useState<InstitutionMember[]>([])
+  const [membersFailed, setMembersFailed] = useState(false)
   const [userRole, setUserRole] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
   const [totals, setTotals] = useState<InstitutionTotals | null>(null)
   const [totalsState, setTotalsState] = useState<'loading' | 'ready' | 'failed'>('loading')
 
@@ -192,27 +195,29 @@ export default function InstitutionDashboardPage() {
     }
   }
 
-  const fetchInstitutionData = async () => {
+  // `again`: somebody pressed Try again, so nothing that is on hand will do.
+  const fetchInstitutionData = async (again = false) => {
     try {
       setLoading(true)
-      setError(null)
+      setFailed(false)
 
-      const { data: { session } } = await supabase.auth.getSession()
+      const { data: { session }, error: noSession } = await supabase.auth.getSession()
       if (!session) {
-        router.push('/auth/login')
+        // A session that could not be renewed on a bad connection is still there.
+        if (noSession) setFailed(true)
+        else router.push('/auth/login')
         return
       }
 
-      const response = await fetchMyMembership(session.access_token)
-
-      if (!response.ok) {
-        setError('You are not a member of any institution')
-        setLoading(false)
+      const answer = await answerOf<InstitutionMember & { institution_id: string; institution: Institution }>(() =>
+        fetchMyMembership(session.access_token, { fresh: again })
+      )
+      // "not-found": the server said so, and the page below says it too.
+      if (answer.kind !== 'ok') {
+        setFailed(answer.kind === 'failed')
         return
       }
-
-      const result = await response.json()
-      const membership = result.data || result
+      const membership = answer.data
 
       // Viewers are read-only stakeholders (board, funders): send them
       // straight to Reports, they never see the management dashboard.
@@ -233,17 +238,11 @@ export default function InstitutionDashboardPage() {
       // ask for both at once instead of one after the other.
       const loadMembers = async () => {
         if (membership.role !== 'institution_admin' && membership.role !== 'program_manager') return
-        const membersResponse = await fetch(`/api/institutions/${membership.institution_id}/members`, {
-          headers: {
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-        })
-
-        if (membersResponse.ok) {
-          const data = await membersResponse.json()
-          const membersData = data.data?.members || data.members || []
-          setMembers(membersData)
-        }
+        const team = await askServer<{ members?: InstitutionMember[] }>(
+          `/api/institutions/${membership.institution_id}/members`
+        )
+        setMembersFailed(team.kind !== 'ok')
+        if (team.kind === 'ok') setMembers(team.data.members || [])
       }
       const loadInvites = async () => {
         if (membership.role !== 'institution_admin') return
@@ -252,7 +251,7 @@ export default function InstitutionDashboardPage() {
       await Promise.all([loadMembers(), loadInvites()])
     } catch (err) {
       console.error('Error fetching institution:', err)
-      setError('Failed to load institution data')
+      setFailed(true)
     } finally {
       setLoading(false)
     }
@@ -347,7 +346,11 @@ export default function InstitutionDashboardPage() {
     return <SabiPageLoader text="Loading dashboard..." />
   }
 
-  if (error || !institution) {
+  if (failed) {
+    return <ConnectionProblem title="We could not open your dashboard." onRetry={() => fetchInstitutionData(true)} />
+  }
+
+  if (!institution) {
     return (
       <div className="min-h-screen bg-gray-50">
         <div className="bg-white border-b border-gray-200">
@@ -366,7 +369,7 @@ export default function InstitutionDashboardPage() {
             <h2 className="text-xl font-medium tracking-tight text-gray-900 mb-2">
               No institution <span className="font-serif italic text-red-600">found</span>
             </h2>
-            <p className="text-gray-600 mb-6">{error || 'You are not a member of any institution yet.'}</p>
+            <p className="text-gray-600 mb-6">You are not a member of any institution yet.</p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <Link href="/institution/apply">
                 <Button className="relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all">
@@ -582,7 +585,7 @@ export default function InstitutionDashboardPage() {
                 <div className="w-12 h-12 bg-red-50 border border-gray-200 rounded-xl flex items-center justify-center mx-auto mb-3">
                   <Users className="w-6 h-6 text-red-400" />
                 </div>
-                <p>No team members yet</p>
+                <p>{membersFailed ? 'We could not load your team. Open this page again to see it.' : 'No team members yet'}</p>
               </div>
             ) : (
               <div className="space-y-3">

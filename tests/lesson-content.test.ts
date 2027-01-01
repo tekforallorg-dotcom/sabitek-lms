@@ -155,6 +155,6 @@ describe('where lesson HTML is drawn', () => {
       'components/editor/rich-text-editor.tsx: cleanLessonHtml(content)',
       'components/viewer/LessonReader.tsx: html',
     ])
-    expect(readFileSync('components/viewer/LessonReader.tsx', 'utf8')).toContain('const html = useMemo(() => cleanLessonHtml(content), [content])')
+    expect(readFileSync('components/viewer/LessonReader.tsx', 'utf8')).toMatch(/const clean = cleanLessonHtml\(content\)\s+return lowData \? holdPictures\(clean\) : clean/)
   })
 })

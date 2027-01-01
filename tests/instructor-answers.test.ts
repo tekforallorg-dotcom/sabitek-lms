@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, ALREADY_ANSWERED } from '@/lib/api-refusals'
-import { FRESH_FOR, GIVE_UP_AFTER, homeStore, keepFresh, sendAnswer, SETTLED_AFTER } from '@/lib/instructor-home/client'
+import { FRESH_FOR, GIVE_UP_AFTER, homeStore, keepFresh, RECENT, sendAnswer, SETTLED_AFTER } from '@/lib/instructor-home/client'
 
 const browser = vi.hoisted(() => ({ signedIn: 'mariam' }))
 vi.mock('@/lib/supabase', () => ({
@@ -106,7 +106,30 @@ describe('what the dashboard says after an answer', () => {
 
   // As reproduced in review: the page is loaded again before the answer is
   // saved, or it was sent from another tab. Nothing here knows of it.
-  it('puts itself right within a minute, whatever changed the figures', async () => {
+  it('asks for nothing when somebody comes back soon after the last answer', async () => {
+    const { close, turn } = openPage()
+    const leaveFor = async (ms: number) => {
+      turn('hidden')
+      await settle(ms)
+      turn('visible')
+      await settle()
+    }
+    await leaveFor(RECENT / 2)
+    expect(reads).toBe(0)
+    await leaveFor(RECENT)
+    expect(reads).toBe(1)
+    // That answer is the one to go by now; one that did not come is not.
+    await leaveFor(RECENT / 2)
+    expect(reads).toBe(1)
+    online = false
+    await leaveFor(RECENT)
+    online = true
+    await leaveFor(1)
+    expect(reads).toBe(3)
+    close()
+  })
+
+  it('puts itself right in five minutes, whatever changed the figures', async () => {
     const { close, turn } = openPage()
     waiting = 2
     await settle(FRESH_FOR)

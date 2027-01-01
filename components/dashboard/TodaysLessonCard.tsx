@@ -34,7 +34,7 @@ export default function TodaysLessonCard() {
     <Link
       key={lesson.cohort_id}
       href={lesson.href}
-      className="mb-6 flex flex-wrap items-center justify-between gap-4 bg-red-600 hover:bg-red-700 text-white rounded-xl p-5 ring-1 ring-red-600/50 transition-colors"
+      className="flex flex-wrap items-center justify-between gap-4 bg-red-600 hover:bg-red-700 text-white rounded-xl p-5 ring-1 ring-red-600/50 transition-colors"
     >
       <span className="min-w-0">
         <span className="block text-xs font-medium text-white/80">Today&apos;s lesson · {lesson.cohort_name}</span>

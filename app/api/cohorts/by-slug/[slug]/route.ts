@@ -12,7 +12,7 @@ export async function GET(
   try {
     const { slug } = await params
 
-    const { data: cohort } = await supabaseAdmin
+    const { data: cohort, error } = await supabaseAdmin
       .from('cohorts')
       .select(
         'id, name, slug, description, status, enrollment_mode, seat_limit, start_date, end_date, enrollment_start_date, enrollment_end_date, program_id'
@@ -20,6 +20,8 @@ export async function GET(
       .eq('slug', slug)
       .maybeSingle()
 
+    // Not being able to look is not the same as there being no such class.
+    if (error) throw new Error(error.message)
     if (!cohort || cohort.status === 'archived') {
       return NextResponse.json({ error: 'Cohort not found' }, { status: 404 })
     }

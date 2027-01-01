@@ -1,7 +1,6 @@
 import { NextRequest } from 'next/server'
 import { extractBearerToken } from '@/lib/validations'
 import { apiSuccess, ApiErrors } from '@/lib/api-response'
-import { notify } from '@/lib/notifications'
 import { sendCourseInLibraryEmail } from '@/lib/email'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
@@ -34,35 +33,44 @@ export async function POST(
       return apiSuccess({ notified: 0 })
     }
 
-    const { data: admins } = await supabaseAdmin
+    const { data: admins, error: adminsError } = await supabaseAdmin
       .from('institution_members')
-      .select('user_id, user:users(email, full_name)')
+      .select('user_id, user:users!institution_members_user_id_fkey(email, full_name)')
       .eq('institution_id', course.institution_id)
       .eq('role', 'institution_admin')
       .eq('status', 'active')
+    if (adminsError) throw new Error(adminsError.message)
 
     const instructor: any = Array.isArray(course.instructor) ? course.instructor[0] : course.instructor
     const instructorName = instructor?.full_name || 'An instructor'
 
-    let notified = 0
-    for (const admin of admins || []) {
-      const adminUser: any = Array.isArray(admin.user) ? admin.user[0] : admin.user
-      notify(admin.user_id, {
-        type: 'system',
-        title: 'New course in your Library',
-        body: `${instructorName} published "${course.title}". Add it to a program to run it with cohorts.`,
-        href: '/institution/courses',
+    // Waited for, so the teacher hears what really happened. An admin counts as
+    // told when the bell or the email reached them.
+    const told = await Promise.all(
+      admins.map(async (admin) => {
+        const adminUser: any = Array.isArray(admin.user) ? admin.user[0] : admin.user
+        const [bell, email] = await Promise.all([
+          supabaseAdmin.from('notifications').insert({
+            user_id: admin.user_id,
+            type: 'system',
+            title: 'New course in your Library',
+            body: `${instructorName} published "${course.title}". Add it to a program to run it with cohorts.`,
+            href: '/institution/courses',
+          }),
+          adminUser?.email
+            ? sendCourseInLibraryEmail({
+                to: adminUser.email,
+                adminName: adminUser.full_name || 'there',
+                instructorName,
+                courseTitle: course.title,
+              })
+            : { success: false },
+        ])
+        if (bell.error) console.error('publish notification failed:', bell.error.message)
+        return !bell.error || email.success
       })
-      if (adminUser?.email) {
-        sendCourseInLibraryEmail({
-          to: adminUser.email,
-          adminName: adminUser.full_name || 'there',
-          instructorName,
-          courseTitle: course.title,
-        }).catch(() => {})
-      }
-      notified++
-    }
+    )
+    const notified = told.filter(Boolean).length
 
     return apiSuccess({ notified })
   } catch (error) {

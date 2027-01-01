@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Textarea } from '@/components/ui/textarea'
 import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
-import { askServer, whatToDo, worthTryingAgain } from '@/lib/ask-server'
+import { askServer, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
 import { signInPath } from '@/lib/post-auth-redirect'
 import { createSubmissions } from '@/lib/quizzes/submission'
 import { useAuthContext } from '@/components/providers/auth-provider'
