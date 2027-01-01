@@ -49,7 +49,7 @@ export default function QuestionCard({ question, n, fault, change, onDelete }: {
         </fieldset>
 
         <Field label="Why is it right?" hint="You can leave this empty">
-          {(control) => <textarea {...control} rows={1} value={question.explanation || ''} onChange={(e) => change({ explanation: e.target.value })} placeholder="Learners see this with the result" className={`${manyLines} [field-sizing:content]`} />}
+          {(control) => <textarea {...control} rows={1} value={question.explanation || ''} onChange={(e) => change({ explanation: e.target.value })} placeholder="Learners see this when they pass" className={`${manyLines} [field-sizing:content]`} />}
         </Field>
       </div>
       <button type="button" className={`${quietLink} mt-2`} onClick={onDelete} aria-label={`Delete question ${n + 1}`}>Delete this question</button>
