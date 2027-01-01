@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** The lesson page in a browser stand-in, with the server's answers made up here. */
 
-const { router, auth, params, progress } = vi.hoisted(() => ({
+const { router, auth, params, progress, saveNote } = vi.hoisted(() => ({
+  saveNote: vi.fn(),
   router: { push: vi.fn() },
   auth: { user: { id: 'ada' } as { id: string } | null, loading: false },
   params: { slug: 'maths', lessonSlug: 'one' },
@@ -17,6 +18,7 @@ vi.mock('@/components/ai/lesson-summary', () => ({ default: () => null }))
 vi.mock('@/components/ai/lesson-qa', () => ({ default: () => null }))
 vi.mock('@/components/lessons/LessonQuestions', () => ({ default: () => null }))
 vi.mock('@/components/ui/toast', () => ({ toast: { warning: vi.fn() } }))
+vi.mock('@/lib/lessons/notes', async (original) => ({ ...(await original<object>()), saveNote: (_: unknown, note: unknown) => saveNote(note) }))
 vi.mock('@/lib/auth-fetch', () => ({ authFetch: async () => Response.json({}) }))
 vi.mock('@/lib/supabase', () => {
   const chain: Record<string, unknown> = {}
@@ -168,6 +170,54 @@ describe('while a lesson is open', () => {
   })
 })
 
+describe('notes', () => {
+  const write = (text: string) =>
+    act(async () => {
+      const notes = box.querySelector('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(notes, text)
+      notes.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const inTheBox = () => box.querySelector('textarea')!.value
+  const loaded = { id: 1, content: 'old', updated_at: 'v1' }
+
+  it('sends the version it was written from, and shows both texts when another window saved first', async () => {
+    lessonAnswer = async () => Response.json(payload({ notes: loaded }))
+    await draw()
+    await write('mine')
+    // A refresh brings a newer note; what is being written still started from the old one.
+    lessonAnswer = async () => Response.json(payload({ notes: { id: 1, content: 'theirs', updated_at: 'v2' } }))
+    await announce()
+    const both = { id: 1, content: 'theirs\n\nmine', updated_at: 'v3' }
+    saveNote.mockResolvedValueOnce({ note: both, merged: true })
+    await press('Save Notes')
+    expect(saveNote).toHaveBeenLastCalledWith({ userId: 'ada', lessonId: 'l1', text: 'mine', seen: loaded })
+    expect(inTheBox()).toBe('theirs\n\nmine')
+    expect(box.textContent).toContain('You also changed these notes in another window. We kept both.')
+
+    await write('tidied')
+    saveNote.mockResolvedValueOnce({ note: { ...both, content: 'tidied', updated_at: 'v4' }, merged: false })
+    await press('Save Notes')
+    expect(saveNote).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'tidied', seen: both }))
+    expect(box.textContent).not.toContain('We kept both')
+  })
+
+  it('what is typed while a save is on its way is not lost, and a save that fails keeps the text', async () => {
+    lessonAnswer = async () => Response.json(payload({ notes: loaded }))
+    await draw()
+    await write('mine')
+    let arrive!: (answer: unknown) => void
+    saveNote.mockReturnValueOnce(new Promise((done) => (arrive = done)))
+    await press('Save Notes')
+    await write('mine and more')
+    await act(async () => arrive({ note: { id: 1, content: 'theirs\n\nmine', updated_at: 'v3' }, merged: true }))
+    expect(inTheBox()).toBe('theirs\n\nmine and more')
+    saveNote.mockResolvedValueOnce({ error: 'down' })
+    await press('Save Notes')
+    expect(box.textContent).toContain('We could not save your notes right now')
+    expect(inTheBox()).toContain('and more')
+  })
+})
+
 describe('handing in the quiz', () => {
   const start = async () => {
     await draw()
@@ -207,6 +257,18 @@ describe('handing in the quiz', () => {
     expect(button('Saving your answers…', main()).disabled).toBe(true)
     await act(async () => arrive())
     expect(main().textContent).toContain('Score: 0%')
+  })
+
+  it('failed: says which to study, and that the right answers come with a pass', async () => {
+    const results = [{ question_id: 'q1', selected_answer: 1, is_correct: true }, { question_id: 'q2', selected_answer: 0, is_correct: false }]
+    gradeAnswer = async () => Response.json({ score: 50, passed: false, correctAnswers: 1, totalQuestions: 2, results })
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    expect(main().textContent).toContain('Your: a ✗')
+    expect(main().textContent).toContain('Study the questions marked ✗')
+    expect(main().textContent).not.toContain('Correct:')
   })
 
   it('a lost connection keeps the answers, and Try again sends the same id', async () => {

@@ -16,8 +16,19 @@ export function parseQuizQuestions(raw: unknown): any[] {
   return Array.isArray(qs) ? qs : []
 }
 
-/** Used when a quiz row has no pass mark set. Matches check_course_completion(). */
+/** Used when a quiz row has no pass mark set. */
 const DEFAULT_PASS_PERCENTAGE = 70
+
+/** Of one lesson's quizzes, oldest first, the one that counts: the first with questions. */
+function quizThatCounts<Q extends { questions: unknown; pass_percentage: number | null }>(oldestFirst: Q[]) {
+  for (const quiz of oldestFirst) {
+    const questions = parseQuizQuestions(quiz.questions)
+    if (questions.length > 0) {
+      return { ...quiz, questions, pass_percentage: quiz.pass_percentage ?? DEFAULT_PASS_PERCENTAGE }
+    }
+  }
+  return null
+}
 
 export interface SanitizedQuiz {
   id: string
@@ -48,13 +59,26 @@ export async function readLessonQuiz(lessonId: string) {
     .order('created_at')
     .order('id')
   if (error) throw new Error(`Failed to load lesson quiz: ${error.message}`)
-  for (const quiz of data ?? []) {
-    const questions = parseQuizQuestions(quiz.questions)
-    if (questions.length > 0) {
-      return { ...quiz, questions, pass_percentage: quiz.pass_percentage ?? DEFAULT_PASS_PERCENTAGE }
-    }
+  return quizThatCounts(data ?? [])
+}
+
+/** The quiz of each of these lessons that has one, by the same rule. Throws when they could not be read. */
+export async function readQuizzesOfLessons(
+  lessonIds: string[]
+): Promise<Map<string, { title: string; pass_percentage: number }>> {
+  const { data, error } = await supabaseAdmin
+    .from('quizzes')
+    .select('id, lesson_id, title, pass_percentage, questions')
+    .in('lesson_id', lessonIds)
+    .order('created_at')
+    .order('id')
+  if (error) throw new Error(`Failed to load lesson quizzes: ${error.message}`)
+  const found = new Map<string, { title: string; pass_percentage: number }>()
+  for (const lessonId of lessonIds) {
+    const quiz = quizThatCounts(data.filter((row) => row.lesson_id === lessonId))
+    if (quiz) found.set(lessonId, { title: quiz.title, pass_percentage: quiz.pass_percentage })
   }
-  return null
+  return found
 }
 
 /**

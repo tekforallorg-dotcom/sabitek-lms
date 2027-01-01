@@ -49,6 +49,8 @@ interface CohortReport {
   active_members: number
   avg_progress: number
   completed: number
+  /** The program has no required course with lessons, so nobody can finish it. */
+  cannot_finish: boolean
   at_risk: number
 }
 
@@ -144,7 +146,7 @@ export default function InstitutionReportsPage() {
           csvCell(c.end_date ? c.end_date.slice(0, 10) : ''),
           csvCell(c.active_members),
           csvCell(c.avg_progress),
-          csvCell(c.completed),
+          csvCell(c.cannot_finish ? 'No required courses' : c.completed),
           csvCell(c.at_risk),
         ].join(',')
       )
@@ -367,9 +369,13 @@ export default function InstitutionReportsPage() {
                           </div>
 
                           <div className="flex items-center gap-3 flex-shrink-0">
-                            <span className="text-sm text-green-700 tabular-nums whitespace-nowrap">
-                              {cohort.completed} <span className="text-green-600/70">done</span>
-                            </span>
+                            {cohort.cannot_finish ? (
+                              <span className="text-sm text-gray-500 whitespace-nowrap">No required courses</span>
+                            ) : (
+                              <span className="text-sm text-green-700 tabular-nums whitespace-nowrap">
+                                {cohort.completed} <span className="text-green-600/70">done</span>
+                              </span>
+                            )}
                             {cohort.at_risk > 0 && (
                               <span
                                 title="No activity in 14+ days"

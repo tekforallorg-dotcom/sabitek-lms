@@ -9,6 +9,7 @@ import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
 import { askServer, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
 import { signInPath } from '@/lib/post-auth-redirect'
+import { bothNotes, saveNote, type SavedNote } from '@/lib/lessons/notes'
 import { createSubmissions } from '@/lib/quizzes/submission'
 import { useAuthContext } from '@/components/providers/auth-provider'
 import LessonSummary from '@/components/ai/lesson-summary'
@@ -83,7 +84,7 @@ interface Quiz {
     id: string
     question: string
     options: string[]
-    // correct_answer/explanation stay server-side; grading returns them
+    // correct_answer/explanation stay server-side; passing returns them
     correct_answer?: number
     explanation?: string
   }>
@@ -220,9 +221,12 @@ export default function LessonViewerPage() {
 
   // Notes state
   const [notesContent, setNotesContent] = useState('')
-  const [notesId, setNotesId] = useState<string | null>(null)
   const [savingNotes, setSavingNotes] = useState(false)
   const [notesSaved, setNotesSaved] = useState(false)
+  // The note was changed in another window too, and both texts were kept.
+  const [notesMerged, setNotesMerged] = useState(false)
+  // The note as this page last read or saved it, to notice a change made elsewhere.
+  const savedNote = useRef<SavedNote | null>(null)
   // What is in the notes box and not saved yet. A refresh must not replace it.
   const unsavedNotes = useRef<string | null>(null)
 
@@ -240,9 +244,10 @@ export default function LessonViewerPage() {
     results?: Array<{
       question_id: string
       selected_answer: number
-      correct_answer: number
       is_correct: boolean
-      explanation: string | null
+      // Only once the quiz is passed.
+      correct_answer?: number
+      explanation?: string | null
     }>
   } | null>(null)
 
@@ -320,6 +325,7 @@ export default function LessonViewerPage() {
       if (!quiet) {
         shownFor.current = null
         unsavedNotes.current = null
+        setNotesMerged(false)
         setLoading(true)
         setLoadProblem(null)
         setProgramLock(null)
@@ -440,10 +446,10 @@ export default function LessonViewerPage() {
         // Still being written.
       } else if (data.notes) {
         setNotesContent(data.notes.content || '')
-        setNotesId(data.notes.id)
+        savedNote.current = data.notes
       } else {
         setNotesContent('')
-        setNotesId(null)
+        savedNote.current = null
       }
 
       // Sanitized quiz - correct answers never reach the browser (grading
@@ -606,84 +612,32 @@ export default function LessonViewerPage() {
 
     setSavingNotes(true)
     setNotesSaved(false)
-    const savedNotes = () => {
+    setNotesMerged(false)
+    const shown = shownFor.current
+    try {
+      const result = await saveNote(supabase, { userId: user.id, lessonId: lesson.id, text: notesContent, seen: savedNote.current })
+      if ('error' in result) throw result.error
+      // Another lesson was opened meanwhile: this note is saved, and not for that page.
+      if (shownFor.current !== shown) return
+
       saves.current++
-      if (unsavedNotes.current === notesContent) unsavedNotes.current = null
+      savedNote.current = result.note
+      const box = unsavedNotes.current
+      if (box === null || box === notesContent) {
+        unsavedNotes.current = null
+        if (result.merged) setNotesContent(result.note.content)
+      } else if (result.merged) {
+        // More was typed while this was on its way.
+        unsavedNotes.current = box.startsWith(notesContent)
+          ? result.note.content + box.slice(notesContent.length)
+          : bothNotes(notesContent, result.note.content, box)
+        setNotesContent(unsavedNotes.current)
+      }
+      setNotesMerged(result.merged)
       setNotesSaved(true)
       setTimeout(() => setNotesSaved(false), 3000)
-    }
-
-    try {
-      const { data: existingNote } = await supabase
-        .from('lesson_notes')
-        .select('*')
-        .eq('lesson_id', lesson.id)
-        .eq('user_id', user.id)
-        .maybeSingle()
-
-      if (existingNote) {
-        const updateData: any = { updated_at: new Date().toISOString() }
-        if ('notes' in existingNote) updateData.notes = notesContent.trim()
-        else if ('content' in existingNote) updateData.content = notesContent.trim()
-        else if ('note_content' in existingNote) updateData.note_content = notesContent.trim()
-        else updateData.content = notesContent.trim()
-
-        const { error: updateError } = await supabase
-          .from('lesson_notes')
-          .update(updateData)
-          .eq('id', existingNote.id)
-          .eq('user_id', user.id)
-
-        if (updateError) {
-          console.error('Notes update error:', updateError)
-          showModal('Not saved', 'We could not save your notes right now. Please try again in a moment.', 'error')
-        } else {
-          setNotesId(existingNote.id)
-          savedNotes()
-        }
-      } else {
-        const noteData = {
-          user_id: user.id,
-          lesson_id: lesson.id,
-          content: notesContent.trim(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }
-
-        const { data: newNote, error: insertError } = await supabase
-          .from('lesson_notes')
-          .insert([noteData])
-          .select()
-          .single()
-
-        if (insertError) {
-          const altNoteData = {
-            user_id: user.id,
-            lesson_id: lesson.id,
-            notes: notesContent.trim(),
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          }
-
-          const { data: altNewNote, error: altInsertError } = await supabase
-            .from('lesson_notes')
-            .insert([altNoteData])
-            .select()
-            .single()
-
-          if (altInsertError) {
-            showModal('Error', 'Failed to create notes. Please check the table structure.', 'error')
-          } else {
-            setNotesId(altNewNote.id)
-            savedNotes()
-          }
-        } else {
-          setNotesId(newNote.id)
-          savedNotes()
-        }
-      }
     } catch (error) {
-      console.error('Unexpected error:', error)
+      console.error('Notes not saved:', error)
       showModal('Not saved', 'We could not save your notes right now. Please try again in a moment.', 'error')
     } finally {
       setSavingNotes(false)
@@ -1110,6 +1064,11 @@ export default function LessonViewerPage() {
 
                           <div className="space-y-3 max-h-64 overflow-y-auto pr-2">
                             <h4 className="font-medium text-sm sticky top-0 bg-white py-2">Review Answers:</h4>
+                            {!quizResults?.passed && (
+                              <p className="text-xs text-gray-600">
+                                Study the questions marked ✗, then try again. You will see the right answers once you pass.
+                              </p>
+                            )}
                             {quiz.questions.map((question, index) => {
                               const questionId = question.id || `q-${index}`
                               const graded = quizResults?.results?.find((r) => r.question_id === questionId)
@@ -1398,6 +1357,11 @@ export default function LessonViewerPage() {
                       rows={7}
                       className="w-full resize-none text-sm bg-white/70 border-gray-200 focus:border-red-300 focus:ring-red-300 rounded-xl"
                     />
+                    {notesMerged && (
+                      <p role="status" className="text-sm text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+                        You also changed these notes in another window. We kept both. Read them through and take out what you do not need.
+                      </p>
+                    )}
                     <div className="flex justify-end">
                       <Button
                         onClick={saveNotes}

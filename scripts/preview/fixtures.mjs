@@ -42,7 +42,7 @@ export function buildWorld() {
   const db = {
     users: [], institutions: [], institution_members: [], courses: [], modules: [], lessons: [], quizzes: [],
     course_enrollments: [], user_progress: [], quiz_attempts: [], lesson_questions: [], notifications: [],
-    cohorts: [], cohort_facilitators: [], cohort_today: [], cohort_today_opens: [], cohort_members: [], programs: [], program_courses: [], course_purchases: [],
+    cohorts: [], cohort_facilitators: [], cohort_today: [], cohort_today_opens: [], cohort_members: [], programs: [], program_courses: [], course_purchases: [], certificates: [], lesson_notes: [],
   }
   let nextId = 1
   const id = (kind) => uuid(kind, nextId++)

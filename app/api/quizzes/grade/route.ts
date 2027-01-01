@@ -26,13 +26,27 @@ function early<T>(work: Promise<T>): Promise<() => T> {
 interface GradedAnswer {
   question_id: string
   selected_answer: number
-  correct_answer: number
   is_correct: boolean
-  explanation: string | null
+  /** The answer key, for an attempt that passed. */
+  correct_answer?: number
+  explanation?: string | null
 }
 
+/**
+ * Every quiz in a course counts towards its certificate and can be taken again,
+ * so an attempt that did not pass says which questions were wrong and not what
+ * is right. This is also how it is saved: a pupil can read their own attempts.
+ */
+const withoutKey = ({ question_id, selected_answer, is_correct }: GradedAnswer): GradedAnswer => ({
+  question_id,
+  selected_answer,
+  is_correct,
+})
+
 /** What the page is told, whether the attempt was saved just now or the first time it was sent. */
-function graded(score: number, passed: boolean, results: GradedAnswer[]) {
+function graded(score: number, passed: boolean, answers: GradedAnswer[]) {
+  // An attempt saved before this rule may still have the key in it.
+  const results = passed ? answers : answers.map(withoutKey)
   return NextResponse.json({
     score,
     passed,
@@ -126,9 +140,9 @@ export async function POST(request: NextRequest) {
     if (!mayWork()) {
       return NextResponse.json({ error: 'Enrol in this course to take its quizzes' }, { status: 403 })
     }
-    // Grading returns the correct answers and explanations, and a pass counts
-    // towards unlocking and the certificate. A quiz is only graded for a
-    // lesson the learner has reached.
+    // Passing returns the correct answers and explanations, and counts towards
+    // unlocking and the certificate. A quiz is only graded for a lesson the
+    // learner has reached.
     if (isLocked()) {
       return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
@@ -154,7 +168,7 @@ export async function POST(request: NextRequest) {
 
     // Grade
     let correctCount = 0
-    const results: GradedAnswer[] = questions.map((q: any, i: number) => {
+    const marked: GradedAnswer[] = questions.map((q: any, i: number) => {
       const qid = q.id || `q-${i}`
       const selected = answers[qid]
       const isCorrect = selected === q.correct_answer
@@ -170,6 +184,7 @@ export async function POST(request: NextRequest) {
 
     const score = Math.round((correctCount / questions.length) * 100)
     const passed = score >= quizRow.pass_percentage
+    const results = passed ? marked : marked.map(withoutKey)
 
     const attempt = {
       user_id: userId,

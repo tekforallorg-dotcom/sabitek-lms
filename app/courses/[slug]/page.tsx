@@ -489,16 +489,28 @@ export default function CourseDetailPage() {
         case 'not_enrolled':
           showModal('Enrol first', 'You need to be enrolled in this course to earn its certificate.', 'warning')
           return
-        case 'quizzes_required':
-          showModal('Quizzes Required', 'Please pass all quizzes with at least 70% to earn your certificate.', 'warning')
-          return
-        case 'score_too_low':
+        case 'quizzes_required': {
+          const left: { title: string; pass_percentage: number; lesson_title: string; lesson_slug: string }[] = result.outstanding ?? []
           showModal(
-            'Score Too Low',
-            `Your average quiz score is ${result.avg_score}%.\n\nYou need at least 70% to earn a certificate.`,
-            'warning'
+            left.length === 1 ? 'One quiz left' : 'Some quizzes left',
+            `Before you get your certificate, pass:\n\n${left
+              .map((quiz) => `• ${quiz.title} in "${quiz.lesson_title}" (you need ${quiz.pass_percentage}%)`)
+              .join('\n')}`,
+            'warning',
+            [
+              { label: 'Close', onClick: closeModal, variant: 'secondary' },
+              {
+                label: 'Go to the quiz',
+                onClick: () => {
+                  closeModal()
+                  router.push(`/courses/${params.slug}/lessons/${left[0].lesson_slug}`)
+                },
+                variant: 'primary',
+              },
+            ]
           )
           return
+        }
         case 'issued':
           setGeneratedCertificateId(result.certificate.id)
           setShowCongratsModal(true)
