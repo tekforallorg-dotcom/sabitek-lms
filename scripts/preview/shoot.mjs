@@ -28,8 +28,8 @@ const slugOf = (title) => {
   const { id, slug } = MADE_UP.courses.find((course) => course.title === title)
   return { slug, lessons: MADE_UP.lessons.filter((lesson) => lesson.course_id === id).map((lesson) => lesson.slug) }
 }
-const LEARN = `/courses/${slugOf('AI for Beginners: Understanding Artificial Intelligence').slug}`
-const LEARN_LESSON = (n) => slugOf('AI for Beginners: Understanding Artificial Intelligence').lessons[n]
+const LEARN = `/courses/${slugOf('Working with language AI').slug}`
+const LEARN_LESSON = (n) => slugOf('Working with language AI').lessons[n]
 const COVER = !process.env.COVER ? '0' : `document.querySelectorAll('img[src*="made-up-cover"]').forEach((img) => { img.removeAttribute('srcset'); img.src = 'data:image/jpeg;base64,${readFileSync(process.env.COVER).toString('base64')}' })`
 
 /** name, instructor, size, then optionally: path, steps to run, full page */

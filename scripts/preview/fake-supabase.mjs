@@ -37,7 +37,7 @@ db.certificates.push({
   instructor_name: 'Writer Ade', verify_token: '7f3c9a1e-5b2d-4f60-a8c1-e9d3b7f2a4c6',
 }, {
   // "lateQuiz" has one, and a quiz was added to the course since.
-  id: '00000021-0000-4000-8000-000000000002', user_id: people.lateQuiz.id, course_id: db.courses.find((course) => course.title.startsWith('AI for Beginners')).id, kind: 'course', program_id: null,
+  id: '00000021-0000-4000-8000-000000000002', user_id: people.lateQuiz.id, course_id: db.courses.find((course) => course.title === 'Working with language AI').id, kind: 'course', program_id: null,
   certificate_number: 'SABITEK-AFB-1790000000001', grade_percentage: 84, issued_at: '2026-12-12T09:00:00Z', revoked_at: null,
   instructor_name: 'Ọlámidé Adéyẹmí', verify_token: '7f3c9a1e-5b2d-4f60-a8c1-e9d3b7f2a4c7',
 })

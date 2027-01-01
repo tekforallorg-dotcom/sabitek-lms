@@ -307,7 +307,7 @@ describe('the course page says what to do next', () => {
     await open(import('@/app/courses/[slug]/page'))
   }
   it('a visitor is asked to enroll, and sees no lesson names to open', async () => {
-    await showing('newsolo', 'AI for Beginners: Understanding Artificial Intelligence')
+    await showing('newsolo', 'Working with language AI')
     await see('This course has 13 lessons.')
     page!.button('Enroll')
     expect(page!.text()).not.toContain('Finding names and places')
@@ -316,7 +316,7 @@ describe('the course page says what to do next', () => {
     expect(db.course_enrollments.filter((one) => one.user_id === people.newsolo.id)).toHaveLength(1)
   })
   it('part way, and a locked lesson names the one before it', async () => {
-    await showing('at3', 'AI for Beginners: Understanding Artificial Intelligence')
+    await showing('at3', 'Working with language AI')
     await see('You’ve finished 3 of 13 lessons.')
     const row = page!.all().find((n) => n.type === 'button' && page!.textOf(n).includes('Foundations: quiz'))!
     row.props.onClick!()
@@ -324,12 +324,12 @@ describe('the course page says what to do next', () => {
     expect(here.went).toEqual([])
   })
   it('all done: the certificate is asked for here', async () => {
-    await showing('at13', 'AI for Beginners: Understanding Artificial Intelligence')
+    await showing('at13', 'Working with language AI')
     await see('You’ve finished all 13 lessons.')
     page!.button('Get certificate')
   })
   it('a quiz added since comes before the certificate, and the one they have is still there', async () => {
-    const course = courseCalled('AI for Beginners: Understanding Artificial Intelligence')
+    const course = courseCalled('Working with language AI')
     await showing('lateQuiz', course.title)
     await see('All lessons completed. One quiz remains.')
     expect(page!.text()).toContain('Next: the quiz in “Natural Language Processing')

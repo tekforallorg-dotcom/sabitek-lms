@@ -103,6 +103,7 @@ describe('what comes next, and where its button leads', () => {
 
   it('everybody in the made-up world who learns is sent nowhere they cannot go on', async () => {
     const { GET: catalogue } = await import('@/app/api/catalog/route')
+    const { GET: courseData } = await import('@/app/api/learner/course-data/route')
     const learners = Object.keys(people).filter((who) => people[who].role === 'learner' && people[who].status === 'active')
     const seen = new Set<string>()
     for (const who of learners) {
@@ -115,6 +116,8 @@ describe('what comes next, and where its button leads', () => {
       for (const go of all) {
         const href = await follow(who, go)
         if (href === '/courses') expect((await call<{ courses: Row[] }>(catalogue, who, '/api/catalog')).data.courses.length, who).toBeGreaterThan(0)
+        // Somebody who finished their only course is shown that course's own page.
+        else if (step.kind === 'finished' && /^\/courses\/[\w-]+$/.test(href)) expect((await call<{ isEnrolled: boolean; mayGoOn: boolean }>(courseData, who, `/api/learner/course-data?courseSlug=${href.split('/').pop()}`)).data, who).toMatchObject({ isEnrolled: true, mayGoOn: true })
         else if (href !== '/cohorts/join') expect(await opens(who, href), `${who} ${step.kind}`).toBe(true)
       }
       for (const other of also) if (other.state !== 'locked') expect(await opens(who, await follow(who, { today: other.cohort_id })), who).toBe(true)
