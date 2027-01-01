@@ -44,9 +44,9 @@ export async function GET(
     { data: publicCertificate(data, secret) },
     {
       headers: {
-        // The answer without a name is public and rarely changes: let the CDN
-        // serve repeat lookups. One with a secret is for whoever asked.
-        'Cache-Control': secret ? 'private, no-store' : 'public, s-maxage=300, stale-while-revalidate=3600',
+        // About one person, so never kept on the way: not the name, and not
+        // the initials or a "valid" that has since been withdrawn.
+        'Cache-Control': 'private, no-store',
       },
     }
   )

@@ -46,9 +46,9 @@ describe('one attempt for one set of answers', () => {
   })
 })
 
-it('every certificate has a secret of its own, and the old shared answers are gone', async () => {
+it('every certificate has a secret of its own, and nothing pupils asked SabiBot is kept', async () => {
   expect((await run('select count(distinct verify_token)::int n from certificates'))[0].n).toBe(2)
-  expect(await run('select question_hash from qa_cache')).toEqual([{ question_hash: 'v2:new' }])
+  expect(await run('select question_hash from qa_cache')).toEqual([])
 })
 
 describe("today's lesson", () => {

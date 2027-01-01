@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { isAccountClosed } from '@/lib/account-gate.server'
+import { closedIfKnown } from '@/lib/account-gate.server'
 import { ACCOUNT_CLOSED } from '@/lib/api-refusals'
 import { ApiErrors, apiError, tooManyRequests } from '@/lib/api-response'
 import { rateLimit } from '@/lib/rate-limit'
@@ -34,7 +34,11 @@ export async function classworkPupil(
     if (!count.success) return { refusal: tooManyRequests(count.limit, count.resetAt) }
   }
 
-  if (await isAccountClosed(userId)) {
+  // Lessons and grades wait until it is known: a database that does not answer
+  // must not open them to somebody who was suspended.
+  const closed = await closedIfKnown(userId)
+  if (closed === null) return { refusal: apiError('We could not check your account. Please try again.', 503) }
+  if (closed) {
     return { refusal: NextResponse.json({ error: 'This account is not active', code: ACCOUNT_CLOSED }, { status: 403 }) }
   }
   return { userId }
