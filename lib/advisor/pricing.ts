@@ -1,7 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { debitWallet, creditWallet, canAfford, formatNaira } from '@/lib/wallet'
 import crypto from 'crypto'
-import { checkAIQuota, quotaMessage, withAIContext } from '@/lib/ai'
+import { AIQuotaError, checkAIQuota, quotaMessage, withAIContext } from '@/lib/ai'
 
 // ============================================
 // TYPES
@@ -419,6 +419,9 @@ export async function executeAdvisorOperation<T>(
       })
       .eq('id', operationId)
 
+    if (refunded && error instanceof AIQuotaError) {
+      return { success: false, error: `${error.message} You have not been charged.` }
+    }
     return {
       success: false,
       error: refunded

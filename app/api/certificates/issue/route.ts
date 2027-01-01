@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { insertWithFreshNumber } from '@/lib/certificate-number'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
+import { buildLessonSequence } from '@/lib/lesson-gating'
+import { leftToDo } from '@/lib/cohorts/program-progress'
+import { readBestPasses } from '@/lib/quizzes/passes.server'
+import { readQuizzesOfLessons } from '@/lib/quizzes/sanitize'
 
 /**
  * Server-side certificate issuance.
@@ -12,12 +16,35 @@ import { canDoCourseWork } from '@/lib/access/course-entitlement'
  *   1. course exists and is published
  *   2. no certificate already exists for (user, course)
  *   3. every lesson of the course is completed (user_progress.completed_at)
- *   4. if the course has quizzes: at least one passed attempt and an
- *      average passed score of >= 70%
+ *   4. every quiz of the course is passed, by the pass mark its teacher gave it
+ *
+ * The grade is the average, over the quizzes, of the learner's best passing
+ * score in each. Failed attempts never lower it.
  *
  * Responses use stable `code` values the client maps to its modals.
  */
 export async function POST(request: NextRequest) {
+  try {
+    return await issue(request)
+  } catch (error) {
+    console.error('Certificate issuance error:', error)
+    return NextResponse.json({ code: 'issuance_failed' }, { status: 500 })
+  }
+}
+
+/** The certificate this learner has for the course already. */
+async function existingCertificate(userId: string, courseId: string) {
+  const { data, error } = await supabaseAdmin
+    .from('certificates')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('course_id', courseId)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  return data && NextResponse.json({ code: 'already_exists', certificate_id: data.id })
+}
+
+async function issue(request: NextRequest): Promise<NextResponse> {
   // Authenticate the caller from the bearer token.
   const authHeader = request.headers.get('authorization')
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
@@ -55,76 +82,52 @@ export async function POST(request: NextRequest) {
   }
 
   // Already issued?
-  const { data: existingCert } = await supabaseAdmin
-    .from('certificates')
-    .select('id')
-    .eq('user_id', user.id)
-    .eq('course_id', course.id)
-    .maybeSingle()
-
-  if (existingCert) {
-    return NextResponse.json({ code: 'already_exists', certificate_id: existingCert.id })
-  }
+  const already = await existingCertificate(user.id, course.id)
+  if (already) return already
 
   // All lessons completed?
   const { data: lessons, error: lessonsError } = await supabaseAdmin
     .from('lessons')
-    .select('id')
+    .select('id, title, slug, lesson_order, module_id')
     .eq('course_id', course.id)
 
-  if (lessonsError || !lessons || lessons.length === 0) {
+  if (lessonsError) throw new Error(lessonsError.message)
+  if (lessons.length === 0) {
     return NextResponse.json({ code: 'course_not_found' }, { status: 404 })
   }
 
   const lessonIds = lessons.map((l) => l.id)
 
-  const { data: progress } = await supabaseAdmin
+  const { data: progress, error: progressError } = await supabaseAdmin
     .from('user_progress')
     .select('lesson_id')
     .eq('user_id', user.id)
     .eq('course_id', course.id)
     .not('completed_at', 'is', null)
+  if (progressError) throw new Error(progressError.message)
 
-  const completedIds = new Set((progress || []).map((p) => p.lesson_id))
-  const completedCount = lessonIds.filter((id) => completedIds.has(id)).length
+  const quizzes = await readQuizzesOfLessons(lessonIds)
+  const best = (await readBestPasses([user.id], [...quizzes.keys()])).get(user.id) ?? new Map<string, number>()
+  // The same rule decides the program certificate and the school's figures.
+  const left = leftToDo(lessonIds, new Set(progress.map((p) => p.lesson_id)), quizzes, best)
 
-  if (completedCount < lessonIds.length) {
+  if (left.lessons.length > 0) {
     return NextResponse.json({
       code: 'incomplete_lessons',
-      completed: completedCount,
+      completed: lessonIds.length - left.lessons.length,
       total: lessonIds.length,
     })
   }
-
-  // Quiz requirements (mirrors the previous client logic).
-  const { data: courseQuizzes } = await supabaseAdmin
-    .from('quizzes')
-    .select('id')
-    .in('lesson_id', lessonIds)
-
-  let avgScore = 100
-
-  if (courseQuizzes && courseQuizzes.length > 0) {
-    const { data: quizAttempts } = await supabaseAdmin
-      .from('quiz_attempts')
-      .select('score_percentage, passed')
-      .eq('user_id', user.id)
-      .eq('course_id', course.id)
-      .eq('passed', true)
-
-    if (!quizAttempts || quizAttempts.length === 0) {
-      return NextResponse.json({ code: 'quizzes_required' })
-    }
-
-    avgScore = Math.round(
-      quizAttempts.reduce((sum, attempt) => sum + (attempt.score_percentage || 0), 0) /
-        quizAttempts.length
-    )
-
-    if (avgScore < 70) {
-      return NextResponse.json({ code: 'score_too_low', avg_score: avgScore })
-    }
+  if (left.quizzes.length > 0) {
+    const { data: modules } = await supabaseAdmin.from('modules').select('id, order_index').eq('course_id', course.id)
+    const outstanding = buildLessonSequence(lessons, modules ?? [])
+      .filter((lesson) => left.quizzes.includes(lesson.id))
+      .map((lesson) => ({ ...quizzes.get(lesson.id)!, lesson_title: lesson.title, lesson_slug: lesson.slug }))
+    return NextResponse.json({ code: 'quizzes_required', outstanding })
   }
+
+  const scores = [...best.values()]
+  const grade = scores.length > 0 ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : 100
 
   // Issue.
   const now = new Date().toISOString()
@@ -136,7 +139,7 @@ export async function POST(request: NextRequest) {
         user_id: user.id,
         course_id: course.id,
         certificate_number: certificateNumber,
-        grade_percentage: avgScore,
+        grade_percentage: grade,
         issued_at: now,
         completion_date: now,
       })
@@ -145,8 +148,10 @@ export async function POST(request: NextRequest) {
   )
 
   if (certError) {
-    console.error('Certificate issuance error:', certError)
-    return NextResponse.json({ code: 'issuance_failed' }, { status: 500 })
+    // Pressed twice: the other press saved it first.
+    const saved = certError.code === '23505' ? await existingCertificate(user.id, course.id) : null
+    if (saved) return saved
+    throw new Error(certError.message)
   }
 
   await supabaseAdmin

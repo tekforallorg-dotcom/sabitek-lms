@@ -1,4 +1,5 @@
 'use client'
+import '@/lib/serif-first'
 import Link from 'next/link'
 import { Sparkles, type LucideIcon } from 'lucide-react'
 

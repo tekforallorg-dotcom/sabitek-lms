@@ -6,7 +6,8 @@ import { reviewApplicationSchema } from '@/lib/validations/institution-applicati
 import { sendWorkspaceWelcomeEmail, sendApplicationRejectionEmail } from '@/lib/email'
 import crypto from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import type { TablesInsert } from '@/types/supabase'
+import type { Json, TablesInsert } from '@/types/supabase'
+import { adminsOf } from '@/lib/institutions/admins.server'
 import { issueSignupPass, withdrawSignupPass } from '@/lib/signup-pass.server'
 import { isClassEmail } from '@/lib/class-accounts'
 import { isClassListAccount } from '@/lib/class-accounts.server'
@@ -45,205 +46,341 @@ function generateSlug(name: string): string {
     .slice(0, 60)
 }
 
-/**
- * Generate a random temporary password (16 chars, URL-safe).
- */
-function generateTempPassword(): string {
-  return crypto.randomBytes(12).toString('base64url')
-}
-
-/**
- * Provision an institution workspace from an approved application.
- *
- * Steps:
- *   1. Find or create the auth user for the applicant email
- *   2. Ensure a users profile row exists
- *   3. Create the institutions row
- *   4. Make slug unique if collision
- *   5. Insert institution_members as institution_admin
- *   6. Update the application with institution_id
- *   7. Send workspace welcome email
- */
-async function provisionWorkspace(application: {
+interface Application {
   id: string
+  status: string
   full_name: string
   email: string
   organisation_name: string
   org_type: string
   country: string | null
-  role_title: string | null
-}, reviewerId: string): Promise<{ success: boolean; error?: string; institution_id?: string; email_sent?: boolean }> {
+  institution_id: string | null
+  /** The account the school was approved for. Once it is set, the address is never looked up again. */
+  applicant_user_id: string | null
+}
+
+type Setup =
+  /** `similar`: schools that may be this one already. A person says whether one is. */
+  | { ok: false; error: string; similar?: { id: string; name: string }[] }
+  /** `userId`: the applicant, or null when somebody else runs the school by now. */
+  | { ok: true; institutionId: string; userId: string | null }
+
+const failed = (error: string) => ({ ok: false as const, error })
+
+/**
+ * Set up the school of an approved application, or finish what an earlier try
+ * left undone. Each step first looks at what is there, so it can be run again
+ * at any time: one account, one school, one place, whatever happened before.
+ *
+ * It says `ok` only when somebody can run the school.
+ *
+ *   1. Settle which account the school is for, and write that down for good
+ *   2. Find or create the school, under the application's own id
+ *   3. Give that account its place as the admin
+ */
+async function setUpSchool(application: Application, notThese: string[]): Promise<Setup> {
   const email = application.email.toLowerCase()
-  let isNewUser = false
-  let tempPassword: string | undefined
-  let userId: string
 
   // A school sign-in name is a pupil's, with no mailbox: it cannot own an organisation.
   if (isClassEmail(email)) {
-    return { success: false, error: 'That address is a school sign-in name for a pupil. An organisation needs a real email address.' }
+    return failed('That address is a school sign-in name for a pupil. An organisation needs a real email address.')
   }
 
-  // 1. Find or create auth user. An existing account is found by the address it signs
-  // in with NOW, asked of the sign-in service's own table through a server-only
-  // function. A profile's address is a copy taken when the account was made and can
-  // be out of date in either direction: it must not decide who gets a workspace.
-  const { data: existingAccountId, error: lookupError } = await supabaseAdmin.rpc('account_id_for_email', { p_email: email })
-  if (lookupError) {
-    console.error('Failed to look up the applicant:', lookupError)
-    return { success: false, error: 'Failed to look up the applicant. Please try again.' }
-  }
-
-  if (existingAccountId) {
-    userId = existingAccountId
-    if (await isClassListAccount(userId)) {
-      return { success: false, error: 'That account is a pupil\'s school sign-in account. It cannot own an organisation.' }
-    }
-  } else {
-    // Create new auth user with temp password
-    tempPassword = generateTempPassword()
-    // The sign-up gate lets the server create this one account, under this id (see lib/signup-pass.server.ts).
-    const passId = await issueSignupPass(email, 'institution_application')
-    if (!passId) {
-      return { success: false, error: 'Failed to create user account.' }
-    }
-    const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
-      id: passId,
-      email,
-      password: tempPassword,
-      email_confirm: true,
-      user_metadata: {
-        full_name: application.full_name,
-        role: 'learner',
-      },
-      // A record of where the account came from. The sign-up gate does not rely
-      // on it (it is written after the gate has run): the pass above is what counts.
-      app_metadata: { provisioned_by: 'server' },
-    })
-
-    if (createError || !newAuth.user) await withdrawSignupPass(email, passId)
-
-    if (createError || !newAuth.user) {
-      console.error('Failed to create auth user:', createError)
-      return { success: false, error: 'Failed to create user account.' }
-    }
-
-    userId = newAuth.user.id
-    isNewUser = true
-  }
-
-  // 2. Ensure users profile row exists
-  const { data: existingProfile } = await supabaseAdmin
-    .from('users')
-    .select('id')
-    .eq('id', userId)
-    .maybeSingle()
-
-  if (!existingProfile) {
-    await supabaseAdmin.from('users').insert({
-      id: userId,
-      email,
-      full_name: application.full_name,
-      role: 'learner', // base role; institution access via institution_members
-    })
-  }
-
-  // 3. Generate unique slug
-  let slug = generateSlug(application.organisation_name)
-  let slugSuffix = 0
-  while (true) {
-    const candidateSlug = slugSuffix === 0 ? slug : `${slug}-${slugSuffix}`
-    const { data: existing } = await supabaseAdmin
-      .from('institutions')
-      .select('id')
-      .eq('slug', candidateSlug)
-      .maybeSingle()
-
-    if (!existing) {
-      slug = candidateSlug
-      break
-    }
-    slugSuffix++
-    if (slugSuffix > 10) {
-      slug = `${slug}-${Date.now().toString(36)}`
-      break
-    }
-  }
-
-  // 4. Create institution
-  const institutionType = mapOrgType(application.org_type)
-
-  const { data: institution, error: instError } = await supabaseAdmin
+  // The school has the application's own id, so a second try finds the first one's.
+  const { data: school, error: schoolError } = await supabaseAdmin
     .from('institutions')
-    .insert({
-      name: application.organisation_name,
-      slug,
-      type: institutionType as TablesInsert<'institutions'>['type'],
-      status: 'approved',
-      created_by: userId,
-      contact_email: email,
-      country: application.country || null,
-    })
-    .select('id')
-    .single()
+    .select('id, created_by')
+    .eq('id', application.institution_id ?? application.id)
+    .maybeSingle()
+  if (schoolError) return failed('We could not look up the school.')
 
-  if (instError || !institution) {
-    console.error('Failed to create institution:', instError)
-    return { success: false, error: 'Failed to create institution workspace.' }
+  // Somebody runs it already: there is nothing to set up, and nobody to choose.
+  // (Before the account was written down, the school itself said who it was made for.)
+  const known = application.applicant_user_id ?? school?.created_by ?? null
+  const running = school && application.institution_id ? (await adminsOf([school.id])).get(school.id) : undefined
+  if (school && running) {
+    return { ok: true, institutionId: school.id, userId: known && running.includes(known) ? known : null }
   }
 
-  const institutionId = (institution as { id: string }).id
-
-  // 5. Add as institution_admin
-  const { error: memberError } = await supabaseAdmin
-    .from('institution_members')
-    .insert({
-      institution_id: institutionId,
-      user_id: userId,
-      role: 'institution_admin',
-      status: 'active',
-    })
-
-  if (memberError) {
-    console.error('Failed to add institution member:', memberError)
-    // Non-fatal: institution exists, member can be added manually
+  // 1.
+  let userId = known
+  if (!userId) {
+    const { data: theirs, error: lookupError } = await accountUsing(email)
+    if (lookupError) {
+      console.error('Failed to look up the applicant:', lookupError)
+      return failed('We could not look up the applicant.')
+    }
+    userId = theirs
   }
+  // Before anything is made for them: an earlier release may have made the school
+  // without writing that down, or somebody applied twice. Which one it is, is not guessed.
+  if (!school) {
+    const similar = await schoolsLike(application, email, userId)
+    // A yes is for the schools that were shown, not for one that has appeared since.
+    if (similar.some(({ id }) => !notThese.includes(id))) {
+      const names = similar.map(({ name }) => name).join(', ')
+      return { ...failed(`There is already a school called ${names}, which may be this one. Nothing was made.`), similar }
+    }
+  }
+  if (!userId) {
+    const made = await createAccount(application, email)
+    if (!made) return failed('Their account could not be made.')
+    userId = made
+  }
+  if (await isClassListAccount(userId)) {
+    return failed("That account is a pupil's school sign-in account. It cannot own an organisation.")
+  }
+  // One that is only the school's own word is checked before it is written down.
+  let problem = known ? await problemWith(userId, application, email) : null
+  if (problem) return failed(problem)
+  if (!application.applicant_user_id) {
+    // Only if nobody has: two tries at the same moment are for one account.
+    const { data: written, error } = await supabaseAdmin
+      .from('institution_applications')
+      .update({ applicant_user_id: userId })
+      .eq('id', application.id)
+      .is('applicant_user_id', null)
+      .select('id')
+    if (error) console.error('Failed to write down whose school it is:', error)
+    if (error || written.length === 0) return failed('We could not save whose school it is.')
+  }
+  if (!known) problem = await problemWith(userId, application, email)
+  if (problem) return failed(problem)
 
-  // 6. Update application with institution_id
-  await supabaseAdmin
+  // 2.
+  const institutionId = school?.id ?? (await createSchool(application, userId, email))
+  if (!institutionId) return failed('The workspace could not be made.')
+
+  const { error: linkError } = await supabaseAdmin
     .from('institution_applications')
     .update({ institution_id: institutionId })
     .eq('id', application.id)
+  if (linkError) {
+    console.error('Failed to link the application to its school:', linkError)
+    return failed('The workspace could not be linked to the application.')
+  }
 
-  // 7. Send welcome email. Non-fatal, but surfaced to the admin UI so a
-  // silent Resend failure (bad API key / unverified domain) is visible.
-  const loginUrl = `${APP_URL}/auth/login`
-  let emailSent = false
+  // 3. A school that got an admin meanwhile is left as it is.
+  const admins = (await adminsOf([institutionId])).get(institutionId)
+  if (admins && !admins.includes(userId)) return { ok: true, institutionId, userId: null }
+  if (!admins) {
+    const { error: memberError } = await supabaseAdmin.from('institution_members').upsert(
+      {
+        institution_id: institutionId,
+        user_id: userId,
+        role: 'institution_admin',
+        status: 'active',
+        accepted_at: new Date().toISOString(),
+      },
+      { onConflict: 'institution_id,user_id' }
+    )
+    if (memberError) console.error('Failed to add institution member:', memberError)
+    if (memberError || !(await adminsOf([institutionId])).has(institutionId)) {
+      return failed('The applicant could not be made the admin of the school.')
+    }
+  }
+
+  return { ok: true, institutionId, userId }
+}
+
+/**
+ * The account that signs in with this address NOW, asked of the sign-in
+ * service's own table through a server-only function. A profile's address is a
+ * copy taken when the account was made and can be out of date in either
+ * direction: it must not decide who gets a workspace. Asked once for an
+ * application: see `applicant_user_id`.
+ */
+const accountUsing = (email: string) => supabaseAdmin.rpc('account_id_for_email', { p_email: email })
+
+async function createAccount(application: Application, email: string): Promise<string | null> {
+  // The sign-up gate lets the server create this one account, under this id (see lib/signup-pass.server.ts).
+  const passId = await issueSignupPass(email, 'institution_application')
+  if (!passId) return null
+  const { data: newAuth, error: createError } = await supabaseAdmin.auth.admin.createUser({
+    id: passId,
+    email,
+    // Nobody is told this one: they choose their own from the welcome email.
+    password: crypto.randomBytes(24).toString('base64url'),
+    email_confirm: true,
+    user_metadata: {
+      full_name: application.full_name,
+      role: 'learner',
+    },
+    // A record of where the account came from. The sign-up gate does not rely
+    // on it (it is written after the gate has run): the pass above is what counts.
+    app_metadata: { provisioned_by: 'server' },
+  })
+
+  if (createError || !newAuth.user) {
+    await withdrawSignupPass(email, passId)
+    console.error('Failed to create auth user:', createError)
+    return null
+  }
+  return newAuth.user.id
+}
+
+/** Why this account may not be given the school, or null. Makes its profile if it has none. */
+async function problemWith(userId: string, application: Application, email: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId)
+  if (error && error.status !== 404) return 'We could not look up the applicant.'
+  if (data.user?.email?.toLowerCase() !== email) {
+    return `The account this school was approved for no longer uses ${email}. Nobody was given the school. Ask the school who should run it.`
+  }
+
+  const { data: profile, error: profileError } = await supabaseAdmin.from('users').select('id, status').eq('id', userId).maybeSingle()
+  if (profileError) return 'We could not look up the applicant.'
+  if (profile) return profile.status === 'active' ? null : 'The applicant’s account is closed. Open it again under Users first.'
+
+  const { error: notMade } = await supabaseAdmin.from('users').insert({
+    id: userId,
+    email,
+    full_name: application.full_name,
+    role: 'learner', // base role; institution access via institution_members
+  })
+  return notMade ? 'Their account could not be made.' : null
+}
+
+/** Every school that no application is linked to, of this applicant or of this name. */
+async function schoolsLike(application: Application, email: string, userId: string | null): Promise<{ id: string; name: string }[]> {
+  const schools = () => supabaseAdmin.from('institutions').select('id, name')
+  const name = application.organisation_name.trim().replace(/[\\%_]/g, '\\$&')
+  const answers = await Promise.all([
+    schools().ilike('name', name),
+    schools().eq('contact_email', email),
+    ...(userId ? [schools().eq('created_by', userId)] : []),
+  ])
+  const found = answers.flatMap(({ data, error }) => {
+    if (error) throw new Error(error.message)
+    return data
+  })
+  if (found.length === 0) return []
+  const { data: linked, error } = await supabaseAdmin
+    .from('institution_applications')
+    .select('institution_id')
+    .in('institution_id', found.map((school) => school.id))
+  if (error) throw new Error(error.message)
+  const taken = new Set(linked.map((other) => other.institution_id))
+  return [...new Map(found.filter((school) => !taken.has(school.id)).map((school) => [school.id, school])).values()]
+}
+
+async function createSchool(application: Application, userId: string, email: string): Promise<string | null> {
+  const base = generateSlug(application.organisation_name) || 'school'
+  for (const slug of [base, ...Array.from({ length: 10 }, (_, i) => `${base}-${i + 1}`), `${base}-${Date.now().toString(36)}`]) {
+    const { data: taken } = await supabaseAdmin.from('institutions').select('id').eq('slug', slug).maybeSingle()
+    if (taken) continue
+    const { data: institution, error } = await supabaseAdmin
+      .from('institutions')
+      .insert({
+        id: application.id,
+        name: application.organisation_name,
+        slug,
+        type: mapOrgType(application.org_type) as TablesInsert<'institutions'>['type'],
+        status: 'approved',
+        created_by: userId,
+        contact_email: email,
+        country: application.country || null,
+      })
+      .select('id')
+      .single()
+    if (institution) return institution.id
+    // Taken a moment ago: the address by somebody else, or the id by a second try of ours.
+    if (error?.code !== '23505') {
+      console.error('Failed to create institution:', error)
+      return null
+    }
+    const { data: ours } = await supabaseAdmin.from('institutions').select('id').eq('id', application.id).maybeSingle()
+    if (ours) return ours.id
+  }
+  return null
+}
+
+/**
+ * Write to the admin of the school, if this account still has the address it was
+ * approved with. Somebody who has never signed in gets a link to choose a
+ * password; anybody else is told to sign in. No password is ever set or sent.
+ */
+async function sendWelcome(application: Application, userId: string): Promise<boolean> {
   try {
+    const email = application.email.toLowerCase()
+    const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId)
+    if (error) throw error
+    if (data.user.email?.toLowerCase() !== email) throw new Error('the account has another address now')
+
+    let choosePasswordUrl: string | undefined
+    if (!data.user.last_sign_in_at) {
+      const { data: link, error: noLink } = await supabaseAdmin.auth.admin.generateLink({ type: 'recovery', email })
+      if (noLink) throw noLink
+      // The link is for whoever has the address at this moment: it has to be the same person.
+      if (link.user.id !== userId) throw new Error('the address belongs to another account now')
+      choosePasswordUrl = `${APP_URL}/auth/confirm?type=recovery&token_hash=${encodeURIComponent(link.properties.hashed_token)}`
+    }
     const result = await sendWorkspaceWelcomeEmail({
       to: email,
       userName: application.full_name,
       organisationName: application.organisation_name,
-      loginUrl,
-      isNewUser,
-      tempPassword,
+      loginUrl: `${APP_URL}/auth/login`,
+      choosePasswordUrl,
     })
-    emailSent = !result?.error
-    if (result?.error) {
-      console.error('Workspace welcome email failed:', result.error)
-    }
-  } catch (emailErr) {
-    console.error('Failed to send workspace welcome email:', emailErr)
+    if (result?.error) console.error('Workspace welcome email failed:', result.error)
+    return !result?.error
+  } catch (error) {
+    console.error('Failed to send workspace welcome email:', error)
+    return false
   }
+}
 
-  return { success: true, institution_id: institutionId, email_sent: emailSent }
+/** Set the school up (again) and, when it is ready, write to its admin. */
+async function setUpAndTell(application: Application, { again = false, notThese = [] as string[] } = {}) {
+  const school = application.organisation_name
+  const setup = await setUpSchool(application, notThese).catch((error): Setup => {
+    console.error('Setting up the school stopped:', error)
+    return { ok: false, error: 'Something did not answer.' }
+  })
+  if (!setup.ok) {
+    console.error('Setting up the school did not finish:', setup.error)
+    return {
+      status: 'approved',
+      provisioned: false,
+      email_sent: false,
+      institution_id: null,
+      similar: setup.similar ?? null,
+      message: `${school} is approved but not ready yet. ${setup.error}${again ? '' : ' Find it under Approved and press “Finish setting up”.'}`,
+    }
+  }
+  const ready = { status: 'approved', provisioned: true, institution_id: setup.institutionId }
+  if (!setup.userId) return { ...ready, email_sent: null, message: `${school} is ready. It already has an admin.` }
+  const emailSent = await sendWelcome(application, setup.userId)
+  return {
+    ...ready,
+    email_sent: emailSent,
+    message: emailSent
+      ? `${school} is ready. We sent the welcome email to ${application.email}.`
+      : `${school} is ready, but the welcome email was not sent. Find it under Approved and press “Send the welcome email again”.`,
+  }
+}
+
+/** The welcome email once more, to the applicant, while they still run the school. */
+async function sendWelcomeAgain(application: Application): Promise<{ sent: boolean; message: string }> {
+  const notTheirs = { sent: false, message: `${application.email} is not an admin of ${application.organisation_name}, so the email was not sent.` }
+  if (!application.institution_id) return notTheirs
+  const { data: school, error } = await supabaseAdmin.from('institutions').select('created_by').eq('id', application.institution_id).maybeSingle()
+  if (error) throw new Error(error.message)
+  const userId = application.applicant_user_id ?? school?.created_by
+  const admins = (await adminsOf([application.institution_id])).get(application.institution_id)
+  if (!userId || !admins?.includes(userId)) return notTheirs
+  return (await sendWelcome(application, userId))
+    ? { sent: true, message: `We sent the welcome email to ${application.email}.` }
+    : { sent: false, message: `The email was not sent. Try again in a few minutes. If it keeps failing, check that they still use ${application.email}.` }
 }
 
 /**
  * PATCH /api/institution-applications/[id]
  *
  * Approve or reject an application. Super admin only.
- * On approve: auto-provisions institution workspace + sends email.
+ * On approve: sets up the school + sends email.
  * On reject: persists optional rejection_reason and sends rejection email.
+ * For an approved one: finish_setup, when the school is not ready, and
+ * send_welcome, to send the welcome email again.
  */
 export async function PATCH(
   request: NextRequest,
@@ -294,15 +431,30 @@ export async function PATCH(
       return ApiErrors.notFound('Application not found.')
     }
 
-    const app = existing as {
-      id: string
-      status: string
-      full_name: string
-      email: string
-      organisation_name: string
-      org_type: string
-      country: string | null
-      role_title: string | null
+    const app: Application = existing
+    const audit = async (name: string, before: Json, after: Json) => {
+      try {
+        await supabaseAdmin.from('audit_logs').insert({
+          actor_user_id: user.id,
+          action: `institution_application.${name}`,
+          entity_type: 'institution_application',
+          entity_id: appId,
+          before,
+          after,
+        })
+      } catch {}
+    }
+
+    if (action === 'finish_setup' || action === 'send_welcome') {
+      if (app.status !== 'approved') return ApiErrors.conflict('This application has not been approved.')
+      if (action === 'finish_setup') {
+        const result = await setUpAndTell(app, { again: true, notThese: validation.data.separate_from })
+        await audit(action, { institution_id: app.institution_id }, { institution_id: result.institution_id, ready: result.provisioned })
+        return apiSuccess(result)
+      }
+      const { sent, message } = await sendWelcomeAgain(app)
+      await audit(action, {}, { sent })
+      return apiSuccess({ status: 'approved', provisioned: true, email_sent: sent, message })
     }
 
     if (app.status !== 'pending') {
@@ -321,8 +473,8 @@ export async function PATCH(
         ? rejection_reason.trim()
         : null
 
-    // Update application status
-    const { error: updateError } = await supabaseAdmin
+    // Update application status. Once: of two admins at the same moment, one does it.
+    const { data: reviewed, error: updateError } = await supabaseAdmin
       .from('institution_applications')
       .update({
         status: newStatus,
@@ -332,22 +484,18 @@ export async function PATCH(
         rejection_reason: action === 'reject' ? normalisedRejectionReason : null,
       })
       .eq('id', appId)
+      .eq('status', 'pending')
+      .select('id')
 
     if (updateError) {
       console.error('Error updating application:', updateError)
       return ApiErrors.internal('Failed to update application.')
     }
 
-    // Auto-provision on approval
-    let provisionResult: { success: boolean; error?: string; institution_id?: string; email_sent?: boolean } | null = null
-    if (action === 'approve') {
-      provisionResult = await provisionWorkspace(app, user.id)
-      if (!provisionResult.success) {
-        console.error('Workspace provisioning failed:', provisionResult.error)
-        // Status is already approved. Log the failure but don't revert.
-        // Admin can see the error and retry or provision manually.
-      }
-    }
+    if (reviewed.length === 0) return ApiErrors.conflict('Somebody else has just reviewed this application.')
+
+    // The approval stands whatever happens here: what is left undone is finished from its row.
+    const setup = action === 'approve' ? await setUpAndTell(app) : null
 
     // Send rejection email (non-blocking)
     if (action === 'reject') {
@@ -365,37 +513,14 @@ export async function PATCH(
       }
     }
 
-    // Audit log (non-blocking)
-    try {
-      await supabaseAdmin.from('audit_logs').insert({
-        actor_user_id: user.id,
-        action: `institution_application.${newStatus}`,
-        entity_type: 'institution_application',
-        entity_id: appId,
-        before: { status: 'pending' },
-        after: {
-          status: newStatus,
-          review_notes,
-          rejection_reason: action === 'reject' ? normalisedRejectionReason : null,
-          institution_id: provisionResult?.institution_id || null,
-        },
-      })
-    } catch {}
+    await audit(newStatus, { status: 'pending' }, {
+      status: newStatus,
+      review_notes: review_notes ?? null,
+      rejection_reason: normalisedRejectionReason,
+      institution_id: setup?.institution_id ?? null,
+    })
 
-    if (action === 'approve') {
-      const emailSent = provisionResult?.email_sent === true
-      return apiSuccess({
-        status: 'approved',
-        provisioned: provisionResult?.success || false,
-        email_sent: emailSent,
-        institution_id: provisionResult?.institution_id || null,
-        message: provisionResult?.success
-          ? emailSent
-            ? 'Application approved. Workspace created and welcome email sent.'
-            : 'Application approved and workspace created, but the welcome email FAILED to send. Check the Resend API key and sender domain, then contact the applicant manually.'
-          : `Application approved, but workspace provisioning had an issue: ${provisionResult?.error || 'Unknown error'}. You may need to provision manually.`,
-      })
-    }
+    if (setup) return apiSuccess(setup)
 
     return apiSuccess({
       status: 'rejected',

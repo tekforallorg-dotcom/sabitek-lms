@@ -169,7 +169,7 @@ describe('a locked lesson stays locked on the server', () => {
       const access = route.indexOf('canAccessCourseContent(auth.user.id, lesson.course_id)')
       const enrolled = route.indexOf('canDoCourseWork(auth.user.id, lesson.course_id)')
       const locked = route.indexOf('isLessonLocked(auth.user.id, lessonId, lesson.course_id)')
-      const quota = route.indexOf('checkAIQuota(')
+      const quota = route.indexOf('generateText({')
       expect(access, path).toBeGreaterThan(-1)
       expect(enrolled, path).toBeGreaterThan(access)
       expect(locked, path).toBeGreaterThan(enrolled)

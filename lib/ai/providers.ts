@@ -43,6 +43,8 @@ export type AIErrorKind =
   /** The request itself was rejected: trying again will not help. */
   | 'rejected'
 
+const NEVER_SENT = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])
+
 export class AIError extends Error {
   constructor(
     public readonly provider: AIProvider,
@@ -58,6 +60,17 @@ export class AIError extends Error {
   ) {
     super(message)
     this.name = 'AIError'
+  }
+
+  /** No connection was made, so nobody can have been charged. */
+  get neverSent(): boolean {
+    let cause: unknown = this.cause
+    while (cause instanceof Error) {
+      const { code } = cause as { code?: string }
+      if (code && NEVER_SENT.has(code)) return true
+      cause = cause.cause
+    }
+    return false
   }
 
   get retryable(): boolean {
@@ -85,7 +98,7 @@ async function postJson(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   } catch (error) {
-    throw new AIError(provider, 'unavailable', `Could not reach ${provider}: ${String(error)}`)
+    throw Object.assign(new AIError(provider, 'unavailable', `Could not reach ${provider}: ${String(error)}`), { cause: error })
   }
 }
 
@@ -282,6 +295,16 @@ export async function callGemini(req: ProviderRequest): Promise<ProviderResult> 
 // thinking is added on top.
 const CLAUDE_THINKING_HEADROOM = 4096
 
+/**
+ * The most tokens one request can use, answer included. A token is never
+ * smaller than a byte, whatever the language, so the text counts as its bytes
+ * (English uses about a quarter of that). The rest is for what a provider adds.
+ */
+export function mostTokens(provider: AIProvider, req: ProviderRequest): number {
+  const text = [req.system ?? '', ...req.messages.map((m) => m.content)].join('')
+  return Buffer.byteLength(text) + req.maxTokens + (provider === 'claude' ? CLAUDE_THINKING_HEADROOM : 0) + 500
+}
+
 let anthropic: Anthropic | null = null
 
 function getAnthropic(): Anthropic {
@@ -311,7 +334,7 @@ export async function callClaude(req: ProviderRequest): Promise<ProviderResult> 
       throw new AIError('claude', 'unavailable', 'Claude rate limit reached', 429)
     }
     if (error instanceof Anthropic.APIConnectionError) {
-      throw new AIError('claude', 'unavailable', `Could not reach Claude: ${error.message}`)
+      throw Object.assign(new AIError('claude', 'unavailable', `Could not reach Claude: ${error.message}`), { cause: error })
     }
     if (error instanceof Anthropic.APIError) {
       const status = typeof error.status === 'number' ? error.status : 500

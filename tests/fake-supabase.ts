@@ -106,6 +106,7 @@ function query(table: string) {
     eq: (c: string, v: unknown) => add((row) => valueOf(row, c) === v),
     neq: (c: string, v: unknown) => add((row) => valueOf(row, c) !== null && valueOf(row, c) !== v),
     is: (c: string, v: unknown) => add((row) => valueOf(row, c) === v),
+    not: (c: string, _is: string, v: unknown) => add((row) => valueOf(row, c) !== v),
     gt: (c: string, v: unknown) => add((row) => valueOf(row, c) !== null && below(v, valueOf(row, c))),
     gte: (c: string, v: unknown) => add((row) => valueOf(row, c) !== null && !below(valueOf(row, c), v)),
     in: (c: string, list: unknown[]) => {
@@ -169,6 +170,8 @@ function query(table: string) {
 
 export const fakeClient = {
   from: query,
+  /** As before a migration has been run: the function is not there. */
+  rpc: async (_name: string): Promise<{ data: unknown; error: unknown }> => ({ data: null, error: { code: 'PGRST202' } }),
   auth: {
     getUser: async () => ({
       data: { user: fake.userId ? { id: fake.userId, email: 'someone@example.com' } : null },

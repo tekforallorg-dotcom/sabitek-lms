@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import SabiLoader, { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { Input } from '@/components/ui/input'
-import { isPlace } from '@/lib/cohorts/places'
+import { isAtRisk, isPlace } from '@/lib/cohorts/places'
 import { MEMBERS_PER_PAGE, memberListPath, showingRange, type MemberListAnswer } from '@/lib/cohorts/member-list'
 import { everyPage, MOST_PER_PAGE } from '@/lib/every-page'
 import { BellRing,
@@ -72,7 +72,7 @@ interface Cohort {
     institution_id: string
   }
   /** Over the whole cohort; the member list below is one page of it. */
-  stats?: { completed_count: number | null; average_progress: number | null }
+  stats?: { completed_count: number | null; average_progress: number | null; cannot_finish?: boolean }
 }
 
 interface CohortMember {
@@ -82,7 +82,8 @@ interface CohortMember {
   sponsorship: string
   /** Null when it could not be loaded. */
   progress_pct: number | null
-  completed_at: string | null
+  /** Has finished the program. Null when it could not be loaded. */
+  finished: boolean | null
   last_activity_at?: string | null
   joined_at: string | null
   invited_at: string | null
@@ -751,12 +752,6 @@ function CohortDetailPageContent() {
   const getStatusStyle = (status: string) => statusColors[status] || statusColors.draft
   const getMemberStatusStyle = (status: string) => memberStatusColors[status] || memberStatusColors.active
 
-  const isAtRisk = (m: CohortMember) =>
-    m.status === 'active' &&
-    m.progress_pct !== null &&
-    m.progress_pct < 100 &&
-    (!m.last_activity_at || Date.now() - new Date(m.last_activity_at).getTime() > 14 * 24 * 60 * 60 * 1000)
-
   const [nudging, setNudging] = useState<string | null>(null)
   const handleNudge = async (memberId: string) => {
     try {
@@ -942,7 +937,7 @@ function CohortDetailPageContent() {
                 {[
                   { icon: Users, value: memberCounts?.all ?? '—', label: 'Members' },
                   { icon: Hash, value: cohort.seat_limit || '∞', label: 'Seat Limit' },
-                  { icon: CheckCircle, value: cohort.stats?.completed_count ?? '—', label: 'Completed' },
+                  { icon: CheckCircle, value: cohort.stats?.cannot_finish ? '—' : cohort.stats?.completed_count ?? '—', label: 'Completed' },
                   { icon: Target, value: typeof cohort.stats?.average_progress === 'number' ? `${Math.round(cohort.stats.average_progress)}%` : '—', label: 'Avg Progress' },
                 ].map((stat, i) => (
                   <div key={i} className="bg-white rounded-xl border border-gray-200 p-4">
@@ -954,6 +949,9 @@ function CohortDetailPageContent() {
                   </div>
                 ))}
               </div>
+              {cohort.stats?.cannot_finish && (
+                <p className="text-sm text-gray-600">This program has no required course with lessons in it yet, so nobody can complete it.</p>
+              )}
               <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 p-6">
                 <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true"/>
                 <h3 className="font-medium text-gray-900 mb-4 flex items-center gap-2">

@@ -322,15 +322,14 @@ export async function sendWorkspaceWelcomeEmail({
   userName,
   organisationName,
   loginUrl,
-  isNewUser,
-  tempPassword,
+  choosePasswordUrl,
 }: {
   to: string
   userName: string
   organisationName: string
   loginUrl: string
-  isNewUser: boolean
-  tempPassword?: string
+  /** For somebody who has never signed in: where they choose their password. */
+  choosePasswordUrl?: string
 }) {
   try {
     const { data, error } = await resend.emails.send({
@@ -358,24 +357,9 @@ export async function sendWorkspaceWelcomeEmail({
 
           <p>Great news! Your application for <strong>${organisationName}</strong> has been approved. Your Sabitek workspace is now active.</p>
 
-          ${isNewUser && tempPassword ? `
-          <div style="background: #fef3c7; border: 1px solid #f59e0b; border-radius: 8px; padding: 20px; margin: 20px 0;">
-            <h3 style="margin: 0 0 10px 0; color: #92400e; font-size: 14px;">Your login credentials</h3>
-            <table style="width: 100%; border-collapse: collapse;">
-              <tr>
-                <td style="padding: 6px 0; color: #92400e; font-size: 14px;">Email</td>
-                <td style="padding: 6px 0; text-align: right; font-weight: 600; font-size: 14px;">${to}</td>
-              </tr>
-              <tr>
-                <td style="padding: 6px 0; color: #92400e; font-size: 14px;">Temporary Password</td>
-                <td style="padding: 6px 0; text-align: right; font-weight: 600; font-family: monospace; font-size: 14px;">${tempPassword}</td>
-              </tr>
-            </table>
-            <p style="margin: 10px 0 0 0; color: #92400e; font-size: 12px;">Please change your password after your first login.</p>
-          </div>
-          ` : `
-          <p>Sign in with your existing account to access your new workspace.</p>
-          `}
+          <p>${choosePasswordUrl
+            ? `You sign in with <strong>${escapeHtml(to)}</strong>. First choose a password, with the button below. The button works once and for a short time. If it no longer works, open <a href="${loginUrl}" style="color: #ef4444;">the sign-in page</a> and press <strong>Forgot password?</strong>`
+            : 'Sign in with your existing account to access your new workspace.'}</p>
 
           <div style="background: #f9fafb; border-radius: 8px; padding: 20px; margin: 20px 0;">
             <h3 style="margin: 0 0 15px 0; color: #1a1a1a; font-size: 14px;">What you can do now</h3>
@@ -388,7 +372,7 @@ export async function sendWorkspaceWelcomeEmail({
           </div>
 
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${loginUrl}" style="background: #ef4444; color: white; padding: 14px 36px; border-radius: 8px; text-decoration: none; font-weight: 600; display: inline-block; font-size: 16px;">Sign In to Your Workspace</a>
+            <a href="${choosePasswordUrl ?? loginUrl}" style="background: #ef4444; color: white; padding: 14px 36px; border-radius: 8px; text-decoration: none; font-weight: 600; display: inline-block; font-size: 16px;">${choosePasswordUrl ? 'Choose your password' : 'Sign In to Your Workspace'}</a>
           </div>
 
           <p style="color: #666; font-size: 14px;">If you have any questions, email us at support@sabitek.app</p>

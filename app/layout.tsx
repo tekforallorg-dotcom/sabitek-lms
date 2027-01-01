@@ -9,6 +9,8 @@ import ConditionalLayout from '@/components/layout/ConditionalLayout'
 // Both are downloaded at build time and served from this site, so there is no
 // request to Google from the browser. The sans is needed for a true 500 weight:
 // many system fonts (Segoe UI on Windows 10) have none and fall back to 400.
+// The serif is not preloaded: a page that does not show it does not fetch it.
+// Until it is there its place is held by a font set to the same size.
 const sans = Instrument_Sans({
   subsets: ['latin'],
   weight: ['400', '500'],
@@ -22,6 +24,7 @@ const serif = Instrument_Serif({
   style: ['normal', 'italic'],
   variable: '--font-serif',
   display: 'swap',
+  preload: false,
 })
 
 export const viewport: Viewport = {

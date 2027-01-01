@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { syncXpForUser, weekStart } from '@/lib/gamification/xp'
+import { pointsSince, weekStart } from '@/lib/gamification/xp'
 import { notify } from '@/lib/notifications'
 
 interface BadgeDef {
@@ -47,10 +47,7 @@ export async function GET(request: NextRequest) {
     const dayStart = new Date()
     dayStart.setHours(0, 0, 0, 0)
 
-    // Derive any missing XP events from real rows before reporting
-    await syncXpForUser(userId)
-
-    const [streakRes, lessonsRes, lessonsTodayRes, quizPassRes, perfectRes, certsRes, quizzesTodayRes, milestonesRes] =
+    const [streakRes, lessonsRes, lessonsTodayRes, quizPassRes, perfectRes, certsRes, quizzesTodayRes, milestonesRes, points] =
       await Promise.all([
         supabaseAdmin.from('study_streaks').select('*').eq('user_id', userId).maybeSingle(),
         supabaseAdmin
@@ -75,8 +72,9 @@ export async function GET(request: NextRequest) {
           .select('id', { count: 'exact', head: true })
           .eq('user_id', userId)
           .eq('passed', true)
-          .gte('completed_at', dayStart.toISOString()),
+          .gte('created_at', dayStart.toISOString()),
         supabaseAdmin.from('learning_milestones').select('milestone_name, achieved_at').eq('user_id', userId),
+        pointsSince(weekStart(), [userId], userId),
       ])
 
     const streak = streakRes.data || null
@@ -127,18 +125,6 @@ export async function GET(request: NextRequest) {
     const lessonsToday = lessonsTodayRes.count ?? 0
     const quizzesToday = quizzesTodayRes.count ?? 0
 
-    let weeklyXp = 0
-    try {
-      const { data: xpRows } = await supabaseAdmin
-        .from('xp_events')
-        .select('points')
-        .eq('user_id', userId)
-        .gte('created_at', weekStart().toISOString())
-      weeklyXp = (xpRows || []).reduce((sum, r: any) => sum + (r.points || 0), 0)
-    } catch {
-      // xp_events not provisioned yet
-    }
-
     return NextResponse.json({
       streak: {
         current: streak?.current_streak ?? 0,
@@ -158,7 +144,7 @@ export async function GET(request: NextRequest) {
         quizzes_passed: ctx.quizzes,
         certificates: ctx.certificates,
       },
-      weekly_xp: weeklyXp,
+      weekly_xp: points?.get(userId) ?? 0,
       badges,
     })
   } catch (error) {

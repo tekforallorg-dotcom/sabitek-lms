@@ -1,5 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { computeProgramCourseStates } from '@/lib/access/program-sequence'
+import { readFinishedLessons, readProgramCourses } from '@/lib/cohorts/member-progress'
+import { courseProgress, programProgress } from '@/lib/cohorts/program-progress'
 
 /**
  * Assemble the current user's cohort enrollments with program + course
@@ -12,7 +14,7 @@ export async function getMyCohortsForUser(userId: string) {
   // Step 1: Get user's active cohort memberships
   const { data: memberships, error: membershipError } = await supabaseAdmin
     .from('cohort_members')
-    .select('cohort_id, status, joined_at, sponsorship')
+    .select('cohort_id, status, joined_at, sponsorship, completed_at')
     .eq('user_id', userId)
     .in('status', ['active', 'completed'])
     .order('joined_at', { ascending: false })
@@ -80,21 +82,10 @@ export async function getMyCohortsForUser(userId: string) {
     coursesMap = new Map(courses.map((c) => [c.id, c]))
   }
 
-  // Step 6: Get user's enrollment progress for these courses
-  let enrollmentsMap = new Map<string, number>()
-
-  if (courseIds.length > 0) {
-    const { data: enrollments, error: enrollmentsError } = await supabaseAdmin
-      .from('course_enrollments')
-      .select('course_id, progress_percentage')
-      .eq('user_id', userId)
-      .in('course_id', courseIds)
-
-    if (enrollmentsError) throw new Error('Failed to fetch your progress')
-    enrollmentsMap = new Map(
-      enrollments.map((e) => [e.course_id, e.progress_percentage || 0])
-    )
-  }
+  // Step 6: How far the user is, by the same rule as the school's reports
+  const lessonsOfProgram = await readProgramCourses(programIds)
+  const finishedLessons =
+    (await readFinishedLessons([userId], [...lessonsOfProgram.values()].flat())).get(userId) ?? new Set<string>()
 
   // Step 7: Assemble response (with program sequence states)
   const uniqueProgramIds = [...new Set(cohorts.map((c) => c.program_id).filter(Boolean))]
@@ -106,10 +97,17 @@ export async function getMyCohortsForUser(userId: string) {
   return cohorts.map((cohort) => {
     const membership = memberships.find((m) => m.cohort_id === cohort.id)
     const program = programsMap.get(cohort.program_id)
+    const inProgram = lessonsOfProgram.get(cohort.program_id) ?? []
+    const overall = programProgress(inProgram, finishedLessons)
+    // Who was recorded as finished stays finished, here as in the school's
+    // figures (withProgress), whatever is added to the program afterwards.
+    const recorded = membership?.status === 'completed' || !!membership?.completed_at
     const courses = (programCourses || [])
       .filter((pc) => pc.program_id === cohort.program_id)
       .map((pc) => {
         const course = coursesMap.get(pc.course_id)
+        const withLessons = inProgram.find((one) => one.id === pc.course_id)
+        const progress = withLessons ? courseProgress(withLessons, finishedLessons) : 0
         const seq = stateByProgram.get(cohort.program_id)?.get(pc.course_id)
         return course
           ? {
@@ -118,20 +116,15 @@ export async function getMyCohortsForUser(userId: string) {
               slug: course.slug,
               cover_image_url: course.cover_image_url,
               required: pc.is_required,
-              progress: enrollmentsMap.get(course.id) || 0,
-              completed: seq?.completed ?? false,
+              progress,
+              completed: progress === 100,
               locked: seq?.locked ?? false,
             }
           : null
       })
       .filter(Boolean)
 
-    // Calculate overall progress
-    const totalProgress = courses.reduce(
-      (sum: number, c: any) => sum + (c?.progress || 0),
-      0
-    )
-    const avgProgress = courses.length > 0 ? Math.round(totalProgress / courses.length) : 0
+    const done = overall.needed ? overall.done : courses.filter((c) => c?.progress === 100).length
 
     return {
       cohort_id: cohort.id,
@@ -150,9 +143,11 @@ export async function getMyCohortsForUser(userId: string) {
           }
         : null,
       courses,
-      progress: avgProgress,
-      total_courses: courses.length,
-      completed_courses: courses.filter((c: any) => c?.progress === 100).length,
+      progress: recorded ? 100 : overall.progress,
+      finished: recorded || overall.finished,
+      // The ones that have to be finished; with none, all there are.
+      total_courses: recorded ? done : overall.needed || courses.length,
+      completed_courses: done,
     }
   })
 }

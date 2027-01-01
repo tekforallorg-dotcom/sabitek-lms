@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireSuperAdmin } from '@/lib/api-auth'
 import { countPerDay, percentOf } from '@/lib/admin/figures'
+import { popularCourses } from '@/lib/admin/popular-courses.server'
 import { readAll, readCount } from '@/lib/read-all'
 
 export async function GET(request: NextRequest) {
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
       certificates,
       recentEnrollments,
       recentProgress,
-      allEnrollments,
+      popular,
     ] = await Promise.all([
       // Total users (exclude soft deleted)
       supabaseAdmin
@@ -88,19 +89,8 @@ export async function GET(request: NextRequest) {
           .gte('completed_at', thirtyDaysAgo.toISOString())
       ),
 
-      // Enrollments per course (all time)
-      readAll(() =>
-        supabaseAdmin
-          .from('course_enrollments')
-          .select(`
-            id,
-            course_id,
-            courses!inner (
-              title,
-              thumbnail_url
-            )
-          `)
-      ),
+      // All time
+      popularCourses(10),
     ])
 
     // A user is active when they enrolled in a course or completed a lesson.
@@ -121,32 +111,6 @@ export async function GET(request: NextRequest) {
       }
     )
 
-    // Courses by enrollments
-    const courseCounts: Record<string, { count: number; title: string; thumbnail: string }> = {}
-    allEnrollments.forEach((enrollment) => {
-      const course = enrollment.courses
-      const courseId = enrollment.course_id
-
-      if (!courseCounts[courseId]) {
-        courseCounts[courseId] = {
-          count: 0,
-          title: course?.title || 'Unknown Course',
-          thumbnail: course?.thumbnail_url || '',
-        }
-      }
-      courseCounts[courseId].count++
-    })
-
-    const popularCourses = Object.entries(courseCounts)
-      .map(([id, data]) => ({
-        id,
-        title: data.title,
-        thumbnail: data.thumbnail,
-        enrollments: data.count,
-      }))
-      .sort((a, b) => b.enrollments - a.enrollments)
-      .slice(0, 10)
-
     // Average grade, over the certificates that have one
     const grades = certificates.map((c) => c.grade_percentage).filter((g): g is number => g !== null)
     const averageGrade =
@@ -161,11 +125,11 @@ export async function GET(request: NextRequest) {
       userGrowth: userGrowthSeries,
       enrollmentTrend: countPerDay(enrollments.map((e) => e.enrolled_at), startDate, endDate),
       certificateTrend: countPerDay(certificates.map((c) => c.issued_at), startDate, endDate),
-      popularCourses,
+      popularCourses: popular.courses,
       metrics: {
         // All time
         totalUsers,
-        coursesWithEnrollments: Object.keys(courseCounts).length,
+        coursesWithEnrollments: popular.withEnrollments,
         activeUsers: {
           dau: activeSince(oneDayAgo),
           wau: activeSince(sevenDaysAgo),

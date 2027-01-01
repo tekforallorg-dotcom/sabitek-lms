@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { fetchPublicProfiles } from '@/lib/public-profiles'
+import { fillProgramNames } from '@/lib/certificate-program'
 import { authFetch } from '@/lib/auth-fetch'
 import FunQrCanvas from '@/components/qr/FunQrCanvas'
 import { certificatePath } from '@/lib/certificate-number'
@@ -39,7 +40,8 @@ interface Certificate {
   certificate_number: string
   /** The secret in this certificate's own link. */
   verify_token?: string | null
-  grade_percentage: number
+  /** A program certificate has none. */
+  grade_percentage: number | null
   issued_at: string
   user_id: string
   course_id: string | null
@@ -160,6 +162,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
         }
       }
 
+      await fillProgramNames([data])
       setCertificate(data)
     } catch (error) {
       console.error('Error fetching certificate:', error)
@@ -191,6 +194,8 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
   const generatePDF = async () => {
     const { default: jsPDF } = await import('jspdf')
     const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+    const isProgram = certificate!.kind === 'program'
+    const grade = certificate!.grade_percentage
 
     // Page dimensions
     const pageW = 297
@@ -277,7 +282,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(12)
     pdf.setTextColor(55, 65, 81)
-    pdf.text('has successfully completed the course', centerX, currentY, { align: 'center' })
+    pdf.text(`has successfully completed the ${isProgram ? 'program' : 'course'}`, centerX, currentY, { align: 'center' })
     currentY += 14
 
     // Course title
@@ -296,18 +301,21 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
 
     // Grade and Date section
     const gradeX = centerX - 35
-    const dateX = centerX + 35
+    // Without a grade the date has the middle to itself.
+    const dateX = grade === null ? centerX : centerX + 35
 
-    // "GRADE" label
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(9)
     pdf.setTextColor(107, 114, 128)
-    pdf.text('GRADE', gradeX, currentY, { align: 'center' })
+    if (grade !== null) {
+      // "GRADE" label
+      pdf.text('GRADE', gradeX, currentY, { align: 'center' })
 
-    // Divider line
-    pdf.setDrawColor(209, 213, 219)
-    pdf.setLineWidth(0.3)
-    pdf.line(centerX, currentY - 5, centerX, currentY + 14)
+      // Divider line
+      pdf.setDrawColor(209, 213, 219)
+      pdf.setLineWidth(0.3)
+      pdf.line(centerX, currentY - 5, centerX, currentY + 14)
+    }
 
     // "ISSUED" label
     pdf.text('ISSUED', dateX, currentY, { align: 'center' })
@@ -317,7 +325,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     pdf.setFont('helvetica', 'bold')
     pdf.setFontSize(22)
     pdf.setTextColor(220, 38, 38)
-    pdf.text(`${certificate!.grade_percentage}%`, gradeX, currentY, { align: 'center' })
+    if (grade !== null) pdf.text(`${grade}%`, gradeX, currentY, { align: 'center' })
 
     // Date value
     pdf.setTextColor(17, 24, 39)
@@ -348,7 +356,7 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(8)
     pdf.setTextColor(107, 114, 128)
-    pdf.text('COURSE INSTRUCTOR', instructorX, footerY + 15, { align: 'center' })
+    pdf.text(isProgram ? 'AWARDED BY' : 'COURSE INSTRUCTOR', instructorX, footerY + 15, { align: 'center' })
 
     // Certificate number (center-left)
     const certNumX = centerX - 20
@@ -702,10 +710,12 @@ function CertificateViewContent({ params }: { params: Promise<{ id: string }> })
                 <p className="text-gray-500 text-xs mb-1">Recipient</p>
                 <p className="text-gray-900 font-medium truncate">{certificate.user.full_name}</p>
               </div>
-              <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
-                <p className="text-gray-500 text-xs mb-1">Grade</p>
-                <p className="text-red-600 font-medium">{certificate.grade_percentage}%</p>
-              </div>
+              {certificate.grade_percentage !== null && (
+                <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                  <p className="text-gray-500 text-xs mb-1">Grade</p>
+                  <p className="text-red-600 font-medium">{certificate.grade_percentage}%</p>
+                </div>
+              )}
             </div>
 
             <div className="bg-green-50/70 border border-green-100 rounded-xl p-4">

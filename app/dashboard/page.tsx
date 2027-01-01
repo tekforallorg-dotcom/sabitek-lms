@@ -48,12 +48,14 @@ const COURSES_SHOWN = 8
 interface Certificate {
   id: string
   certificate_number: string
-  grade_percentage: number
+  /** A program certificate has no grade and no course. */
+  grade_percentage: number | null
   issued_at: string
   course: {
     title: string
     cover_image_url?: string
-  }
+  } | null
+  program?: { name: string } | null
 }
 
 /* Section heading with thin gradient rule */
@@ -104,7 +106,7 @@ function MyCohorts({ cohorts }: { cohorts: any[] }) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {cohorts.map((item) => {
-          const isCompleted = item.progress === 100
+          const isCompleted = item.finished
 
           return (
             <div
@@ -147,7 +149,7 @@ function MyCohorts({ cohorts }: { cohorts: any[] }) {
               <div className="mb-3">
                 <div className="flex items-center justify-between text-xs mb-2">
                   <span className="text-gray-500">
-                    {item.completed_courses}/{item.total_courses} courses
+                    {item.total_courses > 0 && `${item.completed_courses}/${item.total_courses} courses`}
                   </span>
                   <span className="text-gray-600 font-medium tabular-nums">{item.progress}%</span>
                 </div>
@@ -457,11 +459,13 @@ export default function DashboardPage() {
                     <div className="w-10 h-10 bg-red-600 rounded-xl flex items-center justify-center">
                       <Award className="w-5 h-5 text-white" />
                     </div>
-                    <span className="px-3 py-1 bg-green-50 border border-green-100 text-green-700 text-xs rounded-full font-medium tabular-nums">
-                      {cert.grade_percentage}%
-                    </span>
+                    {cert.grade_percentage !== null && (
+                      <span className="px-3 py-1 bg-green-50 border border-green-100 text-green-700 text-xs rounded-full font-medium tabular-nums">
+                        {cert.grade_percentage}%
+                      </span>
+                    )}
                   </div>
-                  <h3 className="font-medium text-sm text-gray-900 mb-1 line-clamp-1">{cert.course.title}</h3>
+                  <h3 className="font-medium text-sm text-gray-900 mb-1 line-clamp-1">{cert.course?.title ?? cert.program?.name ?? 'Program'}</h3>
                   <p className="text-xs text-gray-500 mb-4">
                     Issued {new Date(cert.issued_at).toLocaleDateString()}
                   </p>

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import { fetchPublicProfiles } from '@/lib/public-profiles'
+import { fillProgramNames } from '@/lib/certificate-program'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import {
   Award,
@@ -21,7 +22,8 @@ interface Certificate {
   instructor_name?: string | null
   id: string
   certificate_number: string
-  grade_percentage: number
+  /** A program certificate has none. */
+  grade_percentage: number | null
   issued_at: string
   completion_date: string
   kind?: 'course' | 'program'
@@ -89,6 +91,8 @@ function CertificatesContent() {
         if (cert.course && name) cert.course.instructor = { full_name: name }
       }
 
+      await fillProgramNames(rows)
+
       setCertificates(rows)
     } catch (error) {
       console.error('Error fetching certificates:', error)
@@ -110,8 +114,9 @@ function CertificatesContent() {
     ? new Date(certificates[0].issued_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
     : 'N/A'
 
-  const averageGrade = certificates.length > 0
-    ? Math.round(certificates.reduce((sum, cert) => sum + cert.grade_percentage, 0) / certificates.length)
+  const grades = certificates.map((cert) => cert.grade_percentage).filter((grade) => grade !== null)
+  const averageGrade = grades.length > 0
+    ? Math.round(grades.reduce((sum, grade) => sum + grade, 0) / grades.length)
     : 0
 
   return (
@@ -234,14 +239,12 @@ function CertificatesContent() {
                   </div>
 
                   {/* Grade badge */}
-                  {cert.kind !== 'program' && (
+                  {cert.kind !== 'program' && cert.grade_percentage !== null && (
                   <div className="absolute top-5 right-5 z-10">
                     <span className={`px-3 py-1 text-xs rounded-full font-medium border ${
                       cert.grade_percentage >= 90
                         ? 'bg-green-50 text-green-700 border-green-100'
-                        : cert.grade_percentage >= 70
-                        ? 'bg-amber-50 text-amber-700 border-amber-100'
-                        : 'bg-red-50 text-red-700 border-gray-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-100'
                     }`}>
                       {cert.grade_percentage}%
                     </span>

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { checkAIQuota, generateText, quotaMessage } from '@/lib/ai'
+import { AIQuotaError, generateText } from '@/lib/ai'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireUser } from '@/lib/api-auth'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
@@ -72,10 +72,6 @@ export async function POST(req: NextRequest) {
       .select('role')
       .eq('id', auth.user.id)
       .maybeSingle()
-    const quota = await checkAIQuota(auth.user.id, 'lesson_summary', profile?.role)
-    if (!quota.ok) {
-      return NextResponse.json({ error: quotaMessage(quota) }, { status: 429 })
-    }
 
     const contentType = lesson.content_type || 'text'
     const content = (lesson.content || '').slice(0, MAX_LESSON_CHARS)
@@ -105,6 +101,7 @@ export async function POST(req: NextRequest) {
     const { text: summary, model: summaryModel } = await generateText({
       feature: 'lesson_summary',
       userId: auth.user.id,
+      role: profile?.role,
       system:
         'You are an educational assistant helping students understand lesson content. Provide clear, concise summaries focused on learning objectives. Respond in plain text. Never use em dashes or en dashes; use commas, periods, or the word "and" instead.',
       prompt,
@@ -132,6 +129,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ summary })
   } catch (error) {
+    if (error instanceof AIQuotaError) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error('Error generating summary:', error)
     return NextResponse.json(
       { error: 'Failed to generate summary' },

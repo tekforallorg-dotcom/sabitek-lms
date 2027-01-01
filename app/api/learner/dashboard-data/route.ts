@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
         .order('enrolled_at', { ascending: false }),
       supabaseAdmin
         .from('certificates')
-        .select('*, course:courses(title, cover_image_url)')
+        .select('*, course:courses(title, cover_image_url), program:programs(name)')
         .eq('user_id', userId)
         .order('issued_at', { ascending: false })
         .limit(3),

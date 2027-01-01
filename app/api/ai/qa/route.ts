@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { checkAIQuota, generateText, quotaMessage } from '@/lib/ai'
+import { AIQuotaError, generateText } from '@/lib/ai'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireUser } from '@/lib/api-auth'
 import { canAccessCourseContent } from '@/lib/access/course-tenancy'
@@ -55,11 +55,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: LESSON_LOCKED_MESSAGE }, { status: 403 })
     }
 
-    const quota = await checkAIQuota(auth.user.id, 'lesson_qa')
-    if (!quota.ok) {
-      return NextResponse.json({ error: quotaMessage(quota) }, { status: 429 })
-    }
-
     // Generate context-aware response
     const systemPrompt = `You are an educational AI assistant helping a student understand a lesson titled "${lesson.title}".
     Be helpful, clear, and encouraging. Keep answers concise but comprehensive.
@@ -96,6 +91,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ answer })
   } catch (error) {
+    if (error instanceof AIQuotaError) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error('Error generating answer:', error)
     return NextResponse.json(
       { error: 'Failed to generate answer' },

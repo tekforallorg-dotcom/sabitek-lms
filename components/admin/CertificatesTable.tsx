@@ -140,6 +140,7 @@ export default function CertificatesTable({ certificates, onAction, loading }: C
                     </td>
                     <td className="px-6 py-4">
                       <p className="text-sm text-gray-900 max-w-xs truncate">{cert.course_title}</p>
+                      {cert.kind === 'program' && <p className="text-xs text-gray-500">Program</p>}
                     </td>
                     <td className="px-6 py-4">
                       {getGradeBadge(cert.grade_percentage)}
@@ -176,7 +177,7 @@ export default function CertificatesTable({ certificates, onAction, loading }: C
                               <div className="absolute right-0 mt-2 w-48 bg-white rounded-xl border border-gray-200 py-2 z-20">
                                 <button
                                   onClick={() => {
-                                    toast.info(`Certificate: ${cert.certificate_number}\n\nUser: ${cert.user_name}\nCourse: ${cert.course_title}\nGrade: ${cert.grade_percentage}%\nIssued: ${new Date(cert.issued_at).toLocaleDateString()}\n\nCertificate verified in database!\n\nFull certificate viewer page coming soon.`)
+                                    toast.info(`Certificate: ${cert.certificate_number}\n\nUser: ${cert.user_name}\n${cert.kind === 'program' ? 'Program' : 'Course'}: ${cert.course_title}\n${cert.grade_percentage === null ? '' : `Grade: ${cert.grade_percentage}%\n`}Issued: ${new Date(cert.issued_at).toLocaleDateString()}\n\nCertificate verified in database!\n\nFull certificate viewer page coming soon.`)
                                     setOpenMenuId(null)
                                   }}
                                   className="w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 transition-colors flex items-center gap-2"
@@ -245,7 +246,7 @@ export default function CertificatesTable({ certificates, onAction, loading }: C
                     <p className="text-sm font-medium text-gray-900">{cert.user_name}</p>
                     <p className="text-xs text-gray-500">{cert.user_email}</p>
                   </div>
-                  <p className="text-sm text-gray-700">{cert.course_title}</p>
+                  <p className="text-sm text-gray-700">{cert.course_title}{cert.kind === 'program' && ' (program)'}</p>
                   <div className="flex flex-wrap gap-2">
                     {getStatusBadge(cert.revoked_at)}
                     {getGradeBadge(cert.grade_percentage)}

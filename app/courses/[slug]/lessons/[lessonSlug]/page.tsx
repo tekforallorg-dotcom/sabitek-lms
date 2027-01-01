@@ -9,8 +9,9 @@ import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
 import { QUIZ_CHANGED } from '@/lib/api-refusals'
 import { askServer, inTime, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
-import { keepNotesDraft, keepQuizDraft, notesDraft, quizDraft } from '@/lib/lessons/drafts'
+import { keepQuizDraft, openNotesDrafts, quizDraft, type NotesDrafts } from '@/lib/lessons/drafts'
 import { signInPath } from '@/lib/post-auth-redirect'
+import { bothNotes, saveNote, type SavedNote } from '@/lib/lessons/notes'
 import { createSubmissions } from '@/lib/quizzes/submission'
 import { useAuthContext } from '@/components/providers/auth-provider'
 import LessonSummary from '@/components/ai/lesson-summary'
@@ -85,7 +86,7 @@ interface Quiz {
     id: string
     question: string
     options: string[]
-    // correct_answer/explanation stay server-side; grading returns them
+    // correct_answer/explanation stay server-side; passing returns them
     correct_answer?: number
     explanation?: string
   }>
@@ -98,38 +99,6 @@ interface Quiz {
 
 const CHANGED = 'Your teacher has changed this quiz. Please choose your answers again.'
 const SENT = 'Your answers are still here, but we did not get your result.'
-
-/** One note for each pupil and lesson. Older ones hold their words in `notes`, newer ones in `content`. Returns its id. */
-async function storeNotes(userId: string, lessonId: string, words: string, signal: AbortSignal): Promise<string> {
-  const at = new Date().toISOString()
-  const { data: existing, error: unread } = await supabase
-    .from('lesson_notes')
-    .select('id')
-    .eq('lesson_id', lessonId)
-    .eq('user_id', userId)
-    .abortSignal(signal)
-    .maybeSingle()
-  if (unread) throw unread
-
-  const { data, error } = existing
-    ? await supabase
-        .from('lesson_notes')
-        // The reader takes `notes` first.
-        .update({ notes: words, updated_at: at })
-        .eq('id', existing.id)
-        .eq('user_id', userId)
-        .select('id')
-        .abortSignal(signal)
-        .single()
-    : await supabase
-        .from('lesson_notes')
-        .insert([{ user_id: userId, lesson_id: lessonId, content: words, created_at: at, updated_at: at }])
-        .select('id')
-        .abortSignal(signal)
-        .single()
-  if (error) throw error
-  return data.id
-}
 
 /** The session, renewed if it has run out. Throws when that could not be done: it is not the same as signed out. */
 async function accessToken(): Promise<string | null> {
@@ -266,11 +235,16 @@ export default function LessonViewerPage() {
 
   // Notes state
   const [notesContent, setNotesContent] = useState('')
-  const [notesId, setNotesId] = useState<string | null>(null)
   const [savingNotes, setSavingNotes] = useState(false)
   const [notesSaved, setNotesSaved] = useState(false)
+  // The note was changed in another window too, and both texts were kept.
+  const [notesMerged, setNotesMerged] = useState(false)
+  // The note as this page last read or saved it, to notice a change made elsewhere.
+  const savedNote = useRef<SavedNote | null>(null)
   // What is in the notes box and not saved yet. A refresh must not replace it.
   const unsavedNotes = useRef<string | null>(null)
+  // Where this tab keeps them meanwhile, for the lesson on screen.
+  const notesDrafts = useRef<NotesDrafts | null>(null)
   // The box was filled from this computer: typed before, never saved.
   const [notesKept, setNotesKept] = useState(false)
 
@@ -288,9 +262,10 @@ export default function LessonViewerPage() {
     results?: Array<{
       question_id: string
       selected_answer: number
-      correct_answer: number
       is_correct: boolean
-      explanation: string | null
+      // Only once the quiz is passed.
+      correct_answer?: number
+      explanation?: string | null
     }>
   } | null>(null)
 
@@ -378,6 +353,7 @@ export default function LessonViewerPage() {
         shownFor.current = null
         unsavedNotes.current = null
         submissions.current.finished()
+        setNotesMerged(false)
         setLoading(true)
         setLoadProblem(null)
         setProgramLock(null)
@@ -419,6 +395,9 @@ export default function LessonViewerPage() {
       if (quiet && saves.current !== savesBefore) return
 
       const data = reply.body.data || reply.body
+      const openedId = data.lessons?.find((l: { slug: string }) => l.slug === params.lessonSlug)?.id
+      const drafts = !quiet && openedId ? await openNotesDrafts(user.id, openedId) : null
+      if (askingFor.current !== wanted) return
 
       const courseData = data.course
       setCourse(courseData)
@@ -488,16 +467,26 @@ export default function LessonViewerPage() {
       setProgramLock(null)
 
       // Notes for the current lesson (normalized server-side).
+      const saved = data.notes?.content ?? ''
       if (!quiet) {
-        const kept = notesDraft(user.id, currentLesson.id)
-        // Saved after all: only word of it was lost.
-        if (kept?.trim() === (data.notes?.content || '').trim()) keepNotesDraft(user.id, currentLesson.id, null)
-        else unsavedNotes.current = kept
+        savedNote.current = data.notes ?? null
+        notesDrafts.current = drafts
+        const kept = drafts?.found
+        if (!kept || kept.text.trim() === saved.trim()) {
+          // Saved after all: only word of it was lost.
+          drafts?.keep(null)
+        } else {
+          // Typed here and never saved, and the note may have been changed elsewhere since.
+          unsavedNotes.current = bothNotes(kept.seen?.content ?? '', saved, kept.text)
+          setNotesMerged(unsavedNotes.current !== kept.text)
+        }
         setNotesKept(unsavedNotes.current !== null)
+        setNotesContent(unsavedNotes.current ?? saved)
+      } else if (unsavedNotes.current === null) {
+        // (What is still being written stays, with the version it was begun on.)
+        savedNote.current = data.notes ?? null
+        setNotesContent(saved)
       }
-      setNotesId(data.notes?.id ?? null)
-      // What is still being written stays.
-      setNotesContent((now) => (quiet && unsavedNotes.current !== null ? now : (unsavedNotes.current ?? data.notes?.content ?? '')))
 
       // Sanitized quiz - correct answers never reach the browser (grading
       // happens in /api/quizzes/grade).
@@ -705,12 +694,35 @@ export default function LessonViewerPage() {
     const typed = notesContent
     setSavingNotes(true)
     setNotesSaved(false)
+    setNotesMerged(false)
+    const shown = shownFor.current
+    const drafts = notesDrafts.current
     try {
-      setNotesId(await inTime((signal) => storeNotes(user.id, lesson.id, typed.trim(), signal)))
-      saves.current++
-      if (unsavedNotes.current === typed) unsavedNotes.current = null
+      const result = await inTime((signal) =>
+        saveNote(supabase, { userId: user.id, lessonId: lesson.id, text: typed, seen: savedNote.current, signal })
+      )
+      if ('error' in result) throw result.error
       // Whatever was typed while this was being saved is still only here.
-      if (notesDraft(user.id, lesson.id) === typed) keepNotesDraft(user.id, lesson.id, null)
+      if (drafts?.read()?.text === typed) drafts.keep(null)
+      // Another lesson was opened meanwhile: this note is saved, and not for that page.
+      if (shownFor.current !== shown) return
+
+      saves.current++
+      savedNote.current = result.note
+      const box = unsavedNotes.current
+      if (box === null || box === typed) {
+        unsavedNotes.current = null
+        if (result.merged) setNotesContent(result.note.content)
+      } else if (result.merged) {
+        // More was typed while this was on its way.
+        unsavedNotes.current = box.startsWith(typed)
+          ? result.note.content + box.slice(typed.length)
+          : bothNotes(typed, result.note.content, box)
+        setNotesContent(unsavedNotes.current)
+      }
+      // From here on it is written from what was just saved.
+      if (unsavedNotes.current !== null) drafts?.keep({ text: unsavedNotes.current, seen: result.note })
+      setNotesMerged(result.merged)
       setNotesKept(false)
       setNotesSaved(true)
       setTimeout(() => setNotesSaved(false), 3000)
@@ -1156,6 +1168,11 @@ export default function LessonViewerPage() {
 
                           <div className="space-y-3 max-h-64 overflow-y-auto pr-2">
                             <h4 className="font-medium text-sm sticky top-0 bg-white py-2">Review Answers:</h4>
+                            {!quizResults?.passed && (
+                              <p className="text-xs text-gray-600">
+                                Study the questions marked ✗, then try again. You will see the right answers once you pass.
+                              </p>
+                            )}
                             {quiz.questions.map((question, index) => {
                               const questionId = question.id || `q-${index}`
                               const graded = quizResults?.results?.find((r) => r.question_id === questionId)
@@ -1438,13 +1455,18 @@ export default function LessonViewerPage() {
                       value={notesContent}
                       onChange={(e) => {
                         unsavedNotes.current = e.target.value
-                        if (user && lesson) keepNotesDraft(user.id, lesson.id, e.target.value)
+                        notesDrafts.current?.keep({ text: e.target.value, seen: savedNote.current })
                         setNotesContent(e.target.value)
                       }}
                       placeholder="Take notes while learning..."
                       rows={7}
                       className="w-full resize-none text-sm bg-white/70 border-gray-200 focus:border-red-300 focus:ring-red-300 rounded-xl"
                     />
+                    {notesMerged && (
+                      <p role="status" className="text-sm text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+                        You also changed these notes in another window. We kept both. Read them through and take out what you do not need.
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center justify-end gap-3">
                       {notesKept && (
                         <p className="text-xs text-amber-700">You wrote these before. They are not saved yet.</p>

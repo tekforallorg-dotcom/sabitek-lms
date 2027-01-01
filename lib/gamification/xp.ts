@@ -1,5 +1,7 @@
+import { isMissingFunction } from '@/lib/missing-function'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
+/** The database gives the same ones when work is saved: 20270105_faster_and_setup.sql. */
 export const XP_VALUES = {
   lesson_complete: 20,
   quiz_pass: 30,
@@ -7,12 +9,15 @@ export const XP_VALUES = {
 } as const
 
 /**
+ * Only until 20270105_faster_and_setup.sql has been run; from then on the
+ * database gives the points as work is saved.
+ *
  * Derive XP events from REAL platform rows (completions and passed
  * attempts) and upsert them idempotently, stamping each event with the
  * source row's own timestamp so weekly windows stay truthful even on
  * backfill. Best-effort: failures never block the caller.
  */
-export async function syncXpForUser(userId: string): Promise<void> {
+async function syncXpForUser(userId: string): Promise<void> {
   try {
     const [progressRes, attemptsRes] = await Promise.all([
       supabaseAdmin
@@ -76,6 +81,35 @@ export async function syncXpForUser(userId: string): Promise<void> {
   } catch (e) {
     console.log('xp sync failed (non-blocking)')
   }
+}
+
+/**
+ * Points earned since a moment, by person: for these people, or everybody.
+ * Whoever earned none is not in it. Null when they could not be read.
+ */
+export async function pointsSince(
+  since: Date,
+  userIds: string[] | null,
+  viewerId: string
+): Promise<Map<string, number> | null> {
+  const { data, error } = await supabaseAdmin.rpc('points_since', {
+    p_since: since.toISOString(),
+    ...(userIds ? { p_user_ids: userIds } : {}),
+  })
+  if (!error) return new Map(Object.entries((data ?? {}) as Record<string, number>))
+  if (!isMissingFunction(error)) {
+    console.error('points could not be read:', error.message)
+    return null
+  }
+
+  await syncXpForUser(viewerId)
+  let query = supabaseAdmin.from('xp_events').select('user_id, points').gte('created_at', since.toISOString())
+  if (userIds) query = query.in('user_id', userIds)
+  const { data: events, error: readError } = await query
+  if (readError) return null
+  const totals = new Map<string, number>()
+  for (const e of events || []) totals.set(e.user_id, (totals.get(e.user_id) || 0) + e.points)
+  return totals
 }
 
 /** Monday 00:00 of the current week (local server time). */

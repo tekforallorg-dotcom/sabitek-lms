@@ -181,7 +181,7 @@ export async function GET(request: NextRequest) {
       lessons,
       modules,
       completedLessonIds,
-      notes: notesData ? { id: notesData.id, content: noteText } : null,
+      notes: notesData ? { id: notesData.id, content: noteText, updated_at: notesData.updated_at } : null,
       quiz: canView && !lessonLocked ? quiz : null,
       quizLessonIds,
       attempts,

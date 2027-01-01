@@ -67,7 +67,9 @@ export async function POST(req: NextRequest) {
     const userName = escapeHtml(certificateData.userName)
     const courseName = escapeHtml(certificateData.courseName)
     const certificateNumber = escapeHtml(certificateData.certificateNumber)
-    const grade = escapeHtml(certificateData.grade)
+    // A program certificate has no grade.
+    const isProgram = ownedCertificate.kind === 'program'
+    const grade = ownedCertificate.grade_percentage
     const issuedAt = certificateData.issuedAt
 
     // Format date
@@ -109,7 +111,7 @@ export async function POST(req: NextRequest) {
                   Congratulations, ${userName}!
                 </h1>
                 <p style="margin: 8px 0 0; color: #6b7280; font-size: 14px;">
-                  You have successfully completed a course on Sabitek
+                  You have successfully completed a ${isProgram ? 'program' : 'course'} on Sabitek
                 </p>
               </div>
               
@@ -119,10 +121,10 @@ export async function POST(req: NextRequest) {
                   ${courseName}
                 </h2>
                 <div style="display: flex; gap: 24px;">
-                  <div>
+                  ${grade === null ? '' : `<div>
                     <p style="margin: 0; color: #6b7280; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Grade Achieved</p>
                     <p style="margin: 4px 0 0; color: #dc2626; font-size: 24px; font-weight: 700;">${grade}%</p>
-                  </div>
+                  </div>`}
                   <div>
                     <p style="margin: 0; color: #6b7280; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Issued Date</p>
                     <p style="margin: 4px 0 0; color: #111827; font-size: 16px; font-weight: 600;">${issueDate}</p>

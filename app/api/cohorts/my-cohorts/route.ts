@@ -6,7 +6,6 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 
 
 // Light JSON, supabase-js only (no Node-only APIs) - safe on the edge.
-export const runtime = 'edge'
 
 /**
  * GET /api/cohorts/my-cohorts

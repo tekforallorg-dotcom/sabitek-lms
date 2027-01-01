@@ -6,7 +6,8 @@ import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { CLASS_FULL, isClassFull } from '@/lib/cohorts/full'
 import { roleMayInCohort } from '@/lib/permissions.server'
-import { loadCohortMemberProgress, memberKey } from '@/lib/cohorts/member-progress'
+import { loadCohortProgress, withProgress } from '@/lib/cohorts/member-progress'
+import { isCompletedPlace } from '@/lib/cohorts/places'
 import { memberCounts } from '@/lib/cohorts/member-list'
 import { readAll, readCount } from '@/lib/read-all'
 
@@ -18,10 +19,10 @@ interface RouteParams {
 // cohort_members has four links to users, so the embed names the one it means.
 const MEMBER_COLUMNS = `
   id,
+  cohort_id,
   user_id,
   status,
   sponsorship,
-  progress_pct,
   joined_at,
   invited_at,
   applied_at,
@@ -118,12 +119,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         .from('cohort_members')
         .select(MEMBER_COLUMNS, countOnly ? { count: 'exact', head: true } : undefined)
         .eq('cohort_id', cohortId)
-      if (status === 'completed') {
-        // The same people as isCompletedPlace.
-        rows = rows.or('status.eq.completed,and(status.eq.active,completed_at.not.is.null)')
-      } else if (status) {
-        rows = rows.eq('status', status)
-      }
+      // Who has completed is not in a column: see below.
+      if (status && status !== 'completed') rows = rows.eq('status', status)
       if (search?.trim()) {
         const text = containing(search.trim())
         rows = rows.or(`full_name.imatch.${text},email.imatch.${text}`, { referencedTable: 'user' })
@@ -131,13 +128,31 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return rows
     }
 
-    const [totalAnswer, everyone] = await Promise.all([
-      matching(true),
-      readAll(() =>
-        supabaseAdmin.from('cohort_members').select('id, status, completed_at').eq('cohort_id', cohortId)
-      ),
-    ])
-    const total = readCount(totalAnswer)
+    const everyRow = await readAll(() =>
+      supabaseAdmin.from('cohort_members').select('id, cohort_id, user_id, status, completed_at').eq('cohort_id', cohortId)
+    )
+    // Null when it could not be read: not the same as 0%.
+    const progress = await loadCohortProgress([{ id: cohortId, program_id: cohort.program_id }], everyRow)
+    const everyone = withProgress(everyRow, progress)
+    const counts = memberCounts(everyone)
+
+    if (status === 'completed') {
+      if (counts.completed === null) return ApiErrors.internal('Failed to fetch members')
+      const finished = new Set(everyone.filter(isCompletedPlace).map((m) => m.id))
+      const name = (m: { user: { full_name: string | null } | null }) => m.user?.full_name ?? '\uffff'
+      const found = withProgress((await readAll(() => matching())).filter((m) => finished.has(m.id)), progress).sort(
+        (a, b) => name(a).localeCompare(name(b)) || (a.id < b.id ? -1 : 1)
+      )
+      const total_pages = Math.ceil(found.length / limit)
+      const page = Math.min(query.page, Math.max(total_pages, 1))
+      return apiSuccess({
+        members: found.slice((page - 1) * limit, page * limit),
+        pagination: { page, limit, total: found.length, total_pages },
+        counts,
+      })
+    }
+
+    const total = readCount(await matching(true))
 
     // The last page may have emptied since it was offered: give the one before it.
     const total_pages = Math.ceil(total / limit)
@@ -156,20 +171,10 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return ApiErrors.internal('Failed to fetch members')
     }
 
-    // progress_pct is a column nothing writes; fill it from real course progress.
-    // Null when that could not be read: not the same as 0%.
-    const memberProgress = await loadCohortMemberProgress(
-      [{ id: cohortId, program_id: cohort.program_id }],
-      (members || []).map((m) => ({ cohort_id: cohortId, user_id: m.user_id }))
-    )
-    for (const m of members || []) {
-      m.progress_pct = memberProgress ? memberProgress.get(memberKey(cohortId, m.user_id)) ?? 0 : null
-    }
-
     return apiSuccess({
-      members: members || [],
+      members: withProgress(members || [], progress),
       pagination: { page, limit, total, total_pages },
-      counts: memberCounts(everyone),
+      counts,
     })
 
   } catch (error) {

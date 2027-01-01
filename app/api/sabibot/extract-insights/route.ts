@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { checkAIQuota, generateText, quotaMessage } from '@/lib/ai'
+import { AIQuotaError, generateText } from '@/lib/ai'
 
 const supabase = supabaseAdmin
 
+// Bound the prompt so one request cannot run up an arbitrary bill.
+const MAX_MESSAGE_CHARS = 4000
 
 export async function POST(request: NextRequest) {
   try {
@@ -18,15 +20,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
     }
 
-    const quota = await checkAIQuota(userId, 'sabibot_insights')
-    if (!quota.ok) {
-      return NextResponse.json({ error: quotaMessage(quota) }, { status: 429 })
-    }
-
     // Use AI to extract insights from the conversation
     const extractionPrompt = `Analyze this student's message and extract learning insights.
 
-Student message: "${messageContent}"
+Student message: "${String(messageContent).slice(0, MAX_MESSAGE_CHARS)}"
 
 Extract the following if present:
 1. GOALS: Any learning goals, career aspirations, or skills they want to learn
@@ -60,6 +57,7 @@ Rules:
       })
       extractedText = result.text
     } catch (error) {
+      if (error instanceof AIQuotaError) return NextResponse.json({ error: error.message }, { status: error.status })
       console.error('Insight extraction failed:', error instanceof Error ? error.message : error)
       return NextResponse.json({ error: 'Extraction failed' }, { status: 500 })
     }

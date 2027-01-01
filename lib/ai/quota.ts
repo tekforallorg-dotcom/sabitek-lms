@@ -8,6 +8,11 @@ import type { TokenUsage } from './models'
  * model, how many tokens). Limits are read back from the same table, so there
  * is one source of truth and nothing to keep in step.
  *
+ * Before a call is made, the most it can use is set aside (`reserveAIUse`), and
+ * afterwards replaced by what it did use (`settle`), so calls made at the same
+ * moment cannot pass the limit together. When the limit cannot be checked, no
+ * call is made.
+ *
  * Two limits apply to each user, per UTC day:
  *   1. a call limit on each free feature, and
  *   2. a token budget across everything, as a ceiling on what one account
@@ -35,6 +40,16 @@ export interface UsageToday {
 export type QuotaDecision =
   | { ok: true; used: number; limit: number | null }
   | { ok: false; reason: 'feature_limit' | 'daily_budget'; used: number; limit: number }
+  /** It could not be checked, or what is under way may use up the rest: try again. */
+  | { ok: false; reason: 'try_again'; used: number; limit: null }
+
+const TRY_AGAIN: QuotaDecision = { ok: false, reason: 'try_again', used: 0, limit: null }
+
+function callLimit(feature: string, role?: string | null): number | null {
+  const limits = DAILY_CALL_LIMITS[feature]
+  if (!limits) return null
+  return role === 'instructor' ? limits.instructor : limits.learner
+}
 
 /** The decision itself, separate from the database read so it can be tested. */
 export function decideQuota(usage: UsageToday, feature: string, role?: string | null): QuotaDecision {
@@ -43,11 +58,8 @@ export function decideQuota(usage: UsageToday, feature: string, role?: string | 
   }
 
   const used = usage.callsByFeature[feature] ?? 0
-  const limits = DAILY_CALL_LIMITS[feature]
-  if (!limits) return { ok: true, used, limit: null }
-
-  const limit = role === 'instructor' ? limits.instructor : limits.learner
-  if (used >= limit) return { ok: false, reason: 'feature_limit', used, limit }
+  const limit = callLimit(feature, role)
+  if (limit !== null && used >= limit) return { ok: false, reason: 'feature_limit', used, limit }
   return { ok: true, used, limit }
 }
 
@@ -79,10 +91,8 @@ export async function getUsageToday(userId: string): Promise<UsageToday | null> 
 }
 
 /**
- * May this user make another AI call for this feature today?
- *
- * If the usage table cannot be read the answer is yes: a database hiccup
- * should not switch AI off for everyone. The failure is logged.
+ * Has this user anything left for this feature today? A first look, before other
+ * work is done or money is taken: the call itself sets aside what it needs.
  */
 export async function checkAIQuota(
   userId: string,
@@ -90,15 +100,106 @@ export async function checkAIQuota(
   role?: string | null
 ): Promise<QuotaDecision> {
   const usage = await getUsageToday(userId)
-  if (!usage) return { ok: true, used: 0, limit: null }
+  if (!usage) return TRY_AGAIN
   return decideQuota(usage, feature, role)
 }
 
 export function quotaMessage(decision: QuotaDecision): string {
   if (decision.ok) return ''
+  if (decision.reason === 'try_again') return 'The AI is not available just now. Please try again in a minute.'
   return decision.reason === 'feature_limit'
     ? `You have reached today's limit of ${decision.limit} for this feature. It resets at midnight UTC.`
     : "You have reached today's AI usage limit. It resets at midnight UTC."
+}
+
+/** A call that was not made because of the limits. `message` is for the person who asked. */
+export class AIQuotaError extends Error {
+  constructor(public readonly decision: QuotaDecision) {
+    super(quotaMessage(decision))
+    this.name = 'AIQuotaError'
+  }
+
+  get status(): number {
+    return this.decision.ok || this.decision.reason === 'try_again' ? 503 : 429
+  }
+}
+
+export interface AIReservation {
+  /**
+   * The call was answered, and paid for: record what it used. When that is not
+   * known (the answer broke off, or came without its figures), what was set
+   * aside is charged.
+   */
+  settle(model: string, usage: TokenUsage | null): Promise<void>
+  /** The call was refused before anything was used: give back what was set aside. */
+  release(): Promise<void>
+}
+
+/**
+ * Set aside the most one call can use, or throw `AIQuotaError`. Settle or
+ * release what comes back. When neither happens (the server stopped, or the
+ * provider never answered) it is charged in full after ten minutes.
+ */
+export async function reserveAIUse(entry: {
+  userId: string | null
+  feature: string
+  role?: string | null
+  tokens: number
+}): Promise<AIReservation> {
+  const { userId, feature, role } = entry
+  const charged = (usage: TokenUsage | null): TokenUsage =>
+    usage && usage.inputTokens + usage.cacheReadTokens + usage.outputTokens > 0
+      ? usage
+      : { inputTokens: entry.tokens, cacheReadTokens: 0, outputTokens: 0 }
+  // Work the site does for itself is nobody's allowance.
+  if (!userId) {
+    return { settle: (model, usage) => recordAIUsage({ userId, feature, model, usage: charged(usage) }), release: async () => {} }
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('reserve_ai_use', {
+    p_user_id: userId,
+    p_feature: feature,
+    p_tokens: entry.tokens,
+    p_call_limit: callLimit(feature, role),
+    p_token_budget: DAILY_TOKEN_BUDGET,
+  })
+
+  const answer = data as { ok: boolean; id?: string; reason?: string; used: number } | null
+  if (error || !answer) {
+    console.error('[ai] Could not check the limit:', error?.message)
+    throw new AIQuotaError(TRY_AGAIN)
+  }
+  if (!answer.ok || !answer.id) {
+    const { reason, used } = answer
+    if (reason === 'daily_budget') throw new AIQuotaError({ ok: false, reason, used, limit: DAILY_TOKEN_BUDGET })
+    if (reason === 'feature_limit') throw new AIQuotaError({ ok: false, reason, used, limit: callLimit(feature, role) ?? 0 })
+    throw new AIQuotaError(TRY_AGAIN)
+  }
+
+  const id = answer.id
+  return {
+    async settle(model, used) {
+      const usage = charged(used)
+      // Safe to send twice: it is counted once.
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const { error: failed } = await supabaseAdmin.rpc('settle_ai_use', {
+          p_id: id,
+          p_user_id: userId,
+          p_feature: feature,
+          p_model: model,
+          p_input: usage.inputTokens,
+          p_cached: usage.cacheReadTokens,
+          p_output: usage.outputTokens,
+        })
+        if (!failed) return
+        console.error('[ai] Could not record usage:', failed.message)
+      }
+    },
+    async release() {
+      const { error: failed } = await supabaseAdmin.from('ai_reservations').delete().eq('id', id)
+      if (failed) console.error('[ai] Could not give back what was set aside:', failed.message)
+    },
+  }
 }
 
 /**
