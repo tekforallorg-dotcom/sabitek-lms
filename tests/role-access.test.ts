@@ -193,6 +193,10 @@ describe('what the review found', () => {
     const alone = await ask(DELETE, 'principal', { ...options, method: 'DELETE', body: {} })
     expect(alone).toMatchObject({ status: 409, body: { code: 'courses_need_somebody', instructors: [] } })
     expect(alone.body.error).toContain('Invite another instructor first')
+    refuseWrites = 'has_courses'
+    const quick = { params: { id: SCHOOL, memberId: place('facilitator').id }, method: 'DELETE', body: {} }
+    expect((await ask(DELETE, 'principal', quick)).body.error).toContain('Try again to hand it over')
+    refuseWrites = null
     // Somebody else does. A learner, or an instructor of another school, cannot be named.
     place('viewer').role = 'instructor'
     for (const body of [{ role: 'viewer' }, { role: 'viewer', courses_to: people.classmate.id }, { role: 'viewer', courses_to: people.outsider.id }]) {
@@ -246,6 +250,18 @@ describe('what the review found', () => {
     expect((await ask(GET, 'leaver', { params: { id: own.id } })).status).toBe(200)
     db.course_purchases.pop()
   })
+})
+
+it('a public certificate says who taught it when it was earned, and nothing more than the page shows', async () => {
+  db.certificates = [{ id: 'cert', certificate_number: 'BIO-1', user_id: people.classmate.id, course_id: own.id, kind: 'course', grade_percentage: 80, issued_at: 'then', revoked_at: null, program_id: null, instructor_name: 'The First Teacher' }]
+  const { GET } = await route('verify/[certificateNumber]')
+  const read = async () => (await ask(GET, null, { params: { certificateNumber: 'BIO-1' } })).body.data
+  expect((await read()).course).toEqual({ title: own.title, instructor: { full_name: 'The First Teacher' } })
+  expect(await read()).not.toHaveProperty('user_id')
+  // Before the column is there, as until now.
+  delete db.certificates[0].instructor_name
+  expect((await read()).course.instructor.full_name).toBe('Writer Ade')
+  db.certificates = []
 })
 
 describe('pages', () => {

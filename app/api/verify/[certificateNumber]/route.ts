@@ -27,12 +27,7 @@ export async function GET(
   const { data, error } = await supabaseAdmin
     .from('certificates')
     .select(`
-      id,
-      certificate_number,
-      grade_percentage,
-      issued_at,
-      kind,
-      revoked_at,
+      *,
       user:users!certificates_user_id_fkey(
         full_name
       ),
@@ -58,8 +53,17 @@ export async function GET(
 
   // Verification results are public and rarely change - let the CDN serve
   // repeat lookups (and shield the DB) while staying reasonably fresh.
+  // Only what the page shows goes out: this answers anybody.
+  const { id, certificate_number, grade_percentage, issued_at, kind, revoked_at, user, course, program } = data
+  // Who taught it when it was earned; somebody else may look after the course by now.
+  const taughtBy = (data as { instructor_name?: string | null }).instructor_name
   return NextResponse.json(
-    { data },
+    {
+      data: {
+        id, certificate_number, grade_percentage, issued_at, kind, revoked_at, user, program,
+        course: course && { ...course, ...(taughtBy && { instructor: { full_name: taughtBy } }) },
+      },
+    },
     { headers: { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600' } }
   )
 }

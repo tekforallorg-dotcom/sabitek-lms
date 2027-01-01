@@ -19,7 +19,8 @@
 --    are taken one after the other, and the second is refused.
 -- 6. Being made an instructor by a school opens the instructor's area, and losing
 --    that place closes it again, in the same step. Somebody who was an
---    instructor before keeps it.
+--    instructor before keeps it. Their courses at the school are handed over first.
+-- 7. A certificate keeps the name of who taught the course when it was earned.
 begin;
 -- One of the steps waits for everybody reading the team table, and everybody
 -- after it waits behind it. Give up instead: if this says "lock timeout",
@@ -113,29 +114,49 @@ language plpgsql
 security definer
 set search_path to ''
 as $function$
+declare
+  filed boolean := tg_op = 'INSERT' or new.institution_id is distinct from old.institution_id;
+  handed_over boolean := tg_op = 'UPDATE' and new.instructor_id is distinct from old.instructor_id;
 begin
-  -- The server's own key, and a change that leaves the school as it was.
-  if (select auth.uid()) is null
-     or new.institution_id is null
-     or (tg_op = 'UPDATE' and new.institution_id is not distinct from old.institution_id) then
+  if new.institution_id is null or not (filed or handed_over) then
     return new;
   end if;
-  if public.is_platform_admin((select auth.uid())) or exists (
-    select 1 from public.institution_members im
-    where im.institution_id = new.institution_id
-      and im.user_id = (select auth.uid())
-      and im.status::text = 'active'
-      and im.role::text in ('institution_admin', 'program_manager', 'instructor')
-  ) then
-    return new;
+
+  -- Handed over, by anybody: to somebody who teaches there, and who is not
+  -- leaving at this moment (see teaching_follows_place, which takes the same lock).
+  if handed_over then
+    perform 1 from public.users where id = new.instructor_id for update;
+    if not exists (
+      select 1 from public.institution_members im
+      where im.institution_id = new.institution_id
+        and im.user_id = new.instructor_id
+        and im.status::text = 'active'
+        and im.role::text = 'instructor'
+    ) then
+      raise exception 'not_an_instructor_here' using errcode = 'P0001';
+    end if;
   end if;
-  raise exception 'This course cannot be filed under that school' using errcode = '42501';
+
+  -- Filed under a school from a browser: by somebody who teaches there or runs
+  -- it. (Nobody signed in: the server's own key.)
+  if filed and (select auth.uid()) is not null
+     and not public.is_platform_admin((select auth.uid()))
+     and not exists (
+       select 1 from public.institution_members im
+       where im.institution_id = new.institution_id
+         and im.user_id = (select auth.uid())
+         and im.status::text = 'active'
+         and im.role::text in ('institution_admin', 'program_manager', 'instructor')
+     ) then
+    raise exception 'This course cannot be filed under that school' using errcode = '42501';
+  end if;
+  return new;
 end;
 $function$;
 
 revoke execute on function public.courses_check_school() from public, anon, authenticated;
 drop trigger if exists courses_check_school on public.courses;
-create trigger courses_check_school before insert or update of institution_id on public.courses
+create trigger courses_check_school before insert or update of institution_id, instructor_id on public.courses
   for each row execute function public.courses_check_school();
 
 -- 5 ---------------------------------------------------------------------------
@@ -215,6 +236,18 @@ begin
     taught := old.opened_teaching;
   end if;
 
+  -- Only its instructor can change a course, so the school's are handed over
+  -- before they leave. (Not when the account or the school itself is deleted.)
+  if (tg_op = 'DELETE' or (tg_op = 'UPDATE' and old.role::text = 'instructor' and not teaches))
+     and exists (select 1 from public.users where id = old.user_id)
+     and exists (select 1 from public.institutions where id = old.institution_id)
+     and exists (
+       select 1 from public.courses
+       where institution_id = old.institution_id and instructor_id = old.user_id
+     ) then
+    raise exception 'has_courses' using errcode = 'P0001';
+  end if;
+
   if teaches then
     update public.users set role = 'instructor'::public.user_role
      where id = new.user_id and role = 'learner'::public.user_role;
@@ -248,6 +281,39 @@ revoke execute on function public.teaching_follows_place() from public, anon, au
 drop trigger if exists teaching_follows_place on public.institution_members;
 create trigger teaching_follows_place before insert or update or delete on public.institution_members
   for each row execute function public.teaching_follows_place();
+
+-- 7 ---------------------------------------------------------------------------
+-- A certificate keeps the name of who taught the course when it was earned,
+-- whoever looks after the course later.
+alter table public.certificates add column if not exists instructor_name text;
+
+create or replace function public.certificate_keeps_instructor()
+returns trigger
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+begin
+  if tg_op = 'UPDATE' then
+    new.instructor_name := old.instructor_name;
+  elsif new.course_id is not null then
+    new.instructor_name := (
+      select u.full_name from public.courses c join public.users u on u.id = c.instructor_id where c.id = new.course_id
+    );
+  end if;
+  return new;
+end;
+$function$;
+
+revoke execute on function public.certificate_keeps_instructor() from public, anon, authenticated;
+drop trigger if exists certificate_keeps_instructor on public.certificates;
+-- The ones earned so far: no course has changed hands yet.
+update public.certificates ce
+   set instructor_name = u.full_name
+  from public.courses c join public.users u on u.id = c.instructor_id
+ where c.id = ce.course_id and ce.instructor_name is null;
+create trigger certificate_keeps_instructor before insert or update on public.certificates
+  for each row execute function public.certificate_keeps_instructor();
 
 -- Instructors who joined between the new code going live and this file being
 -- run: writing the row once lets the trigger do its work.

@@ -63,12 +63,14 @@ async function handOver(institutionId: string, leaving: string, to: string | und
     )
   }
   const { error } = await supabaseAdmin.from('courses').update({ instructor_id: to }).eq('institution_id', institutionId).eq('instructor_id', leaving)
+  if (error?.message.includes('not_an_instructor_here')) return ApiErrors.badRequest('That instructor has just left your school. Choose somebody else.')
   if (error) throw new Error(error.message)
   return null
 }
 
 /**
- * The database keeps an admin at every school, and opens and closes the
+ * The database keeps an admin at every school, lets no instructor leave with the
+ * school's courses in their name, and opens and closes the
  * instructor's area with the place that gave it, each in the same step as the
  * change (supabase/migrations/20270101_role_access.sql). Two changes to one
  * person at the same moment can block each other: one is then given up, and is
@@ -79,6 +81,8 @@ async function change(make: () => PromiseLike<{ error: { message: string; code?:
   if (error?.code === '40P01') ({ error } = await make())
   if (!error) return null
   if (error.message.includes('last_admin')) return ApiErrors.badRequest('Your school needs at least one admin. Nothing was changed.')
+  // They made, or were given, another course a moment ago.
+  if (error.message.includes('has_courses')) return ApiErrors.badRequest('They look after a course at your school. Try again to hand it over.')
   throw new Error(error.message)
 }
 

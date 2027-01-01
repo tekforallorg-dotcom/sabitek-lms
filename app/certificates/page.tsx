@@ -17,6 +17,8 @@ import {
 } from 'lucide-react'
 
 interface Certificate {
+  /** Who taught the course when this was earned. */
+  instructor_name?: string | null
   id: string
   certificate_number: string
   grade_percentage: number
@@ -81,9 +83,9 @@ function CertificatesContent() {
       const rows = (data || []) as Certificate[]
       const profiles = await fetchPublicProfiles(rows.map((c) => c.course?.instructor_id))
       for (const cert of rows) {
-        const name = cert.course?.instructor_id
-          ? profiles.get(cert.course.instructor_id)?.full_name
-          : null
+        // Who taught it when it was earned; somebody else may look after the course by now.
+        const name =
+          cert.instructor_name ?? (cert.course?.instructor_id ? profiles.get(cert.course.instructor_id)?.full_name : null)
         if (cert.course && name) cert.course.instructor = { full_name: name }
       }
 

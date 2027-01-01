@@ -75,6 +75,8 @@ export async function POST(
         .from('institution_members')
         .update({ status: 'active', role: invite.role, accepted_at: new Date().toISOString() })
         .eq('id', existing.id)
+        // Two invites opened at once: the first one counts.
+        .neq('status', 'active')
         .select('id')
         .single()
       if (updateError || !updated) {
