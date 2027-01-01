@@ -27,7 +27,7 @@ export function Block({ id, title, children, link, beside }: { id: string; title
     <section aria-labelledby={`block-${id}`} className="flex h-full min-w-0 flex-col">
       <div className="mb-2 flex min-h-12 flex-wrap items-center justify-between gap-x-6">
         <Title id={`block-${id}`}>{title}</Title>
-        {beside && <p className="min-w-0 break-words text-base text-gray-600">{beside}</p>}
+        {beside && <p className="min-w-0 break-words pb-2 text-base text-gray-600 sm:pb-0">{beside}</p>}
         {link && <Link href={link.href} className={plainLink}>{link.label}</Link>}
       </div>
       <div className="flex-1 rounded-xl border border-gray-200 bg-white">{children}</div>
