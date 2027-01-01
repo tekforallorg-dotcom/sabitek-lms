@@ -1,6 +1,8 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { checkCourseAccess } from '@/lib/course-access'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
+import { accessTypeOf, programsInPlay, type CourseCover } from '@/lib/access/course-cover.server'
+import type { CourseFacts } from '@/lib/access/course-open.server'
 
 /**
  * Is this lesson still locked for this person?
@@ -25,15 +27,19 @@ import { getProgramLockForCourse } from '@/lib/access/program-sequence'
  * Throws when the database cannot answer the lesson-order question. Callers
  * already turn an error into a "try again" response; treating an outage as
  * "locked" would tell a learner to go back and redo work they have done.
+ *
+ * `known` is for a route that has read the course and its cover already (or is
+ * reading them), so the program order is not looked up from the start again.
  */
 export async function isLessonLocked(
   userId: string,
   lessonId: string,
-  courseId: string
+  courseId: string,
+  known?: { course: CourseFacts; cover: Promise<CourseCover> | null }
 ): Promise<boolean> {
   const [bySequence, byProgram] = await Promise.all([
     lockedByLessonOrder(userId, lessonId),
-    lockedByProgramOrder(userId, courseId),
+    known ? lockedByKnownProgram(userId, known.course, known.cover) : lockedByProgramOrder(userId, courseId),
   ])
   return bySequence || byProgram
 }
@@ -73,6 +79,17 @@ async function lockedByProgramOrder(userId: string, courseId: string): Promise<b
   if (course?.instructor_id === userId) return false
 
   return (await getProgramLockForCourse(userId, courseId)).locked
+}
+
+async function lockedByKnownProgram(
+  userId: string,
+  course: CourseFacts,
+  reading: Promise<CourseCover> | null
+): Promise<boolean> {
+  if (course.instructor_id === userId) return false
+  const cover = await reading
+  if (accessTypeOf(course, cover) !== 'cohort_sponsored') return false
+  return (await getProgramLockForCourse(userId, course.id, programsInPlay(cover))).locked
 }
 
 /** The answer a route gives when it is asked for a locked lesson's material. */

@@ -3485,6 +3485,7 @@ export type Database = {
           lesson_id: string
           passed: boolean
           score_percentage: number
+          submission_id: string | null
           time_taken_seconds: number | null
           updated_at: string
           user_id: string
@@ -3498,6 +3499,7 @@ export type Database = {
           lesson_id: string
           passed: boolean
           score_percentage: number
+          submission_id?: string | null
           time_taken_seconds?: number | null
           updated_at?: string
           user_id: string
@@ -3511,6 +3513,7 @@ export type Database = {
           lesson_id?: string
           passed?: boolean
           score_percentage?: number
+          submission_id?: string | null
           time_taken_seconds?: number | null
           updated_at?: string
           user_id?: string

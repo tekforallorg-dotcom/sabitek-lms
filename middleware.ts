@@ -13,6 +13,7 @@ import { decideRequest } from '@/lib/request-identity'
 import { callers } from '@/lib/request-identity.server'
 import { isAccountClosed } from '@/lib/account-gate.server'
 import { ACCOUNT_CLOSED } from '@/lib/api-refusals'
+import { tooManyRequests } from '@/lib/api-response'
 
 /** Page prefixes that require a signed-in user. */
 const PROTECTED_PREFIXES = [
@@ -35,24 +36,7 @@ export async function middleware(request: NextRequest) {
   const verdict = await decideRequest(pathname, request.method, request.headers, callers.resolve)
 
   if (verdict) {
-    if (!verdict.allowed) {
-      const retryAfter = Math.max(1, Math.ceil((verdict.resetAt - Date.now()) / 1000))
-      return NextResponse.json(
-        {
-          error: 'Too many requests',
-          retryAfter,
-        },
-        {
-          status: 429,
-          headers: {
-            'X-RateLimit-Limit': verdict.limit.toString(),
-            'X-RateLimit-Remaining': '0',
-            'X-RateLimit-Reset': verdict.resetAt.toString(),
-            'Retry-After': retryAfter.toString(),
-          },
-        }
-      )
-    }
+    if (!verdict.allowed) return tooManyRequests(verdict.limit, verdict.resetAt)
 
     // resolve-route answers a closed account too: it only says where to go, and
     // the pages there send them to the sign-in page (below).

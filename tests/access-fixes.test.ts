@@ -118,7 +118,7 @@ describe('a locked lesson stays locked on the server', () => {
     expect(db.programAsked).toBe(0)
     // The loader makes the same decision from the same two answers.
     expect(read('app/api/learner/lesson-data/route.ts')).toMatch(
-      /!isInstructor && \(access as any\)\?\.accessType === 'cohort_sponsored'\s*\? getProgramLockForCourse\(userId, course\.id\)/
+      /!isInstructor && accessTypeOf\(course, cover\) === 'cohort_sponsored'\s*\? getProgramLockForCourse\(userId, course\.id, programsInPlay\(cover\)\)/
     )
   })
 
@@ -134,17 +134,14 @@ describe('a locked lesson stays locked on the server', () => {
     // Worked out with the same function the lesson page uses.
     expect(route).toContain("import { buildLessonSequence, computeLockMap } from '@/lib/lesson-gating'")
     expect(route).toMatch(
-      /const lessonLocked =\s*!isInstructor && \(programLock\.locked \|\| !!lockMap\.get\(currentLesson\.id\)\?\.locked\)/
+      /const lessonLocked =\s*!isInstructor && \(programLock\.locked \|\| !!lockMap\.get\(opened\.id\)\?\.locked\)/
     )
     // One lesson is opened, and it is matched by id: a second lesson sharing
     // the slug does not travel with its body.
-    expect(route).toContain('const opened = (lessonsRes.data || []).find((l) => l.slug === lessonSlug)')
-    expect(route).toContain('canView && l.id === opened.id ? l : stripLessonBody(l)')
-    expect(route).not.toContain('l.slug === lessonSlug ? l : stripLessonBody(l)')
-    expect(route).toMatch(
-      /if \(lessonLocked\) \{\s*const lockedId = currentLesson\.id\s*lessons = lessons\.map\(\(l\) => \(l\.id === lockedId \? stripLessonBody\(l\) : l\)\)\s*\}/
-    )
-    expect(route).toContain('quiz: canView && !lessonLocked ? quizData.quiz : null,')
+    // (tests/lesson-and-quiz-api.test.ts runs the route and reads what it sends.)
+    expect(route).toContain('const opened = outline.find((l) => l.slug === lessonSlug)')
+    expect(route).toContain('l.id === opened.id && body && !lessonLocked ? { ...l, ...body } : stripLessonBody(l)')
+    expect(route).toContain('quiz: canView && !lessonLocked ? quiz : null,')
     // The lock is decided before anything is returned.
     expect(route.indexOf('const lessonLocked')).toBeLessThan(route.indexOf('return apiSuccess({'))
   })
@@ -152,12 +149,11 @@ describe('a locked lesson stays locked on the server', () => {
   it('a quiz is neither handed out nor graded for a locked lesson', () => {
     const grade = read('app/api/quizzes/grade/route.ts')
     expect(grade).toMatch(
-      /if \(await isLessonLocked\(userId, lessonId, courseId\)\) \{\s*return NextResponse\.json\(\{ error: LESSON_LOCKED_MESSAGE \}, \{ status: 403 \}\)/
+      /if \(isLocked\(\)\) \{\s*return NextResponse\.json\(\{ error: LESSON_LOCKED_MESSAGE \}, \{ status: 403 \}\)/
     )
-    // Refused before the quiz row (with its answers) is even read.
-    expect(grade.indexOf('await isLessonLocked(userId, lessonId, courseId)')).toBeLessThan(
-      grade.indexOf(".from('quizzes')")
-    )
+    // Refused before the quiz (with its answers), or an earlier result, is used for anything.
+    expect(grade.indexOf('if (isLocked())')).toBeLessThan(grade.indexOf('if (alreadySaved)'))
+    expect(grade.indexOf('if (isLocked())')).toBeLessThan(grade.indexOf('readQuiz()'))
 
     // Questions go to someone enrolled who has reached the lesson.
     const forLesson = read('app/api/quizzes/for-lesson/route.ts')

@@ -81,37 +81,45 @@ export async function computeProgramCourseStates(
   return states
 }
 
+/** The programs of the cohorts somebody is in now that have this course. */
+async function programsWithCourse(userId: string, courseId: string): Promise<string[]> {
+  const { data: myCohorts } = await supabaseAdmin
+    .from('cohort_members')
+    .select('cohort_id')
+    .eq('user_id', userId)
+    .eq('status', 'active')
+  const cohortIds = (myCohorts || []).map((c) => c.cohort_id)
+  if (cohortIds.length === 0) return []
+
+  const { data: cohorts } = await supabaseAdmin
+    .from('cohorts')
+    .select('program_id')
+    .in('id', cohortIds)
+  const programIds = [...new Set((cohorts || []).map((c) => c.program_id).filter(Boolean))]
+  if (programIds.length === 0) return []
+
+  const { data: covering } = await supabaseAdmin
+    .from('program_courses')
+    .select('program_id')
+    .in('program_id', programIds)
+    .eq('course_id', courseId)
+  return [...new Set((covering || []).map((c) => c.program_id))]
+}
+
 /**
  * Lock check for a single course across all the user's active cohorts.
  * The course is locked only if EVERY covering program locks it (any
  * cohort path that has it unlocked grants access).
+ *
+ * `known` is those programs, for a route that has looked them up already.
  */
 export async function getProgramLockForCourse(
   userId: string,
-  courseId: string
+  courseId: string,
+  known?: string[]
 ): Promise<{ locked: boolean; blocking: { id: string; title: string; slug: string } | null }> {
   try {
-    const { data: myCohorts } = await supabaseAdmin
-      .from('cohort_members')
-      .select('cohort_id')
-      .eq('user_id', userId)
-      .eq('status', 'active')
-    const cohortIds = (myCohorts || []).map((c) => c.cohort_id)
-    if (cohortIds.length === 0) return { locked: false, blocking: null }
-
-    const { data: cohorts } = await supabaseAdmin
-      .from('cohorts')
-      .select('program_id')
-      .in('id', cohortIds)
-    const programIds = [...new Set((cohorts || []).map((c) => c.program_id).filter(Boolean))]
-    if (programIds.length === 0) return { locked: false, blocking: null }
-
-    const { data: covering } = await supabaseAdmin
-      .from('program_courses')
-      .select('program_id')
-      .in('program_id', programIds)
-      .eq('course_id', courseId)
-    const coveringPrograms = [...new Set((covering || []).map((c) => c.program_id))]
+    const coveringPrograms = known ?? (await programsWithCourse(userId, courseId))
     if (coveringPrograms.length === 0) return { locked: false, blocking: null }
 
     let firstBlocking: string | null = null

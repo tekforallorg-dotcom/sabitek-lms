@@ -1,6 +1,7 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { List, X, Clock, Check, ArrowRight, GraduationCap, Printer } from 'lucide-react'
+import { cleanLessonHtml } from '@/lib/lessons/clean-html'
 import '@/styles/lesson-content.css'
 
 interface TocItem {
@@ -27,6 +28,8 @@ export default function LessonReader({
   content: string
   continueHref?: string | null
 }) {
+  // Written by somebody else: cleaned every time it is shown, never trusted as stored.
+  const html = useMemo(() => cleanLessonHtml(content), [content])
   const articleRef = useRef<HTMLDivElement>(null)
   const [toc, setToc] = useState<TocItem[]>([])
   const [activeId, setActiveId] = useState<string>('')
@@ -82,7 +85,7 @@ export default function LessonReader({
     }
     root.addEventListener('click', onClick)
     return () => root.removeEventListener('click', onClick)
-  }, [content])
+  }, [html])
 
   // Scroll progress + active TOC section
   useEffect(() => {
@@ -183,7 +186,7 @@ export default function LessonReader({
       <div
         ref={articleRef}
         className="lesson-content px-5 md:px-8 py-6 md:py-8 max-w-3xl mx-auto"
-        dangerouslySetInnerHTML={{ __html: content }}
+        dangerouslySetInnerHTML={{ __html: html }}
       />
 
       {/* ── End-of-lesson recap: lessons end with a moment, not a scroll-stop ── */}

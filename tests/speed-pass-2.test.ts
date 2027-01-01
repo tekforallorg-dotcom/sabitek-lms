@@ -279,16 +279,12 @@ describe('a page loads its data once per person', () => {
     expect(read('hooks/useAdminAuth.ts')).toMatch(/\}, \[[^\]]*\buser\b[^\]]*\]\)/)
   })
 
-  it('the lesson page is left exactly as it was', () => {
-    // It asks for its data once per session announcement (three times on a
-    // normal load, and again when the tab regains focus). That is wasteful,
-    // but the reload on focus is also what picks up notes saved in another
-    // tab. Two attempts to trim it in this pass each opened a way to lose or
-    // mix up someone's notes, so it waits for a proper lesson loader with
-    // conflict detection. Until then nothing here may depend on user id alone.
+  it('the lesson page still listens for the sign-in and for the tab being looked at again', () => {
+    // The reload on focus is what picks up notes saved in another tab, so it
+    // stays. What it may not do is tested in tests/lesson-page.test.ts: blank
+    // the lesson, replace what is being typed, or mix up two people.
     const page = read('app/courses/[slug]/lessons/[lessonSlug]/page.tsx')
     expect(page).toContain('}, [user, authLoading, params.slug, params.lessonSlug])')
-    expect(page).not.toMatch(/askForLesson/)
   })
 
   it('the catalogue reloads when the person changes, not when anything about sign-in changes', () => {
