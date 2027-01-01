@@ -12,11 +12,17 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
  * This mirrors the lesson page, which shows "Enrollment Required" to anyone
  * else. Without this check a signed-in person who never enrolled could call
  * the grading and certificate routes directly.
+ *
+ * `course` is for a route that has read the course already.
  */
-export async function canDoCourseWork(userId: string, courseId: string): Promise<boolean> {
+export async function canDoCourseWork(
+  userId: string,
+  courseId: string,
+  course?: { instructor_id: string | null }
+): Promise<boolean> {
   try {
     const [courseRes, enrolmentRes, adminRes] = await Promise.all([
-      supabaseAdmin.from('courses').select('instructor_id').eq('id', courseId).maybeSingle(),
+      course ? { data: course } : supabaseAdmin.from('courses').select('instructor_id').eq('id', courseId).maybeSingle(),
       supabaseAdmin
         .from('course_enrollments')
         .select('id')

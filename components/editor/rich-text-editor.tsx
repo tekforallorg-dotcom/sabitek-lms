@@ -64,6 +64,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import DOMPurify from 'dompurify'
 import { toast } from '@/components/ui/toast'
 import { uploadLessonImage } from '@/lib/lesson-images'
+import { cleanLessonHtml } from '@/lib/lessons/clean-html'
 import '@/styles/lesson-content.css'
 
 // Custom FontSize extension
@@ -1365,7 +1366,7 @@ export default function RichTextEditor({
         {showPreview && (
           <div className="p-4 bg-gray-50 min-h-[400px] overflow-auto">
             <h3 className="text-sm font-medium text-gray-700 mb-2">Live Preview:</h3>
-            <div className="lesson-content" dangerouslySetInnerHTML={{ __html: content }} />
+            <div className="lesson-content" dangerouslySetInnerHTML={{ __html: cleanLessonHtml(content) }} />
           </div>
         )}
       </div>

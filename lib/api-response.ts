@@ -35,6 +35,26 @@ export function apiError(
   )
 }
 
+/** The answer to one request too many, with when to come back. */
+export function tooManyRequests(limit: number, resetAt: number): NextResponse {
+  const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000))
+  return NextResponse.json(
+    {
+      error: 'Too many requests',
+      retryAfter,
+    },
+    {
+      status: 429,
+      headers: {
+        'X-RateLimit-Limit': limit.toString(),
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': resetAt.toString(),
+        'Retry-After': retryAfter.toString(),
+      },
+    }
+  )
+}
+
 /**
  * Common error shortcuts
  */

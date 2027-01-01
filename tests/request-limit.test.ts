@@ -13,6 +13,7 @@ import {
   RATE_LIMIT_SHARED_READ,
   RATE_LIMIT_STANDARD,
   RATE_LIMIT_STRICT,
+  RATE_LIMIT_UNCHECKED_CLASS,
 } from '@/lib/rate-limit'
 import {
   CLASS_CODE_LOOKUP_DEADLINE_MS,
@@ -442,7 +443,7 @@ describe('who a request is counted against', () => {
     const callers = createCallerResolver({ verifyToken })
     const address = freshAddress()
     const mine = token('flaky')
-    expect(await callers.resolve(signedIn(address, mine))).toEqual({ kind: 'unverified', key: `ip:${address}` })
+    expect(await callers.resolve(signedIn(address, mine))).toEqual({ kind: 'unverified', key: `ip:${address}`, slow: true })
     expect(callers.remembered()).toBe(0)
     fail = false
     expect(await callers.resolve(signedIn(address, mine))).toEqual({ kind: 'person', key: 'user:u5' })
@@ -625,7 +626,7 @@ describe('who a request is counted against', () => {
     await until(() => waits.length === 2)
     // Both stop waiting after two seconds. The write is simply unchecked; the read is held.
     waits.forEach((w) => w.finish())
-    expect(await write).toEqual({ kind: 'unverified', key: `ip:${address}` })
+    expect(await write).toEqual({ kind: 'unverified', key: `ip:${address}`, slow: true })
     expect(await read).toMatchObject({ kind: 'unverified', held: true })
     expect(verifyToken).toHaveBeenCalledTimes(1)
     // If the check does confirm the session, the person is the person, held lane or not.
@@ -1667,12 +1668,12 @@ describe('the middleware', () => {
     // Writes have their own count of unanswered checks. Use it up the same way.
     verifyMock.verify.mockClear()
     for (let i = 0; i < VERIFY_UNANSWERED.limit; i++) {
-      const res = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-degraded-w-${i}`)}` })
+      const res = await call('/api/cohorts/join', { method: 'POST', address, authorization: `Bearer ${token(`mw-degraded-w-${i}`)}` })
       expect(res.status).toBe(429)
     }
     expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
     // The next write starts no check at all, and is told to retry when the pause ends.
-    const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token('mw-degraded-w-next')}` })
+    const write = await call('/api/cohorts/join', { method: 'POST', address, authorization: `Bearer ${token('mw-degraded-w-next')}` })
     expect(write.status).toBe(429)
     expect(verifyMock.verify).toHaveBeenCalledTimes(VERIFY_UNANSWERED.limit)
     expect(Number(write.headers.get('Retry-After'))).toBeGreaterThan(0)
@@ -1716,7 +1717,7 @@ describe('the middleware', () => {
     const shared = `Bearer ${sharedToken}`
     const waitingBefore = verifyMock.waiting
     const callsBefore = verifyMock.verify.mock.calls.length
-    const write = call('/api/quizzes/grade', { method: 'POST', address, authorization: shared })
+    const write = call('/api/cohorts/join', { method: 'POST', address, authorization: shared })
     const joined = Array.from({ length: 5 }, () => call('/api/learner/dashboard-data', { address, authorization: shared }))
     // All six are waiting on the one check before it gives its answer: the reads really did join it.
     await until(() => verifyMock.waiting - waitingBefore === 6)
@@ -1834,12 +1835,65 @@ describe('the middleware', () => {
     const address = freshAddress()
     const authorization = `Bearer ${token('mw-down')}`
     expect((await call('/api/learner/dashboard-data', { address, authorization })).status).toBe(200)
-    const write = await call('/api/quizzes/grade', { method: 'POST', address, authorization })
+    const write = await call('/api/cohorts/join', { method: 'POST', address, authorization })
     expect(write.status).toBe(429)
     expect(write.headers.get('Retry-After')).toMatch(/^[1-5]$/)
     // It recovers as soon as the service answers again.
     verifyMock.verify.mockResolvedValue('mw-down-user')
+    expect((await call('/api/cohorts/join', { method: 'POST', address, authorization })).status).toBe(200)
+  })
+
+  it('a slow sign-in service costs a class neither its quiz answers nor its lesson', async () => {
+    // Nobody in the class has been confirmed yet, and nobody can be.
+    verifyMock.verify.mockRejectedValue(new Error('down'))
+    const address = freshAddress()
+    for (let pupil = 0; pupil < 120; pupil++) {
+      const authorization = `Bearer ${token(`mw-slow-${pupil}`)}`
+      // Past the fiftieth, the address is being held: these two calls still go through.
+      expect((await call('/api/quizzes/grade', { method: 'POST', address, authorization })).status).toBe(200)
+      expect((await call('/api/learner/lesson-data', { address, authorization })).status).toBe(200)
+    }
+    // Anything else that writes, or costs money, is asked to wait as before.
+    const authorization = `Bearer ${token('mw-slow-other')}`
+    for (const path of ['/api/cohorts/join', '/api/sabibot', '/api/wallet/topup']) {
+      expect([path, (await call(path, { method: 'POST', address, authorization })).status]).toEqual([path, 429])
+    }
+  })
+
+  it('what goes through unchecked is bounded for the address, and does not touch a confirmed pupil', async () => {
+    const address = freshAddress()
+    const authorization = `Bearer ${token('mw-bounded-pupil', EXP)}`
+    verifyMock.verify.mockResolvedValue('mw-bounded-pupil')
     expect((await call('/api/quizzes/grade', { method: 'POST', address, authorization })).status).toBe(200)
+    verifyMock.verify.mockRejectedValue(new Error('down'))
+    const statuses: number[] = []
+    for (let i = 0; i < RATE_LIMIT_UNCHECKED_CLASS.limit + 20; i++) {
+      statuses.push((await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-bounded-${i}`)}` })).status)
+    }
+    expect(statuses.filter((status) => status === 200)).toHaveLength(RATE_LIMIT_UNCHECKED_CLASS.limit)
+    expect(statuses.slice(RATE_LIMIT_UNCHECKED_CLASS.limit).every((status) => status === 429)).toBe(true)
+    const quiz = await call('/api/quizzes/grade', { method: 'POST', address, authorization })
+    expect([quiz.status, quiz.headers.get('X-RateLimit-Limit')]).toEqual([200, '30'])
+  })
+
+  it('only a slow check opens that way: refused tokens and muddled headers do not', async () => {
+    verifyMock.verify.mockResolvedValue(null)
+    const address = freshAddress()
+    for (let i = 0; i < VERIFY_BUDGET.limit; i++) {
+      await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token(`mw-bad-${i}`)}` })
+    }
+    const next = await call('/api/quizzes/grade', { method: 'POST', address, authorization: `Bearer ${token('mw-bad-next')}` })
+    expect(next.status).toBe(429)
+    const two = `Bearer ${token('mw-bad-a')} ${token('mw-bad-b')}`
+    expect((await call('/api/quizzes/grade', { method: 'POST', address: freshAddress(), authorization: two })).status).toBe(429)
+  })
+
+  it('every route let through unchecked counts the pupil itself', () => {
+    const listed = source('lib/request-identity.ts').match(/COUNTED_BY_HANDLER = \[([^\]]+)\]/)![1].match(/\/api\/[\w/-]+/g)!
+    expect(listed).toEqual(['/api/learner/lesson-data', '/api/quizzes/grade'])
+    for (const path of listed) {
+      expect(source(`app${path}/route.ts`)).toMatch(/const pupil = await classworkPupil\(request, token\)\s*if \('refusal' in pupil\) return pupil\.refusal/)
+    }
   })
 
   it('an invented token gets the signed-out allowance and nothing more', async () => {

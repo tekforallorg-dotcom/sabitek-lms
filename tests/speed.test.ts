@@ -61,7 +61,9 @@ describe('opening a lesson downloads one lesson, not the whole course', () => {
   it('the lesson loader keeps the body of the opened lesson only', () => {
     const route = read('app/api/learner/lesson-data/route.ts')
     // Matched by id since 2026-12-18: slugs are not unique within a course.
-    expect(route).toMatch(/canView && l\.id === opened\.id \? l : stripLessonBody\(l\)/)
+    expect(route).toContain('l.id === opened.id && body && !lessonLocked ? { ...l, ...body } : stripLessonBody(l)')
+    // And reads no other: tests/lesson-and-quiz-api.test.ts.
+    expect(route).not.toMatch(/from\('lessons'\)\.select\('\*'\)/)
   })
 
 })

@@ -72,6 +72,7 @@
     "autoprefixer": "^10.4.16",
     "eslint": "^9",
     "eslint-config-next": "^16.4.5",
+    "jsdom": "^26.1.0",
     "jsqr": "^1.4.0",
     "postcss": "^8.4.31",
     "sharp": "^0.35.5",

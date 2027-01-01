@@ -76,6 +76,10 @@ function formatMarkdown(text: string): string {
   if (!text) return ''
 
   const formatted = text
+    // The answer can repeat what somebody wrote in a lesson: shown as text, never run.
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/"/g, '&quot;')
     // Sabitek course links become tappable pills; other links stay simple
     .replace(
       /\[([^\]]+)\]\((\/courses\/[^)\s]+)\)/g,

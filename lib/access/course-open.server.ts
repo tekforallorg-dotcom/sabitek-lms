@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { isPlatformAdmin } from '@/lib/route-access'
 import { staffMay } from '@/lib/permissions'
+import type { CourseCover } from '@/lib/access/course-cover.server'
 
 /**
  * May this person see a course, and may an enrolled learner go on with it?
@@ -17,7 +18,7 @@ export interface CourseFacts {
   price: number | null
 }
 
-const must = <T>({ data, error }: { data: T; error: { message: string } | null }): T => {
+export const must = <T>({ data, error }: { data: T; error: { message: string } | null }): T => {
   if (error) throw new Error(error.message)
   return data
 }
@@ -71,16 +72,22 @@ async function isAdmin(userId: string): Promise<boolean> {
   return isPlatformAdmin(must(await supabaseAdmin.from('users').select('is_super_admin, status').eq('id', userId).maybeSingle()))
 }
 
+/** In a cohort that has it, or bought it. `cover` is for a route that has read it already. */
+async function coveredOrBought(userId: string, courseId: string, cover?: CourseCover): Promise<boolean> {
+  if (cover) return cover.bought || cover.places.length > 0
+  const reasons = await Promise.all([coveredByCohort(userId, courseId), bought(userId, courseId)])
+  return reasons.some(Boolean)
+}
+
 /** A course that is not published is its author's and a platform admin's only. A school's own course stays in the school. */
-export async function maySeeCourse(userId: string | null, course: CourseFacts): Promise<boolean> {
+export async function maySeeCourse(userId: string | null, course: CourseFacts, cover?: CourseCover): Promise<boolean> {
   if (course.status === 'published' && !course.institution_id) return true
   if (!userId) return false
   if (course.instructor_id === userId) return true
   if (course.status === 'published' && course.institution_id) {
     const reasons = await Promise.all([
       worksWithCourse(userId, course.institution_id),
-      coveredByCohort(userId, course.id),
-      bought(userId, course.id),
+      coveredOrBought(userId, course.id, cover),
     ])
     if (reasons.some(Boolean)) return true
   }
@@ -91,11 +98,10 @@ export async function maySeeCourse(userId: string | null, course: CourseFacts): 
  * An enrolment says somebody was let in once. Lessons also stop when the course
  * is taken down, or when they leave the cohort that gave them the course.
  */
-export async function mayGoOnLearning(userId: string, course: CourseFacts): Promise<boolean> {
+export async function mayGoOnLearning(userId: string, course: CourseFacts, cover?: CourseCover): Promise<boolean> {
   if (course.status !== 'published') return false
   const free = course.is_free === true || !course.price
   if (free && !course.institution_id) return true
-  const reasons = await Promise.all([coveredByCohort(userId, course.id), bought(userId, course.id)])
-  if (reasons.some(Boolean)) return true
+  if (await coveredOrBought(userId, course.id, cover)) return true
   return course.institution_id ? worksWithCourse(userId, course.institution_id) : false
 }
