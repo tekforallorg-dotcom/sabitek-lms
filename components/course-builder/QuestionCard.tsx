@@ -1,5 +1,5 @@
 'use client'
-import { card, Field, manyLines, oneLine, quietLink } from './parts'
+import { card, Field, manyLines, quietLink } from './parts'
 import type { Question, QuizFault } from './quiz'
 
 /** One question, as it is written: the question, its answers with the right one chosen, and why. */
@@ -33,12 +33,14 @@ export default function QuestionCard({ question, n, fault, change, onDelete }: {
                     <input type="radio" name={`right-${question.id}`} data-field={`q${n}-r${o}`} checked={right} onChange={() => change({ correct_answer: o })} className="h-5 w-5 cursor-pointer accent-green-700" />
                     <span className="sr-only">Answer {o + 1} is the right one</span>
                   </label>
-                  <input
-                    data-field={`q${n}-o${o}`} aria-label={`Answer ${o + 1}`} aria-invalid={missing || undefined} value={option ?? ''} placeholder={`Answer ${o + 1}`}
+                  <textarea
+                    rows={1} data-field={`q${n}-o${o}`} aria-label={`Answer ${o + 1}`} aria-invalid={missing || undefined} value={option ?? ''} placeholder={`Answer ${o + 1}`}
                     onChange={(e) => change({ options: options.map((other, i) => (i === o ? e.target.value : other)) })}
-                    className="h-12 min-w-0 flex-1 rounded-r-xl border-0 bg-transparent pr-4 text-base text-gray-900 placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-600"
+                    // One answer is one line of text, however many lines it takes to show it.
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }}
+                    className="min-h-12 min-w-0 flex-1 resize-none rounded-r-xl border-0 bg-transparent py-3 pr-4 text-base leading-6 [field-sizing:content] text-gray-900 placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-600"
                   />
-                  {right && <span className="shrink-0 pr-4 text-base text-green-700">Right answer</span>}
+                  {right && <span className="shrink-0 pr-4 text-base text-green-700">Right<span className="max-sm:sr-only"> answer</span></span>}
                 </div>
               )
             })}
@@ -47,7 +49,7 @@ export default function QuestionCard({ question, n, fault, change, onDelete }: {
         </fieldset>
 
         <Field label="Why is it right?" hint="You can leave this empty">
-          {(control) => <input {...control} value={question.explanation || ''} onChange={(e) => change({ explanation: e.target.value })} placeholder="Learners see this with the result" className={oneLine} />}
+          {(control) => <textarea {...control} rows={1} value={question.explanation || ''} onChange={(e) => change({ explanation: e.target.value })} placeholder="Learners see this with the result" className={`${manyLines} [field-sizing:content]`} />}
         </Field>
       </div>
       <button type="button" className={`${quietLink} mt-2`} onClick={onDelete} aria-label={`Delete question ${n + 1}`}>Delete this question</button>

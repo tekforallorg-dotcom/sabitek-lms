@@ -100,6 +100,13 @@ export default function QuizPage({ params }: PageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lessonId])
 
+  // What happened is said at the top of the page, and the button is at the foot of the window.
+  useEffect(() => {
+    if (!conflict) return
+    const look = setTimeout(() => window.scrollTo?.(0, 0), 50)
+    return () => clearTimeout(look)
+  }, [conflict])
+
   useUnsaved(unsaved, (go) => setLeaving(() => go))
 
   const change = (part: Partial<QuizForm>) => {
@@ -194,7 +201,6 @@ export default function QuizPage({ params }: PageProps) {
           keepVersion(kept, form)
           setConflict({ now: theirs, noRoom: false })
           setState('untouched')
-          setTimeout(() => window.scrollTo?.(0, 0))
           return false
         }
       }
@@ -307,7 +313,7 @@ export default function QuizPage({ params }: PageProps) {
         {conflict && (
           <section role="alert" className={`${card} mb-6 px-4 py-5 sm:px-8`}>
             <h2 className="flex items-center gap-3 text-xl font-medium tracking-tight text-gray-900"><Dot colour="amber" />This quiz was changed somewhere else</h2>
-            <p className="mt-2 text-base text-gray-600">
+            <p className="mb-4 mt-2 text-base text-gray-600">
               {conflict.noRoom
                 ? 'This device has no room to keep the other version. Copy what you need from it below. Saving yours again replaces it.'
                 : 'Another tab or device saved it after you opened it here. Your version has not replaced it. Whichever you choose, the other one is kept on this device.'}

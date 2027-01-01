@@ -635,8 +635,14 @@ export default function CourseBuilderPage() {
     setLessonState('untouched')
     if (editingLesson) keepVersion(editingLesson.id, mine)
     setConflict({ now, form: now && formOfLesson(now), noRoom: false })
-    setTimeout(() => pane.current?.scrollIntoView?.({ block: 'start' }))
   }
+
+  // What happened is said at the top of the lesson, and the button is at the foot of the window.
+  useEffect(() => {
+    if (!conflict) return
+    const look = setTimeout(() => pane.current?.scrollIntoView?.({ block: 'start' }), 50)
+    return () => clearTimeout(look)
+  }, [conflict])
 
   const saveAfterConflict = async () => {
     if (!conflict || !editingLesson) return
@@ -1036,7 +1042,7 @@ export default function CourseBuilderPage() {
 
           <Outline
             key="outline"
-            className={`min-w-0 lg:sticky lg:top-20 lg:col-start-1 lg:row-span-3 lg:row-start-1 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto ${open.at === 'overview' ? '' : 'hidden lg:block'}`}
+            className={`min-w-0 lg:sticky lg:top-20 lg:col-start-1 lg:row-span-3 lg:row-start-1 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto [scrollbar-width:thin] ${open.at === 'overview' ? '' : 'hidden lg:block'}`}
             modules={modules}
             lessons={sequence}
             needQuestions={new Set(publishCheck?.emptyQuizzes.map((quiz) => quiz.id))}

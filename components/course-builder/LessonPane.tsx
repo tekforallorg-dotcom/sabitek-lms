@@ -129,7 +129,7 @@ export default function LessonPane(props: LessonPaneProps) {
               <Dot colour="amber" />
               {conflict.now ? 'This lesson was changed somewhere else' : 'This lesson was deleted somewhere else'}
             </h2>
-            <p className="mt-2 text-base text-gray-600">
+            <p className="mb-4 mt-2 text-base text-gray-600">
               {!conflict.now ? 'Your text is still here. You can save it as a new lesson.'
               : conflict.noRoom ? 'This device has no room to keep the other version. Copy what you need from it below. Saving yours again replaces it.'
               : 'Another tab or device saved it after you opened it here. Your version has not replaced it. Whichever you choose, the other one is kept on this device.'}
