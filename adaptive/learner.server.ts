@@ -1,6 +1,6 @@
 import { wordsOf, type Words } from '@/adaptive/packs/words'
 import { newLearnerHomeFor } from '@/adaptive/switch.server'
-import { must } from '@/lib/access/course-open.server'
+import { allInside, allOf } from '@/lib/read-all'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import type { InstitutionVerticalType } from '@/lib/vertical-packs'
 
@@ -43,14 +43,14 @@ export interface Learner extends Places {
 }
 
 const PLACE = `status, joined_at, created_at, completed_at, sponsorship, cohorts!inner(id, name, status,
-  programs!inner(id, name, program_courses(course_id, position, is_required, unlock_rules),
+  programs!inner(id, name, program_courses(course_id, position, is_required, unlock_rules), all_courses:program_courses(count),
     institution:institutions(id, name, type, status, terminology_pack)))` as const
 
 export async function readPlaces(userId: string): Promise<Places> {
-  const rows = must(
-    await supabaseAdmin.from('cohort_members').select(PLACE).eq('user_id', userId).in('status', ['active', 'completed', 'pending_approval'])
+  const rows = allOf(
+    await supabaseAdmin.from('cohort_members').select(PLACE, { count: 'exact' }).eq('user_id', userId).in('status', ['active', 'completed', 'pending_approval'])
   )
-  const newestFirst = (rows ?? []).sort((a, b) => String(b.joined_at ?? b.created_at ?? '').localeCompare(String(a.joined_at ?? a.created_at ?? '')))
+  const newestFirst = rows.sort((a, b) => String(b.joined_at ?? b.created_at ?? '').localeCompare(String(a.joined_at ?? a.created_at ?? '')))
   const weight = ({ status, cohortStatus }: Place) => (status === 'active' ? 0 : 2) + (cohortStatus === 'active' ? 0 : 1)
   return {
     asked: newestFirst.find((row) => row.status === 'pending_approval')?.cohorts.name ?? null,
@@ -67,7 +67,7 @@ export async function readPlaces(userId: string): Promise<Places> {
         program: {
           id: cohorts.programs.id,
           name: cohorts.programs.name,
-          courses: [...cohorts.programs.program_courses].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
+          courses: [...allInside(cohorts.programs.program_courses, cohorts.programs.all_courses)].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
         },
         school: cohorts.programs.institution,
       }))

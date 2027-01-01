@@ -1,7 +1,7 @@
 'use client'
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { placeOf, type Heard } from '@/adaptive/belongs'
+import { isStill, placeOf, type Heard } from '@/adaptive/belongs'
 import { askHome } from '@/adaptive/head-start'
 import type { Home } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
@@ -19,24 +19,26 @@ import OldPageNote from './OldPageNote'
  * opens as it always did. Any doubt is the old one too.
  */
 export default function OrganisationHome() {
-  const { user, userProfile, menu } = useAuth()
+  const { user, userProfile, menu, confirmedPlace } = useAuth()
   const wentBack = useOldPage(user?.id)
   const [home, setHome] = useState<Home | 'sent' | null>(null)
   const userId = user?.id
   const which = useWhichPage()
+  // What was read for them in another role or organisation goes the moment the record of that changes.
+  const stale = !!home && home !== 'sent' && home.look === 'new' && !isStill(home, confirmedPlace)
 
   const accept = useCallback((heard: Heard) => setHome(heard.kind === 'home' ? heard.home : heard.kind === 'sent' ? 'sent' : { look: 'old' }), [])
 
   useEffect(() => {
     // Decided once: a page does not turn into another under somebody's finger.
-    if (!userId || wentBack || home || which === 'waiting') return
-    if (which === 'old') return setHome({ look: 'old' })
+    if (!userId || wentBack || (home && !stale) || which === 'waiting') return
+    if (which === 'old' && !stale) return setHome({ look: 'old' })
     let gone = false
     askHome(userId, '/institution/dashboard').then((heard) => {
       if (!gone) accept(heard)
     })
     return () => { gone = true }
-  }, [userId, wentBack, which, home, accept])
+  }, [userId, wentBack, which, home, stale, accept])
 
   const choose = (old: boolean) => {
     setHome(null)
@@ -52,7 +54,7 @@ export default function OrganisationHome() {
       </>
     )
   }
-  if (!home || home === 'sent') return <SabiPageLoader text="Opening your home page..." />
+  if (!home || stale || home === 'sent') return <SabiPageLoader text="Opening your home page..." />
   if (home.look === 'old') return <OldDashboard />
 
   const given = userProfile?.full_name?.trim().split(/\s+/)[0]

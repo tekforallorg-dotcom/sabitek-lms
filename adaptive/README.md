@@ -134,7 +134,8 @@ A block is finished when it:
 | A wish contains instructions for the AI | The answer can only be one of six changes to blocks they already may have. At worst the order is odd |
 | One person's wish affects another | A saved answer is made from that sentence alone, and is held against the rights of whoever asks |
 | Names end up with the AI or on the shelf | Who is asking is never sent. A wish with an address, a link or a long number is not sent either. The shelf keeps a fingerprint, not the sentence |
-| An answer is from before somebody's role or organisation changed | It is held against what the server confirmed on this visit, wherever it comes from (`belongs.ts`). When they differ it is thrown away and both are asked for again |
+| An answer is from before somebody's role or organisation changed | There is one record of who this is, in which role and organisation, kept by `lib/auth-store.ts` from everybody who hears it of the server. Figures are held against that alone (`belongs.ts`), and leave the screen the moment it changes |
+| A list comes back cut short | The database says how many rows there are beside those it sent (`allOf` in `lib/read-all.ts`). Fewer is a failed read: what is open is then not known, and never taken for open |
 | A browser reads the tables | It has no rights on them; only the server does |
 | DeepSeek is down, slow or over its limit | The person picks from a list. No page waits for an AI |
 

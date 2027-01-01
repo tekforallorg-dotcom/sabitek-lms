@@ -263,6 +263,31 @@ describe('the menu at the top', () => {
     page.close()
   })
 
+  it('who teaches has Home first; a learner with the old page and an admin keep the dashboard', async () => {
+    const places = async (more: object) => {
+      Object.assign(auth, more)
+      const page = await open()
+      const top = page.all().find((n) => n.type === 'nav')!
+      byLabel(page, 'Open menu').props.onClick!()
+      byLabel(page, 'Account menu').props.onClick!()
+      await settle()
+      const links = page.all().filter((n) => n.type === 'a').map((n) => `${page.textOf(n).trim()} ${n.props.href}`)
+      const inTop = page.all().filter((n) => n.type === 'a' && top.children.includes(n)).map((n) => page.textOf(n).trim())
+      page.close()
+      return { inTop, links }
+    }
+    const teacher = await places({ homeRoute: '/instructor', userProfile: { full_name: 'Ada Obi', role: 'instructor' } })
+    expect(teacher.inTop).toEqual(['Home', 'Courses', 'Questions'])
+    // The top, the account menu and the phone's.
+    expect(teacher.links.filter((one) => one === 'Home /instructor')).toHaveLength(3)
+    expect(teacher.links.join()).not.toContain('Dashboard')
+    const pupil = await places({ homeRoute: '/dashboard', userProfile: { full_name: 'Ada Obi', role: 'learner' } })
+    expect(pupil.inTop).toEqual(['Courses', 'Dashboard'])
+    expect(pupil.links.join()).not.toContain('Home')
+    const admin = await places({ homeRoute: '/admin', userProfile: { full_name: 'Ada Obi', role: 'learner', is_super_admin: true, status: 'active' } })
+    expect(admin.inTop).toEqual(['Courses', 'Dashboard', 'Questions'])
+  })
+
   it('"Sign out" is in the phone menu too', async () => {
     const page = await open()
     byLabel(page, 'Open menu').props.onClick!()

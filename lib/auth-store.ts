@@ -46,7 +46,7 @@ export interface MenuItem {
   href: string
 }
 
-/** Whose new page somebody has: one person can have another role, in another organisation, the next time the server is asked. */
+/** What somebody is here, and where: one person can have another role, in another organisation, the next time the server is asked. */
 export interface PagePlace {
   role: string
   /** null: somebody who learns on their own. */
@@ -57,7 +57,7 @@ export interface ResolvedRoute {
   route: string
   /** Their own menu; none: the usual one. */
   menu?: MenuItem[] | null
-  /** What their new page is of; none: their page is the old one. Never remembered. */
+  /** In which role, and in which organisation. None: on no team, and no new page as a learner. Never remembered. */
   place?: PagePlace | null
   displayRole: string | null
   institutionName: string | null
@@ -70,7 +70,13 @@ export interface AuthSnapshot {
   confirmedMenu: MenuItem[] | null | undefined
   /** When the server said so, on this visit or the last. */
   menuHeardAt: number | null
-  /** What their new page is of, from the server, on this visit. undefined: not heard yet. */
+  /**
+   * THE record of who this is, in which role and in which organisation, as the
+   * server last confirmed it on this visit: by resolve-route, and by the
+   * membership the organisation guard asks for (confirmPlace). Pages hold their
+   * figures against this alone. undefined: not heard yet, or the two disagree
+   * and nobody can say which was first; it is then asked for again.
+   */
   confirmedPlace: PagePlace | null | undefined
   user: User | null
   userProfile: UserProfile | null
@@ -209,6 +215,12 @@ export function createAuthStore(deps: AuthStoreDeps) {
   let identity: string | null = null
   // Numbers every home-route request, so only the newest answer is applied.
   let routeSeq = 0
+  // The order in which questions went out and answers about the person's role
+  // came in: an answer to a question from before the last answer may be older.
+  let moment = 0
+  let placeHeardAt = 0
+  // Two answers about it disagree, and neither is known to be the newer one.
+  let inDoubt = false
   let confirmedAt = 0
 
   const defer = deps.defer ?? ((fn: () => void) => void setTimeout(fn, 0))
@@ -308,7 +320,24 @@ export function createAuthStore(deps: AuthStoreDeps) {
     }, retryDelay(attempt))
   }
 
-  function applyRoute(userId: string, resolved: ResolvedRoute) {
+  const same = (a: PagePlace | null | undefined, b: PagePlace | null) => a !== undefined && a?.role === b?.role && a?.organisation === b?.organisation
+
+  /** `askedAt`: when the question went out. Without one it is not known to be the newer answer. */
+  function placeAfter(place: PagePlace | null, askedAt: number | null): PagePlace | null | undefined {
+    const known = state.confirmedPlace
+    const newer = askedAt !== null && askedAt > placeHeardAt
+    placeHeardAt = ++moment
+    if (same(known, place)) return known
+    // Nothing held: the first word. In doubt already: only an answer asked for since settles it.
+    if (newer || (known === undefined && !inDoubt)) {
+      inDoubt = false
+      return place
+    }
+    inDoubt = true
+    return undefined
+  }
+
+  function applyRoute(userId: string, resolved: ResolvedRoute, askedAt: number) {
     needsAnswer = false
     remember(userId, resolved)
     set({
@@ -319,8 +348,21 @@ export function createAuthStore(deps: AuthStoreDeps) {
       menu: resolved.menu ?? null,
       confirmedMenu: resolved.menu ?? null,
       menuHeardAt: now(),
-      confirmedPlace: resolved.place ?? null,
+      confirmedPlace: placeAfter(resolved.place ?? null, askedAt),
     })
+  }
+
+  /**
+   * Somebody else who asked the server heard what this person is here: the
+   * organisation guard, from my-membership. The same as the record: nothing
+   * changes, and nobody is told. Different: the record is in doubt until
+   * resolve-route, asked anew, settles it (reconfirmRoute), because this answer
+   * says nothing about their menu and home.
+   */
+  function confirmPlace(userId: string, place: PagePlace | null): void {
+    if (state.user?.id !== userId) return
+    const next = placeAfter(place, null)
+    if (next !== state.confirmedPlace) set({ confirmedPlace: next })
   }
 
   /**
@@ -363,7 +405,10 @@ export function createAuthStore(deps: AuthStoreDeps) {
     const startedIn = generation
     const stillCurrent = () => startedIn === generation && state.user?.id === user.id
 
-    if (newIdentity) needsAnswer = false
+    if (newIdentity) {
+      needsAnswer = false
+      inDoubt = false
+    }
 
     const run = (async (): Promise<string | null> => {
       const remembered = readRemembered(user.id)
@@ -399,6 +444,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       // Both at once: neither needs the other's answer.
       routeSeq += 1
       lastAskAt = now()
+      const askedAt = ++moment
       const routeRequest = deps.fetchRoute(accessToken).catch(() => null)
       const profile = await deps.fetchProfile(user.id).catch(() => null)
       if (!stillCurrent()) return null
@@ -416,7 +462,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       if (resolved && isHomeRoute(resolved.route)) {
         // Only an answer counts as a confirmation.
         confirmedAt = now()
-        applyRoute(user.id, resolved)
+        applyRoute(user.id, resolved, askedAt)
         return resolved.route
       }
 
@@ -481,6 +527,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
     const run = (async (): Promise<string | null> => {
       const session = await deps.getSession().catch(() => null)
       if (!session || session.user.id !== userId) return null
+      const askedAt = ++moment
 
       // The profile is only read here when it is still missing. A profile that
       // is already loaded is never replaced by a background check: pages build
@@ -501,7 +548,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
       // Only an answer counts as a confirmation; a failed check does not.
       confirmedAt = now()
-      applyRoute(userId, resolved)
+      applyRoute(userId, resolved, askedAt)
       return resolved.route
     })()
 
@@ -561,6 +608,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
     generation += 1
     identity = null
     needsAnswer = false
+    inDoubt = false
     inflight = null
     if (state.user) forget(state.user.id)
     set(SIGNED_OUT)
@@ -666,6 +714,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
     revalidateRoute,
     verifyRoute,
     reconfirmRoute,
+    confirmPlace,
     signedOut,
   }
 }

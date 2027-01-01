@@ -92,6 +92,26 @@ describe('shared sign-in state', () => {
     expect(store.getSnapshot()).toMatchObject({ confirmedPlace: undefined, menuHeardAt: null })
   })
 
+  it('two words about a role that overlap leave it in doubt, and only one asked for since settles it', async () => {
+    const admin = { role: 'institution_admin', organisation: 'o1' }, manager = { role: 'program_manager', organisation: 'o1' }
+    let place = admin
+    const { store } = setup({ fetchRoute: vi.fn(async (): Promise<ResolvedRoute | null> => ({ route: '/institution/dashboard', displayRole: null, institutionName: null, menu: [], place })) })
+    const told = vi.fn()
+    store.subscribe(told)
+    await tick()
+    told.mockClear()
+    store.confirmPlace('u1', { ...admin })
+    store.confirmPlace('somebody-else', manager)
+    expect(told).not.toHaveBeenCalled()
+    store.confirmPlace('u1', manager)
+    expect(store.getSnapshot().confirmedPlace).toBeUndefined()
+    store.confirmPlace('u1', manager)
+    expect(store.getSnapshot().confirmedPlace).toBeUndefined()
+    place = manager
+    await store.reconfirmRoute()
+    expect(store.getSnapshot().confirmedPlace).toEqual(manager)
+  })
+
   it('asks for the session, the profile and the home route once, however many components subscribe', async () => {
     const { store, deps } = setup()
 

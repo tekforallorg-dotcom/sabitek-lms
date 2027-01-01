@@ -21,6 +21,8 @@ interface AuthReturn {
   confirmedMenu: MenuItem[] | null | undefined
   /** When the server last said which menu is theirs. */
   menuHeardAt: number | null
+  /** In which role and organisation they are here, as the server last confirmed it. undefined: not known, or in doubt. */
+  confirmedPlace: PagePlace | null | undefined
   /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
   /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
@@ -141,10 +143,13 @@ export const verifyHomeRoute = () => authStore.verifyRoute()
 export const reconfirmHomeRoute = () => authStore.reconfirmRoute()
 
 /** What the server has confirmed by now about the person who is here. Read at the moment it is needed, not as a page was drawn. */
-export function confirmedNow(): { userId: string | null; route: string | null; place: PagePlace | null | undefined } {
-  const { user, confirmedHomeRoute, confirmedPlace } = authStore.getSnapshot()
-  return { userId: user?.id ?? null, route: confirmedHomeRoute, place: confirmedPlace }
+export function confirmedNow(): { userId: string | null; route: string | null; place: PagePlace | null | undefined; newPage: boolean } {
+  const { user, confirmedHomeRoute, confirmedPlace, confirmedMenu } = authStore.getSnapshot()
+  return { userId: user?.id ?? null, route: confirmedHomeRoute, place: confirmedPlace, newPage: !!confirmedMenu }
 }
+
+/** For the organisation guard: what the server just told it about the person who is here. */
+export const confirmPlace = (userId: string, place: PagePlace | null) => authStore.confirmPlace(userId, place)
 
 export function useAuth(): AuthReturn {
   const auth = useSyncExternalStore(authStore.subscribe, authStore.getSnapshot, authStore.getServerSnapshot)
@@ -270,6 +275,7 @@ export function useAuth(): AuthReturn {
     menu: auth.menu,
     confirmedMenu: auth.confirmedMenu,
     menuHeardAt: auth.menuHeardAt,
+    confirmedPlace: auth.confirmedPlace,
     homeRoute: auth.homeRoute,
     confirmedHomeRoute: auth.confirmedHomeRoute,
     refresh: authStore.refresh,

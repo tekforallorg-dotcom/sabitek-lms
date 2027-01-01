@@ -61,8 +61,8 @@ export async function GET(request: NextRequest) {
         : (school && ROLE_NAMES[school.role]) || (facts.role === 'instructor' ? 'Instructor' : 'Learner'),
       institution_name: school?.institution.name ?? null,
       menu: atSchool ?? learning?.menu ?? null,
-      // Whose new page that is: what /api/home answers is held against it (adaptive/belongs.ts).
-      place: atSchool && school
+      // In which role and organisation, by the rule of my-membership: what /api/home answers is held against it (adaptive/belongs.ts).
+      place: school
         ? { role: school.role, organisation: school.institution.id }
         : learning && { role: 'learner', organisation: learning.organisation },
     })

@@ -88,6 +88,9 @@ export default function Header() {
     return userProfile?.role === 'instructor' ? '/instructor' : '/dashboard'
   }
 
+  // Who teaches has the new pages: Home first, as everywhere on those. An admin's is still the dashboard.
+  const teaches = isInstructor && getDashboardLink() === '/instructor'
+
   // A cohort's own page is still "Cohorts".
   const isHere = (href: string) => pathname === href || pathname?.startsWith(`${href}/`)
 
@@ -114,12 +117,13 @@ export default function Header() {
             ))}
             {user && !menu && (
               <>
+                {teaches && <NavLink href="/instructor" active={pathname === '/instructor'}>Home</NavLink>}
                 <NavLink href="/courses" active={pathname === '/courses'}>
                   Courses
                 </NavLink>
-                <NavLink href={getDashboardLink()} active={pathname === getDashboardLink()}>
+                {!teaches && <NavLink href={getDashboardLink()} active={pathname === getDashboardLink()}>
                   Dashboard
-                </NavLink>
+                </NavLink>}
               </>
             )}
 
@@ -207,7 +211,7 @@ export default function Header() {
                             className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-gray-50 hover:text-red-600 transition-colors"
                           >
                             <Settings className="w-4 h-4" />
-                            <span>Dashboard</span>
+                            <span>{teaches ? 'Home' : 'Dashboard'}</span>
                           </Link>
 
                           {menu && isInstructor && (
@@ -342,6 +346,15 @@ export default function Header() {
               )}
               {user && !menu && (
                 <>
+                  {teaches && (
+                    <Link
+                      href="/instructor"
+                      className="px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-red-600 rounded-xl transition-colors"
+                      onClick={() => setIsMenuOpen(false)}
+                    >
+                      Home
+                    </Link>
+                  )}
                   <Link
                     href="/courses"
                     className="px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-red-600 rounded-xl transition-colors"
@@ -350,13 +363,15 @@ export default function Header() {
                     Courses
                   </Link>
 
-                  <Link
-                    href={getDashboardLink()}
-                    className="px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-red-600 rounded-xl transition-colors"
-                    onClick={() => setIsMenuOpen(false)}
-                  >
-                    Dashboard
-                  </Link>
+                  {!teaches && (
+                    <Link
+                      href={getDashboardLink()}
+                      className="px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-red-600 rounded-xl transition-colors"
+                      onClick={() => setIsMenuOpen(false)}
+                    >
+                      Dashboard
+                    </Link>
+                  )}
 
                   <Link
                     href="/profile"

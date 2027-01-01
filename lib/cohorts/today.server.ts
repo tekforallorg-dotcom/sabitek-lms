@@ -1,7 +1,7 @@
 import { mayGoOnLearning, type CourseFacts } from '@/lib/access/course-open.server'
 import { isLessonLocked } from '@/lib/access/lesson-open'
 import { schoolDay, type ClassToday, type CourseChoice, type PupilToday } from '@/lib/cohorts/today'
-import { readAll } from '@/lib/read-all'
+import { allOf, readAll } from '@/lib/read-all'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 const must = <T>({ data, error }: { data: T; error: { message: string } | null }): NonNullable<T> => {
@@ -78,11 +78,12 @@ export async function loadClassToday(cohortId: string, programId: string): Promi
 
 /** What was chosen today for these classes, of the courses that are published. */
 export async function todaysChoices(cohortIds: string[]) {
-  return must(
+  return allOf(
     await supabaseAdmin
       .from('cohort_today')
       .select(
-        'cohort_id, lesson_id, course_id, lessons!inner(title, slug), courses!inner(id, title, slug, status, instructor_id, institution_id, is_free, price)'
+        'cohort_id, lesson_id, course_id, lessons!inner(title, slug), courses!inner(id, title, slug, status, instructor_id, institution_id, is_free, price)',
+        { count: 'exact' }
       )
       .in('cohort_id', cohortIds)
       .eq('day', schoolDay())
