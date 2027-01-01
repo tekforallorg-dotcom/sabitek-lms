@@ -17,6 +17,8 @@ interface AuthReturn {
   institutionName: string | null
   /** Their own menu, where the new pages are on; null: the usual one; undefined: not known yet. */
   menu: MenuItem[] | null | undefined
+  /** The server's answer on this visit: choose a page by this one, not by menu. */
+  confirmedMenu: MenuItem[] | null | undefined
   /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
   /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
@@ -254,6 +256,7 @@ export function useAuth(): AuthReturn {
     displayRole: auth.displayRole,
     institutionName: auth.institutionName,
     menu: auth.menu,
+    confirmedMenu: auth.confirmedMenu,
     homeRoute: auth.homeRoute,
     confirmedHomeRoute: auth.confirmedHomeRoute,
     refresh: authStore.refresh,

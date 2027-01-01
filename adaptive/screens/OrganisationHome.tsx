@@ -5,6 +5,7 @@ import { viewOf } from '@/adaptive/blocks/views'
 import type { Change, Preference } from '@/adaptive/contract/types'
 import type { Changed, Home, HomeBlock, NewHome } from '@/adaptive/home'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
+import { useWhichPage } from '@/adaptive/which-page'
 import { plainLink, Title } from '@/adaptive/ui/parts'
 import OldDashboard from '@/components/institution/OldDashboard'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
@@ -23,9 +24,6 @@ function here(): string {
 
 export type Ask = { changes: Change[] } | { wish: string } | { undo: Preference | null }
 
-/** The old page is not kept waiting longer than this to hear whether there is a new one. */
-const PATIENCE_MS = 3_000
-
 /**
  * The organisation's home: the one from before, or the one put together for this
  * person. Where the new pages are off, nothing more is asked and the old one
@@ -36,22 +34,18 @@ export default function OrganisationHome() {
   const wentBack = useOldPage(user?.id)
   const [home, setHome] = useState<Home | null>(null)
   const userId = user?.id
-  // Decided once: a page does not turn into another under somebody's finger.
-  const isNew = menu === undefined ? null : menu !== null
+  const which = useWhichPage()
 
   useEffect(() => {
-    if (!userId || wentBack || home) return
-    if (isNew === false) return setHome({ look: 'old' })
-    if (isNew === null) {
-      const wait = setTimeout(() => setHome({ look: 'old' }), PATIENCE_MS)
-      return () => clearTimeout(wait)
-    }
+    // Decided once: a page does not turn into another under somebody's finger.
+    if (!userId || wentBack || home || which === 'waiting') return
+    if (which === 'old') return setHome({ look: 'old' })
     let gone = false
     askServer<Home>(here()).then((answer) => {
       if (!gone) setHome(answer.kind === 'ok' ? answer.data : { look: 'old' })
     })
     return () => { gone = true }
-  }, [userId, wentBack, isNew, home])
+  }, [userId, wentBack, which, home])
 
   const choose = (old: boolean) => {
     setHome(null)

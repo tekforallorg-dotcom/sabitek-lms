@@ -55,8 +55,10 @@ export interface ResolvedRoute {
 }
 
 export interface AuthSnapshot {
-  /** Their own menu; null: the usual one; undefined: not known yet. */
+  /** Best guess for the header: their own menu; null: the usual one; undefined: not known yet. */
   menu: MenuItem[] | null | undefined
+  /** The same from the server, on this visit. Pages are chosen by this one. */
+  confirmedMenu: MenuItem[] | null | undefined
   user: User | null
   userProfile: UserProfile | null
   loading: boolean
@@ -133,6 +135,7 @@ const INITIAL: AuthSnapshot = {
   displayRole: null,
   institutionName: null,
   menu: undefined,
+  confirmedMenu: undefined,
   homeRoute: null,
   confirmedHomeRoute: null,
 }
@@ -144,6 +147,7 @@ const SIGNED_OUT: AuthSnapshot = {
   displayRole: null,
   institutionName: null,
   menu: null,
+  confirmedMenu: undefined,
   homeRoute: DEFAULT_HOME_ROUTE,
   confirmedHomeRoute: DEFAULT_HOME_ROUTE,
 }
@@ -295,6 +299,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       displayRole: resolved.displayRole,
       institutionName: resolved.institutionName,
       menu: resolved.menu ?? null,
+      confirmedMenu: resolved.menu ?? null,
     })
   }
 
@@ -353,6 +358,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               displayRole: null,
               institutionName: null,
               menu: undefined,
+              confirmedMenu: undefined,
               homeRoute: null,
               confirmedHomeRoute: null,
             }

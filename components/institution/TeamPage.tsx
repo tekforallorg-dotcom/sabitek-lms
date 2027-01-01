@@ -1,7 +1,7 @@
 'use client'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useOldPage } from '@/adaptive/old-page'
+import { useWhichPage } from '@/adaptive/which-page'
 import { mainButton, plainLink, Title } from '@/adaptive/ui/parts'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
@@ -53,11 +53,11 @@ async function send<T>(path: string, method: string, body?: object): Promise<T> 
 
 /** Who works here, what each of them does, and asking somebody new. Managers read it; an admin changes it. */
 export default function TeamPage() {
-  const { user, menu } = useAuth()
-  const wentBack = useOldPage(user?.id)
+  const { user } = useAuth()
+  const which = useWhichPage()
   const router = useRouter()
   // Part of the new pages: where those are off, the team is on the old dashboard.
-  const off = menu === null || wentBack
+  const off = which === 'old'
   useEffect(() => {
     if (off) router.replace('/institution/dashboard')
   }, [off, router])
@@ -87,8 +87,8 @@ export default function TeamPage() {
   }, [])
 
   useEffect(() => {
-    if (userId && menu && !off) open()
-  }, [userId, open, menu, off])
+    if (userId && which === 'new') open()
+  }, [userId, open, which])
 
   const copy = async (link: string) => {
     try {
