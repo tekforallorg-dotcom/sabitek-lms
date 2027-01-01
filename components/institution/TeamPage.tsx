@@ -57,7 +57,7 @@ export default function TeamPage() {
   const which = useWhichPage()
   const router = useRouter()
   // Part of the new pages: where those are off, the team is on the old dashboard.
-  const off = which === 'old'
+  const off = which === 'old' || which === 'perhaps'
   useEffect(() => {
     if (off) router.replace('/institution/dashboard')
   }, [off, router])

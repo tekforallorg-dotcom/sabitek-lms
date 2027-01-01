@@ -73,5 +73,11 @@ describe('the team page', () => {
     expect(here.to).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(PATIENCE_MS)
     expect(here.to).toHaveLength(2)
+    // Remembered is not enough: nothing about the team is asked for.
+    here.asked.length = 0
+    await open(TeamPage, { menu: MENU, confirmedMenu: undefined })
+    await vi.advanceTimersByTimeAsync(PATIENCE_MS)
+    expect(here.to).toHaveLength(3)
+    expect(here.asked).toEqual([])
   })
 })
