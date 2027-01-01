@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { ID_BATCH, inBatches } from '@/lib/read-all'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 /**
@@ -84,6 +85,9 @@ export async function readLessonQuiz(lessonId: string) {
 export async function readQuizzesOfLessons(
   lessonIds: string[]
 ): Promise<Map<string, { title: string; pass_percentage: number }>> {
+  if (lessonIds.length > ID_BATCH) {
+    return new Map((await Promise.all(inBatches(lessonIds).map(readQuizzesOfLessons))).flatMap((part) => [...part]))
+  }
   const { data, error } = await supabaseAdmin
     .from('quizzes')
     .select('id, lesson_id, title, pass_percentage, questions')
@@ -134,6 +138,7 @@ export async function getLessonQuiz(lessonId: string): Promise<SanitizedQuiz | n
  */
 export async function getQuizLessonIds(lessonIds: string[]): Promise<string[]> {
   if (lessonIds.length === 0) return []
+  if (lessonIds.length > ID_BATCH) return (await Promise.all(inBatches(lessonIds).map(getQuizLessonIds))).flat()
   const { data, error } = await supabaseAdmin
     .from('quizzes')
     .select('id, lesson_id, first:questions->0->>question')

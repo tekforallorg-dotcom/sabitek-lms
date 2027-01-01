@@ -8,10 +8,15 @@ import { answer } from '../scripts/preview/postgrest.mjs'
  * Supabase client, against a made-up database. Nothing leaves this process.
  */
 
-const { emails } = vi.hoisted(() => ({ emails: [] as { to: string; programName: string }[] }))
+const { emails, mail } = vi.hoisted(() => ({
+  emails: [] as { to: string; programName: string }[],
+  mail: { up: true, slow: 0 },
+}))
 vi.mock('@/lib/email', () => {
-  const sent = async (mail: { to: string; programName: string }) => {
-    emails.push(mail)
+  const sent = async (one: { to: string; programName: string }) => {
+    if (mail.slow) await new Promise((done) => setTimeout(done, mail.slow))
+    if (!mail.up) return { success: false, error: 'the mail service is down' }
+    emails.push(one)
     return { success: true }
   }
   return { sendProgramCompletionEmail: sent, sendStreakReminderEmail: sent, sendCohortReminderEmail: sent }
@@ -48,6 +53,7 @@ beforeEach(() => {
   migrated = true
   meanwhile = null
   emails.length = 0
+  Object.assign(mail, { up: true, slow: 0 })
   db = {
     users: [
       { id: PUPIL, full_name: 'Ada Obi', email: 'ada@example.com', status: 'active', is_super_admin: false },
@@ -111,6 +117,16 @@ beforeAll(async () => {
     if (table === 'update_study_streak') return json(null)
     // Nobody is due a streak reminder.
     if (table === 'study_streaks') return json([])
+    if (table === 'quizzes' && url.searchParams.get('select')?.includes('first:')) {
+      // The preview does not read inside json columns.
+      const lessons = url.searchParams.get('lesson_id')!
+      return json(
+        db.quizzes.filter((one) => lessons.includes(one.lesson_id)).map((one) => ({ id: one.id, lesson_id: one.lesson_id, first: one.questions[0]?.question ?? null }))
+      )
+    }
+    if (!migrated && decodeURIComponent(url.search).includes('completion_emailed_at')) {
+      return json({ code: '42703', message: 'column does not exist' }, 400)
+    }
     if (method === 'POST' && taken(table, body)) return json({ code: '23505', message: 'duplicate key' }, 409)
     const reply = answer(db, { method, url, headers: Object.fromEntries(new Headers(init?.headers).entries()), body })
     return new Response(reply.status === 204 ? null : JSON.stringify(reply.body), {
@@ -135,6 +151,11 @@ const post = (route: Handler, path: string, body: Row) => {
 }
 const claim = async () => (await post(issueRoute, '/api/certificates/issue', { course_id: COURSE })).json()
 const finishLessons = (user = PUPIL) => db.user_progress.push(...LESSONS.map((lesson) => done(lesson, user)))
+/** Every lesson, and both quizzes. */
+const finishCourse = (user = PUPIL) => {
+  finishLessons(user)
+  db.quiz_attempts.push(attempt(LESSONS[0], 65, true, user), attempt(LESSONS[1], 50, true, user))
+}
 
 describe('claiming a course certificate', () => {
   it('goes by each quiz’s own pass mark, and the grade is the best passing score in each', async () => {
@@ -164,6 +185,15 @@ describe('claiming a course certificate', () => {
     db.quiz_attempts.push(attempt(LESSONS[1], 100, true))
     expect(await claim()).toEqual({ code: 'quizzes_required', outstanding: [left] })
     expect(db.certificates).toEqual([])
+  })
+
+  it('the best of them counts, however many attempts there are', async () => {
+    finishLessons()
+    // More than one answer from the database holds, the best one last.
+    db.quiz_attempts = Array.from({ length: 1400 }, () => attempt(LESSONS[0], 60, true))
+    db.quiz_attempts.push(attempt(LESSONS[0], 100, true), attempt(LESSONS[1], 50, true))
+    expect((await claim()).code).toBe('issued')
+    expect(db.certificates[0].grade_percentage).toBe(75)
   })
 
   it('a quiz nobody has written yet is not waited for', async () => {
@@ -233,7 +263,7 @@ describe('the nightly job and program certificates', () => {
     db.cohort_members = many.map((one, i) => place(8000 + i, one.id))
     // The last of them, past any single page, and two others.
     const finished = [many[1202], many[700], many[3]]
-    for (const one of finished) finishLessons(one.id)
+    for (const one of finished) finishCourse(one.id)
 
     expect(await night()).toMatchObject({ program_completions: 3, program_completions_failed: 0 })
     expect(db.certificates.map((c) => c.user_id).sort()).toEqual(finished.map((one) => one.id).sort())
@@ -248,7 +278,7 @@ describe('the nightly job and program certificates', () => {
 
   it('by the required courses: the optional one is not waited for, and nothing required is nothing finished', async () => {
     db.cohort_members = [place(1)]
-    finishLessons()
+    finishCourse()
     db.program_courses[0].is_required = false
     expect((await night()).program_completions).toBe(0)
     db.program_courses[0].is_required = true
@@ -259,10 +289,82 @@ describe('the nightly job and program certificates', () => {
     expect(emails).toMatchObject([{ to: 'ada@example.com', programName: 'Digital skills' }])
   })
 
+  it('not with a quiz outstanding that was added after the lessons were done: the same rule as the course certificate', async () => {
+    db.cohort_members = [place(1)]
+    finishLessons()
+    db.quiz_attempts = [attempt(LESSONS[0], 65, true)]
+    expect((await claim()).code).toBe('quizzes_required')
+    expect((await night()).program_completions).toBe(0)
+    expect([db.certificates, db.cohort_members[0].completed_at, db.notifications, emails]).toEqual([[], null, [], []])
+    db.quiz_attempts.push(attempt(LESSONS[1], 50, true))
+    expect((await night()).program_completions).toBe(1)
+    expect((await claim()).code).toBe('issued')
+  })
+
+  it('a run stops in time for the reminders, and the next ones reach the rest', async () => {
+    const { recordFinishedPrograms } = await import('@/lib/cohorts/completions.server')
+    db.cohort_members = [place(1), place(2, OTHER)]
+    finishCourse()
+    finishCourse(OTHER)
+    expect(await recordFinishedPrograms(-1)).toEqual({ completed: 0, failed: 0, reached_everybody: false })
+    // It may begin anywhere, and goes round.
+    expect(await recordFinishedPrograms(10_000, id(1))).toEqual({ completed: 2, failed: 0, reached_everybody: true })
+  })
+
+  describe('the email about it', () => {
+    beforeEach(() => {
+      db.cohort_members = [place(1)]
+      finishCourse()
+    })
+
+    it('one for a learner in two classes of the program, also when the second comes later', async () => {
+      db.cohort_members.push(place(2, PUPIL, { cohort_id: COHORT_B }))
+      expect(await night()).toMatchObject({ program_emails_sent: 1 })
+      db.cohorts.push({ ...db.cohorts[0], id: id(23) })
+      db.cohort_members.push(place(3, PUPIL, { cohort_id: id(23) }))
+      expect(await night()).toMatchObject({ program_completions: 1, program_emails_sent: 0 })
+      expect([emails.length, db.notifications.length]).toEqual([1, 1])
+      expect(db.cohort_members.every((m) => m.completion_emailed_at)).toBe(true)
+    })
+
+    it('that was refused is sent the next night, and then no more', async () => {
+      mail.up = false
+      expect(await night()).toMatchObject({ program_completions: 1, program_emails_sent: 0, program_emails_failed: 1 })
+      mail.up = true
+      expect(await night()).toMatchObject({ program_completions: 0, program_emails_sent: 1, program_emails_failed: 0 })
+      expect((await night()).program_emails_sent).toBe(0)
+      expect(emails).toHaveLength(1)
+    })
+
+    it('is not sent twice by two runs at once', async () => {
+      mail.slow = 30
+      await Promise.all([night(), night()])
+      expect(emails).toHaveLength(1)
+    })
+
+    it('that could not be sent for a week is let go, and a name with no mailbox is not tried again', async () => {
+      mail.up = false
+      await night()
+      db.cohort_members[0].completed_at = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString()
+      expect((await night()).program_emails_failed).toBe(0)
+      db.users[0].email = null
+      db.cohort_members[0].completed_at = new Date().toISOString()
+      expect(await night()).toMatchObject({ program_emails_sent: 0, program_emails_failed: 0 })
+      expect(db.cohort_members[0].completion_emailed_at).toBeTruthy()
+    })
+
+    it('waits for the migration, and then goes', async () => {
+      migrated = false
+      expect(await night()).toMatchObject({ program_completions: 1, program_emails_sent: 0 })
+      migrated = true
+      expect((await night()).program_emails_sent).toBe(1)
+    })
+  })
+
   it('a certificate that is not saved leaves the learner for the next night, and does not stop the others', async () => {
     db.cohort_members = [place(1), place(2, OTHER)]
-    finishLessons()
-    finishLessons(OTHER)
+    finishCourse()
+    finishCourse(OTHER)
     let refused = false
     meanwhile = (method, table, body) => {
       if (method === 'POST' && table === 'certificates' && body.user_id === PUPIL && !refused) {
@@ -278,7 +380,7 @@ describe('the nightly job and program certificates', () => {
 
   it('saved but not recorded: the next night records the certificate there is', async () => {
     db.cohort_members = [place(1)]
-    finishLessons()
+    finishCourse()
     broken = new Set(['PATCH cohort_members'])
     expect(await night()).toMatchObject({ program_completions: 0, program_completions_failed: 1 })
     broken = new Set()
@@ -289,17 +391,17 @@ describe('the nightly job and program certificates', () => {
 
   it('two cohorts of one program, or two runs at once: one certificate', async () => {
     db.cohort_members = [place(1), place(2, PUPIL, { cohort_id: COHORT_B })]
-    finishLessons()
+    finishCourse()
     await Promise.all([night(), night()])
     expect(db.certificates).toHaveLength(1)
     expect(db.cohort_members.map((m) => m.completion_certificate_id)).toEqual([db.certificates[0].id, db.certificates[0].id])
-    expect(db.notifications).toHaveLength(2)
+    expect(db.notifications).toHaveLength(1)
   })
 
   it('works before the migration has been run', async () => {
     migrated = false
     db.cohort_members = [place(1), place(2, PUPIL, { cohort_id: COHORT_B })]
-    finishLessons()
+    finishCourse()
     await night()
     await night()
     expect([db.certificates.length, db.cohort_members.every((m) => m.completed_at)]).toEqual([1, true])
@@ -308,18 +410,18 @@ describe('the nightly job and program certificates', () => {
   it('a program that gives no certificate still records who finished, and promises none', async () => {
     db.programs[0].issue_certificate = false
     db.cohort_members = [place(1)]
-    finishLessons()
+    finishCourse()
     expect((await night()).program_completions).toBe(1)
     expect(db.certificates).toEqual([])
     expect(db.notifications[0].body).toBe('You finished Digital skills.')
   })
 
   it('people who have left are not looked at, and a fault in reading records nothing', async () => {
-    finishLessons()
+    finishCourse()
     db.cohort_members = [place(1, PUPIL, { status: 'removed' })]
     expect((await night()).program_completions).toBe(0)
     db.cohort_members = [place(1)]
-    for (const table of ['user_progress', 'program_courses', 'lessons', 'cohort_members']) {
+    for (const table of ['user_progress', 'quizzes', 'quiz_attempts', 'program_courses', 'lessons', 'cohort_members']) {
       broken = new Set([table])
       expect([table, (await night()).program_completions_failed]).toEqual([table, 1])
     }
@@ -332,14 +434,27 @@ describe('the learner’s own programs', () => {
 
   it('say what the school’s report says', async () => {
     db.cohort_members = [{ id: id(1), cohort_id: COHORT, user_id: PUPIL, status: 'active', joined_at: '2026-10-01' }]
-    db.user_progress = [done(LESSONS[0])]
+    db.user_progress = [done(LESSONS[2])]
     expect(await mine()).toMatchObject([{ progress: 33, finished: false, completed_courses: 0, total_courses: 1 }])
-    finishLessons()
+    finishCourse()
+    // A quiz added since is work that is left.
+    db.quizzes.push(quiz(4, LESSONS[2], 70))
+    expect(await mine()).toMatchObject([{ progress: 67, finished: false, completed_courses: 0 }])
+    db.quizzes.pop()
     const [program] = await mine()
     expect(program).toMatchObject({ progress: 100, finished: true, completed_courses: 1, total_courses: 1 })
     expect(program.courses.map((one) => one!.progress)).toEqual([100, 0])
     broken = new Set(['user_progress'])
     await expect(mine()).rejects.toThrow()
+  })
+
+  it('stay finished once recorded, whatever is added to the program', async () => {
+    db.cohort_members = [{ id: id(1), cohort_id: COHORT, user_id: PUPIL, status: 'active', joined_at: '2026-10-01', completed_at: '2026-12-01' }]
+    finishCourse()
+    db.program_courses[1].is_required = true
+    const [program] = await mine()
+    expect(program).toMatchObject({ progress: 100, finished: true, completed_courses: 1, total_courses: 1 })
+    expect(program.courses.map((one) => one!.completed)).toEqual([true, false])
   })
 })
 

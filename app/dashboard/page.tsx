@@ -149,7 +149,7 @@ function MyCohorts({ cohorts }: { cohorts: any[] }) {
               <div className="mb-3">
                 <div className="flex items-center justify-between text-xs mb-2">
                   <span className="text-gray-500">
-                    {item.completed_courses}/{item.total_courses} courses
+                    {item.total_courses > 0 && `${item.completed_courses}/${item.total_courses} courses`}
                   </span>
                   <span className="text-gray-600 font-medium tabular-nums">{item.progress}%</span>
                 </div>

@@ -1,12 +1,15 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { memberKey, neededCourses, programProgress, type ProgramCourse, type ProgramProgress } from '@/lib/cohorts/program-progress'
+import { leftToDo, memberKey, neededCourses, programProgress, type ProgramCourse, type ProgramProgress } from '@/lib/cohorts/program-progress'
+import { readBestPasses } from '@/lib/quizzes/passes.server'
+import { getQuizLessonIds } from '@/lib/quizzes/sanitize'
 import { inBatches, readAllIn } from '@/lib/read-all'
 
 /**
  * How far each cohort member is through their cohort's program, and who has
  * finished it, by the rule in program-progress.ts.
  *
- * It is worked out from the lessons people completed (`user_progress`). Two
+ * It is worked out from the lessons people completed (`user_progress`) and the
+ * quizzes they passed. Two
  * columns look like the answer and are not: nothing writes
  * `cohort_members.progress_pct`, and `course_enrollments.progress_percentage`
  * is written by the learner's own browser, so it can be missing or out of date.
@@ -33,26 +36,38 @@ export async function readProgramCourses(programIds: string[]): Promise<Map<stri
   return programs
 }
 
-/** The lessons each of these people completed in these courses. Throws when it cannot be read. */
-export async function readCompletedLessons(userIds: string[], courseIds: string[]): Promise<Map<string, Set<string>>> {
-  const completed = new Map<string, Set<string>>()
-  const answers = await Promise.all(
-    inBatches(courseIds).map((courses) =>
-      readAllIn(userIds, (users) =>
-        supabaseAdmin
-          .from('user_progress')
-          .select('id, user_id, lesson_id')
-          .in('user_id', users)
-          .in('course_id', courses)
-          .not('completed_at', 'is', null)
+/** The lessons of these courses each of these people has nothing left to do in. Throws when it cannot be read. */
+export async function readFinishedLessons(userIds: string[], courses: ProgramCourse[]): Promise<Map<string, Set<string>>> {
+  const lessonIds = [...new Set(courses.flatMap((course) => course.lessons))]
+  const [answers, quizLessonIds] = await Promise.all([
+    Promise.all(
+      inBatches(courses.map((course) => course.id)).map((batch) =>
+        readAllIn(userIds, (users) =>
+          supabaseAdmin
+            .from('user_progress')
+            .select('id, user_id, lesson_id')
+            .in('user_id', users)
+            .in('course_id', batch)
+            .not('completed_at', 'is', null)
+        )
       )
-    )
-  )
+    ),
+    getQuizLessonIds(lessonIds),
+  ])
+  const passes = await readBestPasses(userIds, quizLessonIds)
+
+  const completed = new Map<string, Set<string>>()
   for (const { user_id, lesson_id } of answers.flat()) {
     const lessons = completed.get(user_id) ?? new Set<string>()
     completed.set(user_id, lessons.add(lesson_id))
   }
-  return completed
+  const withQuiz = new Set(quizLessonIds)
+  return new Map(
+    [...completed].map(([userId, lessons]) => {
+      const left = leftToDo([...lessons], lessons, withQuiz, passes.get(userId) ?? new Map())
+      return [userId, new Set([...lessons].filter((id) => !left.quizzes.includes(id)))]
+    })
+  )
 }
 
 export interface CohortProgress {
@@ -69,16 +84,16 @@ export async function readCohortProgress(
 ): Promise<CohortProgress> {
   const programs = await readProgramCourses(cohorts.map((c) => c.program_id).filter((id): id is string => !!id))
   const coursesOf = new Map(cohorts.map((c) => [c.id, (c.program_id && programs.get(c.program_id)) || []]))
-  const completed = await readCompletedLessons(
+  const finished = await readFinishedLessons(
     members.map((m) => m.user_id).filter((id): id is string => !!id),
-    [...coursesOf.values()].flat().map((course) => course.id)
+    [...coursesOf.values()].flat()
   )
   const nothing = new Set<string>()
   return {
     members: new Map(
       members.map((m) => [
         memberKey(m.cohort_id, m.user_id),
-        programProgress(coursesOf.get(m.cohort_id) ?? [], completed.get(m.user_id ?? '') ?? nothing),
+        programProgress(coursesOf.get(m.cohort_id) ?? [], finished.get(m.user_id ?? '') ?? nothing),
       ])
     ),
     cannotFinish: new Set(cohorts.filter((c) => neededCourses(coursesOf.get(c.id)!).length === 0).map((c) => c.id)),

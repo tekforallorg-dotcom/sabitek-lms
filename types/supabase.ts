@@ -778,6 +778,7 @@ export type Database = {
           cohort_id: string
           completed_at: string | null
           completion_certificate_id: string | null
+          completion_emailed_at: string | null
           courses_completed: number | null
           created_at: string | null
           id: string
@@ -806,6 +807,7 @@ export type Database = {
           cohort_id: string
           completed_at?: string | null
           completion_certificate_id?: string | null
+          completion_emailed_at?: string | null
           courses_completed?: number | null
           created_at?: string | null
           id?: string
@@ -834,6 +836,7 @@ export type Database = {
           cohort_id?: string
           completed_at?: string | null
           completion_certificate_id?: string | null
+          completion_emailed_at?: string | null
           courses_completed?: number | null
           created_at?: string | null
           id?: string

@@ -111,7 +111,9 @@ export interface AdminCertificateListItem {
   user_id: string
   user_name: string
   user_email: string
-  course_id: string
+  kind: string
+  course_id: string | null
+  /** The program's name, for a program certificate. */
   course_title: string
   issued_at: string
   revoked_at: string | null

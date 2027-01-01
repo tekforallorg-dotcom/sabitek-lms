@@ -432,6 +432,26 @@ describe('work that is not saved yet', () => {
     expect(box.querySelector('textarea')!.value).toBe('my note')
   })
 
+  it('a line taken out of the notes stays out after a reload, and a change made elsewhere is kept with theirs', async () => {
+    const was = { id: 1, content: 'one\ntwo', updated_at: 'v1' }
+    lessonAnswer = async () => Response.json(payload({ notes: was }))
+    await draw()
+    await write('one')
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('one')
+    expect(box.textContent).not.toContain('We kept both')
+
+    lessonAnswer = async () => Response.json(payload({ notes: { ...was, content: 'three', updated_at: 'v2' } }))
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('three\n\none')
+    expect(box.textContent).toContain('We kept both')
+    // Tidied from there: reloading again changes nothing.
+    await write('three')
+    await write('three and one')
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('three and one')
+  })
+
   it('another pupil sees none of it', async () => {
     await start()
     await choose(0, 1)

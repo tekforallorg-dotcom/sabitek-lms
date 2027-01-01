@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { sendStreakReminderEmail, sendCohortReminderEmail } from '@/lib/email'
-import { recordFinishedPrograms } from '@/lib/cohorts/completions.server'
+import { emailFinishedPrograms, recordFinishedPrograms } from '@/lib/cohorts/completions.server'
 import { isClassEmail } from '@/lib/class-accounts'
 import { collectStreakRecipients } from '@/lib/nudge-recipients'
 
@@ -34,11 +34,22 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // Certificates first. This used to run only on a day the streaks below could not be read.
+  // Each has its own limit, and nothing here waits for an email before the
+  // reminders have had their turn.
   const programs = await recordFinishedPrograms()
-  const program_completions = programs.completed
-  const program_completions_failed = programs.failed
+  const reminders = await remindOfStreaks()
+  const emails = await emailFinishedPrograms()
+  return NextResponse.json({
+    ...reminders,
+    program_completions: programs.completed,
+    program_completions_failed: programs.failed,
+    program_completions_reached_everybody: programs.reached_everybody,
+    program_emails_sent: emails.sent,
+    program_emails_failed: emails.failed,
+  })
+}
 
+async function remindOfStreaks(): Promise<Record<string, number>> {
   try {
     const now = new Date()
     const yesterday = lagosDate(new Date(now.getTime() - 24 * 60 * 60 * 1000))
@@ -123,7 +134,7 @@ export async function GET(request: NextRequest) {
       console.error('cohort reminders failed:', e)
     }
 
-      return NextResponse.json({ checked: 0, sent: 0, failed: 0 , cohort_reminded: cohortReminded, program_completions, program_completions_failed })
+      return { checked: 0, sent: 0, failed: 0, cohort_reminded: cohortReminded }
     }
 
     let sent = 0
@@ -151,10 +162,10 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ checked: recipients.length, sent, failed, program_completions, program_completions_failed })
+    return { checked: recipients.length, sent, failed }
   } catch (error) {
     // Never surface a 500 for partial failures; report what we can.
     console.error('nudges: unexpected error:', error)
-    return NextResponse.json({ checked: 0, sent: 0, failed: 0, program_completions, program_completions_failed })
+    return { checked: 0, sent: 0, failed: 0 }
   }
 }
