@@ -119,10 +119,11 @@ async function takeTurns(people, browser, turns) {
       await run(`window.next.router.push('/courses')`)
       await until(`location.pathname === '/courses'`)
       await run(`window.next.router.push('/admin')`)
-      await until(`location.pathname === '/dashboard' && !document.querySelector('.sabi-loader-head')`, 15000)
+      // Where the site sends a closed account from any page, and not to a page of theirs first.
+      await until(`location.pathname === '/auth/login' && !document.querySelector('.sabi-loader-head')`, 15000)
       const where = await run('location.pathname')
-      console.log(`${where === '/dashboard' ? 'ok   ' : 'WRONG'} suspended while signed in: ${where}`)
-      if (where !== '/dashboard') problems.push(`suspended while signed in: ${where}`)
+      console.log(`${where === '/auth/login' ? 'ok   ' : 'WRONG'} suspended while signed in: ${where}`)
+      if (where !== '/auth/login') problems.push(`suspended while signed in: ${where}`)
       break
     }
     await run(`[...document.querySelectorAll('header button')].filter((b) => b.offsetParent).at(-1)?.click()`)

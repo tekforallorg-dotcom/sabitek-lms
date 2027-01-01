@@ -11,6 +11,9 @@
  */
 
 const SENT = 'sabitek-sent'
+/** Where somebody whose account was closed is told so: the same place the server sends them (middleware.ts). */
+export const CLOSED_PAGE = '/auth/login?closed=1'
+
 /** Sent to one place more than twice in this time, without getting in anywhere: the site disagrees with itself. */
 const LATELY_MS = 120_000
 const AT_MOST = 2

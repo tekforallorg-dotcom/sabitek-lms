@@ -23,6 +23,8 @@ interface AuthReturn {
   menuHeardAt: number | null
   /** In which role and organisation they are here, as the server last confirmed it. undefined: not known, or in doubt. */
   confirmedPlace: PagePlace | null | undefined
+  /** Suspended or closed since they signed in. */
+  accountClosed: boolean
   /** Best guess, for menus: shown at once from the last visit. */
   homeRoute: string | null
   /** The server's answer for this page load. Redirect on this one, not on homeRoute. */
@@ -70,6 +72,7 @@ async function fetchRoute(accessToken: string): Promise<ResolvedRoute | null> {
       institutionName: payload.institution_name ?? null,
       menu: payload.menu ?? null,
       place: payload.place ?? null,
+      closed: payload.closed === true,
     }
   } catch (err) {
     console.error('Error resolving post-login route:', err)
@@ -143,9 +146,9 @@ export const verifyHomeRoute = () => authStore.verifyRoute()
 export const reconfirmHomeRoute = () => authStore.reconfirmRoute()
 
 /** What the server has confirmed by now about the person who is here. Read at the moment it is needed, not as a page was drawn. */
-export function confirmedNow(): { userId: string | null; route: string | null; place: PagePlace | null | undefined; newPage: boolean } {
-  const { user, confirmedHomeRoute, confirmedPlace, confirmedMenu } = authStore.getSnapshot()
-  return { userId: user?.id ?? null, route: confirmedHomeRoute, place: confirmedPlace, newPage: !!confirmedMenu }
+export function confirmedNow(): { userId: string | null; route: string | null; place: PagePlace | null | undefined; newPage: boolean; closed: boolean } {
+  const { user, confirmedHomeRoute, confirmedPlace, confirmedMenu, accountClosed } = authStore.getSnapshot()
+  return { userId: user?.id ?? null, route: confirmedHomeRoute, place: confirmedPlace, newPage: !!confirmedMenu, closed: accountClosed }
 }
 
 /** For the organisation guard: what the server just told it about the person who is here. */
@@ -276,6 +279,7 @@ export function useAuth(): AuthReturn {
     confirmedMenu: auth.confirmedMenu,
     menuHeardAt: auth.menuHeardAt,
     confirmedPlace: auth.confirmedPlace,
+    accountClosed: auth.accountClosed,
     homeRoute: auth.homeRoute,
     confirmedHomeRoute: auth.confirmedHomeRoute,
     refresh: authStore.refresh,

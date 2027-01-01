@@ -59,6 +59,8 @@ export interface ResolvedRoute {
   menu?: MenuItem[] | null
   /** In which role, and in which organisation. None: on no team, and no new page as a learner. Never remembered. */
   place?: PagePlace | null
+  /** The account was closed since they signed in. Never remembered. */
+  closed?: boolean
   displayRole: string | null
   institutionName: string | null
 }
@@ -78,6 +80,8 @@ export interface AuthSnapshot {
    * and nobody can say which was first; it is then asked for again.
    */
   confirmedPlace: PagePlace | null | undefined
+  /** The server says their account is closed: they are nobody here, and the guards see them out. */
+  accountClosed: boolean
   user: User | null
   userProfile: UserProfile | null
   loading: boolean
@@ -144,6 +148,9 @@ const VERIFY_AFTER_MS = 5_000
 const PROFILE_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
 const retryDelay = (attempt: number) => PROFILE_RETRY_MS[Math.min(attempt, PROFILE_RETRY_MS.length - 1)]
 
+/** A question out for longer than this is taken for lost: the next one goes out beside it. */
+const STALLED_MS = 30_000
+
 /** With no profile yet, a guard may ask again this soon. */
 const MISSING_PROFILE_RETRY_MS = 3_000
 
@@ -157,6 +164,7 @@ const INITIAL: AuthSnapshot = {
   confirmedMenu: undefined,
   menuHeardAt: null,
   confirmedPlace: undefined,
+  accountClosed: false,
   homeRoute: null,
   confirmedHomeRoute: null,
 }
@@ -171,6 +179,7 @@ const SIGNED_OUT: AuthSnapshot = {
   confirmedMenu: undefined,
   menuHeardAt: null,
   confirmedPlace: undefined,
+  accountClosed: false,
   homeRoute: DEFAULT_HOME_ROUTE,
   confirmedHomeRoute: DEFAULT_HOME_ROUTE,
 }
@@ -196,7 +205,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
   let started = false
   let inflight: { userId: string; generation: number; promise: Promise<string | null> } | null = null
   // A background re-check of the home route (see ask()).
-  let asking: { generation: number; promise: Promise<string | null> } | null = null
+  let asking: { generation: number; at: number; promise: Promise<string | null> } | null = null
   // True while `confirmedHomeRoute` is only a fallback: the last lookup for
   // this person failed. A fallback is never trusted for a redirect and is
   // re-asked soon, so one dropped request cannot leave someone in the wrong
@@ -215,6 +224,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
   let identity: string | null = null
   // Numbers every home-route request, so only the newest answer is applied.
   let routeSeq = 0
+  // The newest of them that was answered. One that was overtaken says nothing any more.
+  let answeredSeq = 0
   // The order in which questions went out and answers about the person's role
   // came in: an answer to a question from before the last answer may be older.
   let moment = 0
@@ -261,7 +272,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
     }
   }
 
-  function remember(userId: string, { place: _, ...resolved }: ResolvedRoute) {
+  function remember(userId: string, { place: _place, closed: _closed, ...resolved }: ResolvedRoute) {
     try {
       storage()?.setItem(cacheKey(userId), JSON.stringify({ ...resolved, at: now() }))
     } catch {
@@ -337,7 +348,8 @@ export function createAuthStore(deps: AuthStoreDeps) {
     return undefined
   }
 
-  function applyRoute(userId: string, resolved: ResolvedRoute, askedAt: number) {
+  function applyRoute(userId: string, resolved: ResolvedRoute, askedAt: number, seq: number) {
+    answeredSeq = seq
     needsAnswer = false
     remember(userId, resolved)
     set({
@@ -349,6 +361,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       confirmedMenu: resolved.menu ?? null,
       menuHeardAt: now(),
       confirmedPlace: placeAfter(resolved.place ?? null, askedAt),
+      accountClosed: resolved.closed === true,
     })
   }
 
@@ -426,6 +439,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
               confirmedMenu: undefined,
               menuHeardAt: null,
               confirmedPlace: undefined,
+              accountClosed: false,
               homeRoute: null,
               confirmedHomeRoute: null,
             }
@@ -442,7 +456,7 @@ export function createAuthStore(deps: AuthStoreDeps) {
       })
 
       // Both at once: neither needs the other's answer.
-      routeSeq += 1
+      const seq = (routeSeq += 1)
       lastAskAt = now()
       const askedAt = ++moment
       const routeRequest = deps.fetchRoute(accessToken).catch(() => null)
@@ -460,9 +474,11 @@ export function createAuthStore(deps: AuthStoreDeps) {
       if (!stillCurrent()) return null
 
       if (resolved && isHomeRoute(resolved.route)) {
+        // A question from after this one was answered meanwhile.
+        if (seq < answeredSeq) return state.confirmedHomeRoute
         // Only an answer counts as a confirmation.
         confirmedAt = now()
-        applyRoute(user.id, resolved, askedAt)
+        applyRoute(user.id, resolved, askedAt, seq)
         return resolved.route
       }
 
@@ -515,8 +531,9 @@ export function createAuthStore(deps: AuthStoreDeps) {
    * meanwhile. Callers share one request; only the newest request's answer is
    * applied, so an old answer never replaces a newer one.
    */
-  function ask(): Promise<string | null> {
-    if (asking && asking.generation === generation) return asking.promise
+  function ask(anew = false): Promise<string | null> {
+    // One that has hung is not waited behind (a dropped connection): see STALLED_MS.
+    if (!anew && asking && asking.generation === generation && now() - asking.at < STALLED_MS) return asking.promise
     if (!state.user) return Promise.resolve(null)
 
     const userId = state.user.id
@@ -548,11 +565,11 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
       // Only an answer counts as a confirmation; a failed check does not.
       confirmedAt = now()
-      applyRoute(userId, resolved, askedAt)
+      applyRoute(userId, resolved, askedAt, seq)
       return resolved.route
     })()
 
-    asking = { generation: startedIn, promise: run }
+    asking = { generation: startedIn, at: lastAskAt, promise: run }
     const clear = () => {
       if (asking?.promise === run) asking = null
     }
@@ -593,16 +610,12 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
   /**
    * Ask the server again whoever this person is now, however recent the last
-   * answer: something else it said does not agree with that one. Resolves to
-   * null when it could not answer, or when somebody else is here by then.
+   * answer: something else it said does not agree with that one. Always a
+   * question of its own: one on its way may be as old as the one in doubt, or
+   * may never be answered. Resolves to null when it could not answer, or when
+   * somebody else is here by then. Whoever waits for it sets the limit.
    */
-  async function reconfirmRoute(): Promise<string | null> {
-    const load = currentLoad()
-    if (load) await load.promise.catch(() => null)
-    // An answer on its way may be as old as the one in doubt.
-    if (asking && asking.generation === generation) await asking.promise.catch(() => null)
-    return ask()
-  }
+  const reconfirmRoute = (): Promise<string | null> => ask(true)
 
   function signedOut() {
     generation += 1

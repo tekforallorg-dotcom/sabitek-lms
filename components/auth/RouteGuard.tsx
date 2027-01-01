@@ -4,7 +4,7 @@ import { useRouter, usePathname } from 'next/navigation'
 import { confirmPlace, useAuth, revalidateHomeRoute, verifyHomeRoute } from '@/hooks/useAuth'
 import { supabase } from '@/lib/supabase'
 import GuardWait from '@/components/auth/GuardWait'
-import { arrived, sendHome } from '@/lib/enter'
+import { arrived, CLOSED_PAGE, sendHome } from '@/lib/enter'
 import { isPlatformAdmin } from '@/lib/route-access'
 import { fetchMyMembership } from '@/lib/my-membership'
 import { STAFF_HOME, staffMayOpen, type StaffRole } from '@/lib/permissions'
@@ -40,7 +40,7 @@ export default function RouteGuard({
   // never the one remembered from an earlier visit: a remembered route can be
   // out of date (a role given or taken away) and would bounce the person
   // between areas.
-  const { user, userProfile, loading, confirmedHomeRoute: homeRoute } = useAuth()
+  const { user, userProfile, loading, accountClosed, confirmedHomeRoute: homeRoute } = useAuth()
   const [membershipState, setMembershipState] = useState<'idle' | 'checking' | 'member' | 'not_member'>('idle')
 
   // What they do at the school; null for a platform admin, or when it could not be read.
@@ -117,8 +117,13 @@ export default function RouteGuard({
     [stay]
   )
 
+  // Closed while the page was open: what was on it goes, and so do they.
   useEffect(() => {
-    if (loading) return
+    if (accountClosed && user && !sendHome(CLOSED_PAGE)) setStuckFor(user.id)
+  }, [accountClosed, user])
+
+  useEffect(() => {
+    if (loading || accountClosed) return
 
     if (!user) {
       router.replace('/auth/login')
@@ -206,7 +211,7 @@ export default function RouteGuard({
       default:
         break
     }
-  }, [loading, user, userProfile, require, pathname, membershipState, homeRoute, router, leaveUnlessHomeIs])
+  }, [loading, user, userProfile, require, pathname, membershipState, homeRoute, router, leaveUnlessHomeIs, accountClosed])
 
   // A page of the school that is not part of their work: on to where theirs starts.
   const elsewhere =
@@ -219,8 +224,8 @@ export default function RouteGuard({
       : null
   const person = user?.id
   useEffect(() => {
-    if (elsewhere && person && !sendHome(elsewhere)) setStuckFor(person)
-  }, [elsewhere, person])
+    if (elsewhere && person && !accountClosed && !sendHome(elsewhere)) setStuckFor(person)
+  }, [elsewhere, person, accountClosed])
 
   const resolvingRole = require !== 'auth' && !userProfile
   const resolvingHome =
@@ -245,7 +250,7 @@ export default function RouteGuard({
         userProfile?.role !== 'instructor' &&
         !isPlatformAdmin(userProfile)))
 
-  const waiting = loading || !user || resolvingRole || resolvingHome || resolvingMembership || leaving || elsewhere !== null
+  const waiting = loading || !user || accountClosed || resolvingRole || resolvingHome || resolvingMembership || leaving || elsewhere !== null
   useEffect(() => {
     if (!waiting) arrived()
   }, [waiting])

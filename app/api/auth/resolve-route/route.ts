@@ -51,9 +51,12 @@ export async function GET(request: NextRequest) {
     // The same school as on the school's own pages.
     const school = facts.isSuperAdmin ? null : mostResponsible(places.data ?? [])
     const route = homeOf(facts)
+    // Closed while they were signed in. Where they would belong is answered as ever; that
+    // they are nobody here now is said beside it, and the guards see them out.
+    const closed = facts.closed === true
     // Their own menu, where the new pages are on. null: the menu everybody knows.
-    const atSchool = school ? await menuFor(school.role, school.institution) : null
-    const learning = !school && route === '/dashboard' ? await menuForLearner(user.id) : null
+    const atSchool = school && !closed ? await menuFor(school.role, school.institution) : null
+    const learning = !school && !closed && route === '/dashboard' ? await menuForLearner(user.id) : null
     return apiSuccess({
       route,
       display_role: facts.isSuperAdmin
@@ -62,7 +65,8 @@ export async function GET(request: NextRequest) {
       institution_name: school?.institution.name ?? null,
       menu: atSchool ?? learning?.menu ?? null,
       // In which role and organisation, by the rule of my-membership: what /api/home answers is held against it (adaptive/belongs.ts).
-      place: school
+      closed,
+      place: closed ? null : school
         ? { role: school.role, organisation: school.institution.id }
         : learning && { role: 'learner', organisation: learning.organisation },
     })

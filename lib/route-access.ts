@@ -32,6 +32,8 @@ export interface AreaFacts {
   role: string | null
   /** Roles of the user's ACTIVE institution memberships. */
   membershipRoles: string[]
+  /** The account was suspended, deactivated or deleted: the same rule as lib/account-gate.ts. Says nothing about where they belong. */
+  closed?: boolean
 }
 
 function isUnder(pathname: string, prefix: string): boolean {
