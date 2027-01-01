@@ -28,6 +28,8 @@ vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'made-up')
 type Handler = (request: NextRequest) => Promise<Response>
 /** Something that happens in the database just before a request is answered. */
 let whenAsked: ((table: string, url: URL) => void) | null = null
+/** What is answered in place of what the database says. */
+let instead: ((table: string, body: unknown) => unknown) | null = null
 let home: Handler
 let list: Handler
 let questions: Handler
@@ -46,7 +48,7 @@ beforeAll(async () => {
     else reads.push(`${table} ${url.searchParams.get('select') ?? ''}`)
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     const reply = answer(db, { method, url, headers, body })
-    return new Response(method === 'HEAD' || reply.status === 204 ? null : JSON.stringify(reply.body), {
+    return new Response(method === 'HEAD' || reply.status === 204 ? null : JSON.stringify(instead ? instead(table, reply.body) : reply.body), {
       status: reply.status,
       headers: { 'Content-Type': 'application/json', ...reply.headers },
     })
@@ -293,6 +295,24 @@ describe('GET /api/instructor/courses', () => {
       broken = 'lesson_questions'
       expect(((await ask(list, people.questions.id)).body as CourseList).questions).toBeNull()
     }))
+})
+
+describe('a count that is missing from an answer', () => {
+  it('is "not known" for the lessons and the learners of a course, and never 0', async () => {
+    for (const [missing, known] of [['lessons', 'learners'], ['course_enrollments', 'lessons']] as const) {
+      for (const nothing of [[], null, [{}]]) {
+        instead = (table, body) => (table === 'courses' && Array.isArray(body) ? body.map((row) => ({ ...row, [missing]: nothing })) : body)
+        try {
+          const { courses, setup } = (await ask(list, people.class45.id)).body as CourseList
+          expect(courses.map((course) => course[missing === 'lessons' ? 'lessons' : 'learners'])).toEqual([null, null, null, null])
+          expect(courses.every((course) => typeof course[known] === 'number')).toBe(true)
+          expect(setup).toBeNull()
+        } finally {
+          instead = null
+        }
+      }
+    }
+  })
 })
 
 describe('the getting-started steps', () => {

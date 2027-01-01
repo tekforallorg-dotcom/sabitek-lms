@@ -6,11 +6,13 @@ import { Block, Empty, mainButton, plainLink, Title } from '@/adaptive/ui/parts'
 import ConnectionProblem from '@/components/ui/ConnectionProblem'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
-import { fetchResults, RequestError, sendMessage, useHome } from '@/lib/instructor-home/client'
-import { onDate } from '@/lib/instructor-home/dates'
-import { chancesFinding, ENOUGH, finishers, lessonFinding, questionFinding, quizToOpen, standing } from '@/lib/instructor-home/results'
+import { asksFirst, LONGEST_MESSAGE, tells, type Reach } from '@/lib/instructor-home/announce'
+import { fetchReach, fetchResults, homeStore, keepFresh, RequestError, sendMessage, useHome, type HomeSnapshot } from '@/lib/instructor-home/client'
+import { onDate, plainDate } from '@/lib/instructor-home/dates'
+import { chancesFinding, ENOUGH, finishers, joining, lessonFinding, questionFinding, quizToOpen, standing } from '@/lib/instructor-home/results'
 import { sortByName } from '@/lib/instructor-home/states'
 import type { CourseResults, HomeLearner, QuizResult } from '@/lib/instructor-home/types'
+import Fold from './Fold'
 import { Register, strip, type Show } from './Pupils'
 
 /** How one course is going. */
@@ -20,30 +22,60 @@ export default function Results({ slug }: { slug: string }) {
   return <ResultsOf key={`${user?.id} ${slug}`} slug={slug} />
 }
 
-type State = { kind: 'loading' } | { kind: 'failed' } | { kind: 'none' } | { kind: 'ready'; results: CourseResults }
+type Courses = HomeSnapshot['courses']
+type State =
+  | { kind: 'loading' }
+  | { kind: 'failed' }
+  | { kind: 'none' }
+  /** With what the store knew when they were read: see `outdated`. */
+  | { kind: 'ready'; results: CourseResults; refusals: number; courses: Courses }
+
+/**
+ * The names here are a copy. Once the store has heard a "no" since they were
+ * read, or has a newer list of their courses without this one, the copy is not
+ * shown any more, and the server is asked again whether it may be.
+ */
+const outdated = (state: State, refusals: number, courses: Courses) =>
+  state.kind === 'ready' &&
+  (state.refusals !== refusals ||
+    (courses !== state.courses && !!courses && !courses.some((course) => course.id === state.results.course.id)))
 
 function ResultsOf({ slug }: { slug: string }) {
-  const { listStatus } = useHome()
+  const { listStatus, refusals, courses } = useHome()
   const [state, setState] = useState<State>({ kind: 'loading' })
-  const here = useRef(true)
+  // Goes up with every request, and when the page is left: only the last one's answer is used.
+  const turn = useRef(0)
   const load = useCallback(async () => {
+    const mine = ++turn.current
     let next: State
+    // As it was when this was asked for: a "no" that comes before the answer counts against it.
+    const { refusals, courses } = homeStore.getSnapshot()
     try {
-      next = { kind: 'ready', results: await fetchResults(slug) }
+      next = { kind: 'ready', results: await fetchResults(slug), refusals, courses }
     } catch (error) {
       // "Not yours" and "not there" are the server's own words. Anything else is a fault.
       const said = error instanceof RequestError && (error.refusal === 'course' || error.status === 404)
       next = { kind: said ? 'none' : 'failed' }
     }
-    if (here.current) setState(next)
+    if (mine === turn.current) setState(next)
   }, [slug])
   useEffect(() => {
-    here.current = true
+    const turns = turn
     load()
     return () => {
-      here.current = false
+      turns.current++
     }
   }, [load])
+
+  // Their courses are looked at again every few minutes, and on coming back, as on Home.
+  useEffect(() => {
+    if (!homeStore.getSnapshot().courses) homeStore.reload('list')
+    return keepFresh()
+  }, [])
+  const old = outdated(state, refusals, courses)
+  useEffect(() => {
+    if (old) load()
+  }, [old, refusals, courses, load])
 
   const retry = () => {
     setState({ kind: 'loading' })
@@ -63,7 +95,7 @@ function ResultsOf({ slug }: { slug: string }) {
       </Page>
     )
   }
-  if (state.kind === 'loading') return <SabiPageLoader text="Opening the results..." />
+  if (state.kind === 'loading' || old) return <SabiPageLoader text="Opening the results..." />
   if (state.kind === 'failed') return <ConnectionProblem title="We could not open the results." onRetry={retry} />
   return <Ready results={state.results} />
 }
@@ -110,9 +142,10 @@ function Ready({ results }: { results: CourseResults }) {
                 return at ? `Last finished a lesson ${onDate(at)}` : null
               }}
             />
+            <Joining {...results} />
           </section>
         )}
-        {learners.length > 0 && <Message courseId={course.id} learners={learners.length} words={words} />}
+        {learners.length > 0 && <Message courseId={course.id} words={words} />}
       </div>
     </Page>
   )
@@ -161,28 +194,53 @@ const Says = ({ children }: { children: string }) => (
 
 const NAMES = 20
 
+/** When people joined: a sentence, and a small bar for each of twelve weeks. */
+function Joining({ learners, words }: CourseResults) {
+  const found = joining({ learners, words })
+  if (!found) return null
+  const most = Math.max(1, ...found.weeks.map((week) => week.n))
+  return (
+    <Fold quiet title="When they joined" className="mt-6 rounded-xl border border-gray-200 bg-white">
+      <div className="border-t border-gray-200 px-5 py-6 sm:px-8">
+        <Says>{found.says}</Says>
+        <p className="mb-6 mt-2 text-base text-gray-600">New {words.many} in each week, by the day it began.</p>
+        <ul className="space-y-1">
+          {found.weeks.map(({ from, n }) => (
+            <li key={from} className="grid grid-cols-[6rem_minmax(0,1fr)_2rem] items-center gap-3 text-base text-gray-600">
+              <span>{plainDate(from)}</span>
+              <span aria-hidden="true" className="h-2 rounded-full bg-gray-100">
+                <span className="block h-full rounded-full bg-gray-400" style={{ width: `${(100 * n) / most}%` }} />
+              </span>
+              <span className="text-right font-medium text-gray-900">{n}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Fold>
+  )
+}
+
 /** A fold with the names a figure is made of. */
-function Who({ title, people, children }: { title: string; people: HomeLearner[]; children?: React.ReactNode }) {
+function Who({ title, people, children }: { title: (n: number) => string; people: HomeLearner[]; children?: React.ReactNode }) {
   const [all, setAll] = useState(false)
   const inOrder = sortByName(people)
   if (people.length === 0) return null
   return (
-    <details className="border-t border-gray-200">
-      <summary className="flex min-h-12 cursor-pointer items-center px-5 text-base font-medium text-red-600 underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-600 sm:px-8 [&::-webkit-details-marker]:hidden">
-        {title}
-      </summary>
+    <Fold className="border-t border-gray-200" title={title(people.length)}>
       <div className="px-5 pb-5 sm:px-8">
         <ul className="grid gap-x-6 gap-y-2 text-base text-gray-900 sm:grid-cols-2">
           {(all ? inOrder : inOrder.slice(0, NAMES)).map((person) => <li key={person.id} className="min-w-0 break-words">{person.name}</li>)}
         </ul>
-        {people.length > NAMES && (
-          <button type="button" className={`${plainLink} mt-2 min-h-12`} aria-expanded={all} onClick={() => setAll(!all)}>
-            {all ? 'Show fewer' : `Show all ${people.length}`}
-          </button>
-        )}
-        {children}
+        <div className="mt-2 flex flex-wrap gap-x-6">
+          {people.length > NAMES && (
+            <button type="button" className={`${plainLink} min-h-12`} aria-expanded={all} onClick={() => setAll(!all)}>
+              {all ? 'Show fewer' : `Show all ${people.length}`}
+            </button>
+          )}
+          {children}
+        </div>
       </div>
-    </details>
+    </Fold>
   )
 }
 
@@ -215,7 +273,7 @@ function Lessons({ lessons, learners, words }: CourseResults) {
           </button>
         </div>
       )}
-      {at !== null && <Who title={`See who has not finished lesson ${at + 1}`} people={learners.filter((learner) => learner.states[at] !== 'd')} />}
+      {at !== null && <Who title={(n) => `See the ${n} who ${n === 1 ? 'has' : 'have'} not finished lesson ${at + 1}`} people={learners.filter((learner) => learner.states[at] !== 'd')} />}
     </Block>
   )
 }
@@ -307,8 +365,8 @@ function Questions({ quiz, learners, words }: { quiz: QuizResult; learners: Home
         )}
       </div>
       {hardest && (
-        <Who title={`See who missed question ${hardest.number}`} people={learners.filter((learner) => missed.has(learner.id))}>
-          <Link href={`/instructor/lessons/${quiz.lesson.id}/quiz`} className={`${plainLink} mt-2 min-h-12`}>
+        <Who title={(n) => `See the ${n} who missed question ${hardest.number}`} people={learners.filter((learner) => missed.has(learner.id))}>
+          <Link href={`/instructor/lessons/${quiz.lesson.id}/quiz`} className={`${plainLink} min-h-12`}>
             Open this quiz
           </Link>
         </Who>
@@ -317,37 +375,48 @@ function Questions({ quiz, learners, words }: { quiz: QuizResult; learners: Home
   )
 }
 
-const LONGEST = 2000
-/** As app/api/instructor/announce has it. */
-const MOST_AT_ONCE = 500
-
-/** One message to everybody on the course, by email and in Sabitek. Asked once more before it goes. */
-function Message({ courseId, learners, words }: { courseId: string; learners: number; words: CourseResults['words'] }) {
+/** One message to everybody on the course, by email and in Sabitek. Asked once more, with the true number, before it goes. */
+function Message({ courseId, words }: { courseId: string; words: CourseResults['words'] }) {
   const [text, setText] = useState('')
-  const [step, setStep] = useState<'writing' | 'sure' | 'sending'>('writing')
+  const [step, setStep] = useState<'writing' | 'counting' | 'sure' | 'sending'>('writing')
+  const [reach, setReach] = useState<Reach | null>(null)
   const [told, setTold] = useState<{ good: boolean; says: string } | null>(null)
+  // The day this very message was first tried: sent again with it, it goes to nobody twice.
+  const day = useRef<string | null>(null)
   const ask = useRef<HTMLParagraphElement>(null)
-  const everybody = `${learners} ${learners === 1 ? words.one : words.many}`
 
   useEffect(() => {
     if (step === 'sure') ask.current?.focus()
   }, [step])
 
+  const count = async () => {
+    setTold(null)
+    setStep('counting')
+    try {
+      setReach(await fetchReach(courseId))
+      setStep('sure')
+    } catch {
+      setStep('writing')
+      setTold({ good: false, says: 'We could not count who would get it, so nothing was sent. Check your internet connection, then try again.' })
+    }
+  }
+
   const send = async () => {
     if (step === 'sending') return
     setStep('sending')
-    const result = await sendMessage(courseId, text.trim())
+    day.current ??= new Date().toISOString().slice(0, 10)
+    const result = await sendMessage(courseId, text.trim(), day.current)
     setStep('writing')
     if (result.kind === 'sent') {
+      const { says, good, again } = tells(result.delivery, words)
+      setTold({ says, good })
+      if (again) return
       setText('')
-      setTold({
-        good: result.failed === 0,
-        says: `Sent by email to ${result.sent}.${result.failed > 0 ? ` ${result.failed} could not be reached by email.` : ''}`,
-      })
+      day.current = null
     } else if (result.kind === 'not-sent') {
       setTold({ good: false, says: result.reason })
     } else {
-      setTold({ good: false, says: `We lost the connection while it was being sent. Some ${words.many} may have it already, so ask one of them before you send it again.` })
+      setTold({ good: false, says: 'We lost the connection while it was being sent. Send it again to be sure. Nobody gets it twice.' })
     }
   }
 
@@ -356,31 +425,31 @@ function Message({ courseId, learners, words }: { courseId: string; learners: nu
       <div className="px-5 py-6 sm:px-8">
         <label htmlFor="message-text" className="mb-3 block text-base text-gray-600">
           It goes to everybody on this course, by email and in Sabitek. Replies come to your email.
-          {learners > MOST_AT_ONCE && ` It reaches ${MOST_AT_ONCE} people at most.`}
         </label>
         <textarea
           id="message-text"
           rows={4}
-          maxLength={LONGEST}
+          maxLength={LONGEST_MESSAGE}
           value={text}
           readOnly={step !== 'writing'}
           onChange={(event) => {
             setText(event.target.value)
             setTold(null)
+            day.current = null
           }}
           className="w-full rounded-xl border border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
         />
-        {step === 'writing' ? (
+        {step === 'writing' || step === 'counting' ? (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-            <button type="button" className={mainButton} disabled={!text.trim()} onClick={() => setStep('sure')}>
-              Send message
+            <button type="button" className={mainButton} disabled={!text.trim() || step === 'counting'} onClick={count}>
+              {step === 'counting' ? 'One moment...' : 'Send message'}
             </button>
-            {text.length > LONGEST - 200 && <span className="text-base text-gray-600">{LONGEST - text.length} letters left</span>}
+            {text.length > LONGEST_MESSAGE - 200 && <span className="text-base text-gray-600">{LONGEST_MESSAGE - text.length} letters left</span>}
           </div>
         ) : (
           <div className="mt-3">
             <p ref={ask} tabIndex={-1} className="text-base font-medium text-gray-900 outline-none">
-              Send this to {everybody} now? It cannot be taken back.
+              {asksFirst(reach!, words, text.trim())}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2">
               <button type="button" className={mainButton} aria-disabled={step === 'sending'} onClick={send}>

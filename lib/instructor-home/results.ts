@@ -94,24 +94,49 @@ export const mostMissed = (questions: QuestionResult[]): QuestionResult[] =>
 
 /** What should be taught again? `rows` is empty when there is nothing to draw. */
 export function questionFinding(
-  { firstTries, questions, tried, changedAt }: QuizResult,
+  { usable, before, questions, changedAt }: QuizResult,
   words: Words
 ): { says: string; support: string; rows: QuestionResult[] } {
-  if (firstTries < ENOUGH) {
-    const since = tried > firstTries && changedAt
+  const since = before > 0 && changedAt ? onDate(changedAt) : null
+  // Nothing is said about any question, "nobody missed one" least of all, until each has enough answers that can be read.
+  if (usable < ENOUGH) {
     return {
       says: 'Not enough answers yet.',
       support: since
-        ? `This quiz was last changed ${onDate(changedAt)}, and the answers from before may be to other questions. It needs ${ENOUGH} ${words.many} who have tried it for the first time since then, and has ${firstTries}.`
-        : `It needs answers from ${ENOUGH} ${words.many}, and has ${firstTries}.`,
+        ? `This quiz was last changed ${since}, and the answers from before may be to other questions. It needs ${ENOUGH} ${words.many} who have tried it for the first time since then, and has ${usable}.`
+        : `It needs first tries from ${ENOUGH} ${words.many} that we can read, and has ${usable}.`,
       rows: [],
     }
   }
   const rows = mostMissed(questions)
-  const support = tried > firstTries && changedAt ? `Counted from first tries made since the quiz was last changed, ${onDate(changedAt)}.` : 'Counted from each first try.'
+  const support = since ? `Counted from first tries made since the quiz was last changed, ${since}.` : 'Counted from each first try.'
   if (rows.length === 0) return { says: 'Nobody missed a question on their first try.', support, rows }
   const [{ missed, answered, number }] = rows
   return { says: `${missed.length} of ${count(answered, words)} missed question ${number}.`, support, rows }
+}
+
+export const WEEKS = 12
+
+/**
+ * How many joined in each of the last twelve weeks, the week that ends today
+ * last. Null for fewer than five people, or when somebody's date is not known.
+ */
+export function joining(
+  { learners, words }: Pick<CourseResults, 'learners' | 'words'>,
+  now = Date.now()
+): { says: string; weeks: { from: string; n: number }[] } | null {
+  if (learners.length < ENOUGH || learners.some((learner) => !learner.joinedAt)) return null
+  const weeks = Array.from({ length: WEEKS }, (_, i) => ({ from: new Date(now - ((WEEKS - i) * 7 - 1) * DAY).toISOString(), n: 0 }))
+  for (const { joinedAt } of learners) {
+    const ago = Math.floor((now - Date.parse(joinedAt!)) / (7 * DAY))
+    if (ago < WEEKS) weeks[WEEKS - 1 - Math.max(0, ago)].n++
+  }
+  const sum = (from: number, to: number) => weeks.slice(from, to).reduce((all, { n }) => all + n, 0)
+  const [lately, earlier] = [sum(WEEKS - 4, WEEKS), sum(WEEKS - 8, WEEKS - 4)]
+  return {
+    says: `${lately === 0 ? `No ${words.many}` : count(lately, words)} joined in the last four weeks, and ${earlier === 0 ? 'none' : earlier} in the four weeks before.`,
+    weeks,
+  }
 }
 
 /** The quiz to open on: where most have tried and not passed, then where most have tried. */

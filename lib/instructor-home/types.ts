@@ -31,7 +31,8 @@ export interface HomeCourse {
   school: boolean
   /** The course's own picture, or null when it has none. */
   cover: string | null
-  lessons: number
+  /** Null when it could not be counted, as with the learners. */
+  lessons: number | null
   /** Null when it could not be counted. Never 0 for "unknown". */
   learners: number | null
 }
@@ -137,11 +138,13 @@ export interface QuizResult {
   passed: number
   /** When the quiz was last saved. */
   changedAt: string | null
+  /** Learners whose first try was before that: it may have been at other questions. */
+  before: number
   /**
-   * How many learners' first tries the questions are counted from: only those
-   * made since the quiz was last saved (see lib/instructor-home/results.ts).
+   * The fewest first tries that any question of today has a readable answer
+   * from. What is said about the questions rests on at least so many.
    */
-  firstTries: number
+  usable: number
   questions: QuestionResult[]
 }
 

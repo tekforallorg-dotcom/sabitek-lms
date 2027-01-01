@@ -175,6 +175,12 @@ describe('reading more rows than one request may answer', () => {
     expect(await readAll(table.query)).toEqual(table.rows)
   })
 
+  it('asks for no page more when the last one is full', async () => {
+    const table = tableOf(rowsTo(3000))
+    expect(await readAll(table.query)).toEqual(table.rows)
+    expect(table.requests).toEqual(['first', 'offset', 'offset'])
+  })
+
   it('asks once when one page is enough', async () => {
     const table = tableOf(rowsTo(1000))
     expect(await readAll(table.query)).toHaveLength(1000)
@@ -726,6 +732,8 @@ describe('the one thing to do next, in plain words', () => {
     }
     // A course whose learners could not be counted is not one that nobody has joined.
     expect(next(quiet, { others: [{ ...empty, learners: null }] }).action).not.toBe('share')
+    // Nor is one whose lessons could not be counted one without lessons.
+    expect(next(quiet, { others: [{ ...draft, lessons: null }] }).support).toBe('Publish it when you are ready.')
   })
 
   it('never sends learners to a lesson that is not there', () => {

@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server'
 import { buildWorld } from '../scripts/preview/fixtures.mjs'
 import { answer } from '../scripts/preview/postgrest.mjs'
 import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
+import { questionFinding } from '@/lib/instructor-home/results'
 import type { CourseResults } from '@/lib/instructor-home/types'
 
 /** The course results against the same made-up database as tests/instructor-home-api.test.ts. */
@@ -12,6 +13,10 @@ const { db, people } = buildWorld() as unknown as { db: Record<string, Row[]>; p
 let calls: string[] = []
 let selects: string[] = []
 let longestAddress = 0
+/** Rows that came back, by table. */
+let rows: Record<string, number> = {}
+/** Something the database answers differently from how it is. */
+let twist: ((table: string, body: unknown) => unknown) | null = null
 /** The read that fails: a table, and how many of its reads are answered first. */
 let broken: { table: string; after: number } | null = null
 
@@ -31,7 +36,8 @@ beforeAll(async () => {
     if (broken?.table === table && before >= broken.after) return Response.json({ message: 'timeout' }, { status: 500 })
     const method = init?.method ?? 'GET'
     const reply = answer(db, { method, url, headers: Object.fromEntries(new Headers(init?.headers).entries()), body: undefined })
-    return new Response(method === 'HEAD' ? null : JSON.stringify(reply.body), {
+    if (Array.isArray(reply.body)) rows[table] = (rows[table] ?? 0) + reply.body.length
+    return new Response(method === 'HEAD' ? null : JSON.stringify(twist ? twist(table, reply.body) : reply.body), {
       status: reply.status,
       headers: { 'Content-Type': 'application/json', ...reply.headers },
     })
@@ -47,6 +53,7 @@ const courseOf = (who: string) => db.courses.find((course) => course.instructor_
 const ask = async (who: string | null, slug: unknown) => {
   calls = []
   selects = []
+  rows = {}
   longestAddress = 0
   const token = who && `x.${Buffer.from(JSON.stringify({ sub: people[who].id })).toString('base64url')}.x`
   const response = await GET(
@@ -142,6 +149,12 @@ describe('the results of a course', () => {
     expect(longestAddress).toBeLessThan(1000)
     expect(learners).toHaveLength(400)
     expect(learners.reduce((sum, learner) => sum + learner.states.split('d').length - 1, 0)).toBe(mine('user_progress').length)
+    // Each row once, in as few requests as 1,000 at a time allows.
+    for (const table of ['user_progress', 'quiz_attempts', 'course_enrollments']) {
+      expect([table, rows[table]]).toEqual([table, mine(table).length])
+      expect([table, calls.filter((call) => call === table).length]).toEqual([table, Math.ceil(mine(table).length / 1000)])
+    }
+    expect(calls.filter((call) => call === 'quizzes')).toHaveLength(1)
     const pairs = new Set(mine('quiz_attempts').map((row) => `${row.user_id} ${row.lesson_id}`))
     expect(quizzes.reduce((sum, quiz) => sum + quiz.tried, 0)).toBe(pairs.size)
   }, 30_000)
@@ -156,7 +169,7 @@ describe('the results of a course', () => {
       for (const question of quiz.questions) for (const id of question.missed) expect(known.has(id)).toBe(true)
     }
     await world({ tries: [[-1, '2026-06-01T00:00:00Z', false, ['a']], [0, '2026-06-02T00:00:00Z', true]] }, ({ quizzes: [quiz] }) => {
-      expect(quiz).toMatchObject({ tried: 1, passedFirst: 1, passed: 1, firstTries: 1 })
+      expect(quiz).toMatchObject({ tried: 1, passedFirst: 1, passed: 1, usable: 1, before: 0 })
       expect(quiz.questions[0].missed).toEqual([])
     })
   })
@@ -176,7 +189,7 @@ describe('the results of a course', () => {
         ],
       },
       ({ quizzes: [quiz], learners }) => {
-        expect(quiz).toMatchObject({ tried: 3, passedFirst: 1, passed: 2, firstTries: 3 })
+        expect(quiz).toMatchObject({ tried: 3, passedFirst: 1, passed: 2, usable: 3 })
         expect(quiz.questions.map(({ number, answered, missed }) => [number, answered, missed.length])).toEqual([[1, 3, 1], [2, 3, 3]])
         expect(learners).toHaveLength(3)
       }
@@ -190,12 +203,31 @@ describe('the results of a course', () => {
       [1, '2026-06-01T00:00:00Z', false, ['a']],
     ]
     await world({ tries }, ({ quizzes: [quiz] }) => {
-      expect(quiz).toMatchObject({ tried: 2, passed: 1, firstTries: 1, changedAt: '2026-05-01T00:00:00Z' })
+      expect(quiz).toMatchObject({ tried: 2, passed: 1, usable: 1, before: 1, changedAt: '2026-05-01T00:00:00Z' })
       expect(quiz.questions.map(({ answered, missed }) => [answered, missed.length])).toEqual([[1, 1], [1, 0]])
     })
     // Never saved since it was made: every first try counts.
-    await world({ tries, changedAt: null }, ({ quizzes: [quiz] }) => expect(quiz.firstTries).toBe(2))
+    await world({ tries, changedAt: null }, ({ quizzes: [quiz] }) => expect(quiz).toMatchObject({ usable: 2, before: 0 }))
   })
+
+  it('count towards the five only answers that can be read and are to a question of today', () =>
+    world(
+      { tries: Array.from({ length: 6 }, (_, i) => [i, '2026-06-01T00:00:00Z', true] as [number, string, boolean]) },
+      ({ quizzes: [quiz] }) => expect(quiz).toMatchObject({ usable: 6, tried: 6 })
+    ).then(async () => {
+      // Empty, not a list, nulls, another question's, and no word on whether it was right.
+      const odd = [[], 'nothing', [null], [{ question_id: 'zzz', is_correct: true }], [{ question_id: 'a' }, { question_id: 'b', is_correct: null }]]
+      let n = 0
+      twist = (table, body) => (table === 'quiz_attempts' ? (body as Row[]).map((row) => ({ ...row, answers: odd[n++ % odd.length] })) : body)
+      try {
+        await world({ tries: Array.from({ length: 5 }, (_, i) => [i, '2026-06-01T00:00:00Z', true] as [number, string, boolean]) }, ({ quizzes: [quiz], words }) => {
+          expect(quiz).toMatchObject({ tried: 5, usable: 0 })
+          expect(questionFinding(quiz, words)).toMatchObject({ says: 'Not enough answers yet.', rows: [] })
+        })
+      } finally {
+        twist = null
+      }
+    }))
 
   it('send no email address and no right answer', async () => {
     await world({ tries: [[0, '2026-06-01T00:00:00Z', true]] }, (results) => {

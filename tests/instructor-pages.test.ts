@@ -82,7 +82,7 @@ const home = (one: HomeCourse, learners: HomeLearner[], questions: number | null
   selected: { course: one, words, lessons, learners, questions: questions ?? 0 },
 })
 const quiz = (over: Partial<QuizResult> = {}): QuizResult => ({
-  lesson: { id: 'l1', title: 'Halves', number: 1 }, tried: 32, passedFirst: 20, passed: 27, changedAt: '2026-01-01T00:00:00Z', firstTries: 32,
+  lesson: { id: 'l1', title: 'Halves', number: 1 }, tried: 32, passedFirst: 20, passed: 27, changedAt: '2026-01-01T00:00:00Z', before: 0, usable: 32,
   questions: [{ number: 1, text: 'What is a half?', answered: 32, missed: ['L0'] }, { number: 2, text: 'And a third?', answered: 32, missed: ['L0', 'L1', 'L2'] }],
   ...over,
 })
@@ -189,7 +189,7 @@ describe('somebody else signs in while an answer for the last person is on its w
   it('the results show no course, no learner and no message of the last one', async () => {
     signIn(...MARIAM)
     page = renderPage(createElement(Results, { slug: 'secret-fractions' }))
-    await vi.waitFor(() => expect(tab.asked).toHaveLength(1))
+    await vi.waitFor(() => expect(tab.asked.some(({ path }) => path.includes('course-analytics'))).toBe(true))
     signIn(...TUNDE)
     const hers = await reply('course-analytics', 200, results({ learners: [{ ...learner('Amina'), joinedAt: null, lastFinished: null }] }))
     expect(hers.token).toBe('Bearer mariam')
@@ -279,7 +279,7 @@ describe('the course results', () => {
       '32 learners have joined. 20 have finished the course.',
       '10 fewer learners finished lesson 2 than lesson 1.', 'Lesson 1Halves30 of 32', 'Lesson 2Quarters20 of 32',
       '7 more learners passed after trying again.', 'Passed the first time20 of 32', 'Passed by now27 of 32',
-      '3 of 32 learners missed question 2.', 'Question 2And a third?3 of 32', 'See who missed question 2'
+      '3 of 32 learners missed question 2.', 'Question 2And a third?3 of 32', 'See the 3 who missed question 2', 'See the 12 who have not finished lesson 2', 'When they joined'
     )
     // A bar says nothing of its own: whoever cannot see it reads the same list.
     const bars = page.all().filter((n) => (n.props.style as { width?: string } | undefined)?.width?.endsWith('%'))
@@ -295,21 +295,102 @@ describe('the course results', () => {
     await shows('This account cannot see it.')
   })
 
-  it('send a message only after asking once more, and do not guess what came of it', async () => {
-    await open()
-    page.all().find((n) => n.type === 'textarea')!.props.onChange!({ target: { value: 'See you on Monday' } })
+  const write = async (words: string) => {
+    page.all().find((n) => n.type === 'textarea')!.props.onChange!({ target: { value: words } })
     await vi.waitFor(() => expect(page.button('Send message').props.disabled).toBe(false))
     page.press('Send message')
-    await shows('Send this to 32 learners now?')
-    expect(tab.asked).toEqual([])
+  }
+  const written = () => page.all().find((n) => n.type === 'textarea')!.props.value
+  const delivery = { people: 31, byEmail: 31, inSabitek: 0, failed: 0, unknown: 0, left: 0, before: 0 }
+
+  it('send a message only after asking once more with the server’s own number, and say how many it was sent to', async () => {
+    await open()
+    await write('See you on Monday')
+    // Nobody is promised anything until it has been counted.
+    await shows('One moment...')
+    await reply('announce?courseId=c1', 200, { people: 31, withEmail: 29 })
+    await shows('Send this to 31 learners now? 29 get it by email. 2 see it in Sabitek only')
+    expect(text()).not.toContain('32 learners now')
     page.press('Yes, send it')
     await shows('Sending...')
     page.press('Sending...')
-    const sent = await reply('announce', 0)
-    expect(JSON.parse(sent.body!)).toEqual({ courseId: 'c1', message: 'See you on Monday' })
-    expect(tab.asked).toEqual([])
-    await shows('Some learners may have it already')
-    // It is still there, to send again.
-    expect(page.all().find((n) => n.type === 'textarea')!.props.value).toBe('See you on Monday')
+    const sent = await reply('announce', 200, { ...delivery, byEmail: 29, inSabitek: 2 })
+    expect(JSON.parse(sent.body!)).toMatchObject({ courseId: 'c1', message: 'See you on Monday' })
+    expect(tab.asked.filter(({ path }) => path.includes('announce'))).toEqual([])
+    await shows('Sent to 31 of 31 learners: 29 by email, 2 in Sabitek only.')
+    expect(written()).toBe('')
+  })
+
+  it('keep the message, and its day, when word of it is lost or some are left, so that sending again is safe', async () => {
+    await open()
+    const days: string[] = []
+    for (const answer of [() => reply('announce', 0), () => reply('announce', 200, { ...delivery, byEmail: 20, left: 11 }), () => reply('announce', 200, delivery)]) {
+      await (days.length === 0 ? write('See you on Monday') : page.press('Send message'))
+      await reply('announce?courseId', 200, { people: 31, withEmail: 31 })
+      await shows('Send this to 31 learners now?')
+      page.press('Yes, send it')
+      expect(written()).toBe('See you on Monday')
+      const { body } = await answer()
+      days.push(JSON.parse(body!).day)
+      if (days.length < 3) expect(written()).toBe('See you on Monday')
+    }
+    expect(new Set(days).size).toBe(1)
+    expect(days[0]).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    await shows('Sent to 31 of 31 learners by email.')
+  })
+
+  it('send nothing when it could not be counted who gets it', async () => {
+    await open()
+    await write('Hello')
+    await reply('announce?courseId', 500)
+    await shows('nothing was sent')
+    expect(() => page.button('Yes, send it')).toThrow()
+  })
+
+  it('go from the page when the store hears that the course is refused, and the server is asked again', async () => {
+    await open()
+    await shows('L31')
+    const { homeStore } = await import('@/lib/instructor-home/client')
+    await reply('/instructor/courses', 200, list([course()]))
+    await shows('L31')
+    homeStore.refused('course', 'c1')
+    await shows('Opening the results...')
+    expect(text()).not.toMatch(/L\d|Secret/)
+    await reply('course-analytics', 403, { code: COURSE_REFUSED })
+    await shows('It is not one of your courses.')
+  })
+
+  it('go when a newer list of their courses does not have it, and come back only if the server says so', async () => {
+    await open()
+    const { homeStore } = await import('@/lib/instructor-home/client')
+    await reply('/instructor/courses', 200, list([course({ id: 'c2', slug: 'other' })]))
+    await shows('Opening the results...')
+    expect(text()).not.toMatch(/L\d|Secret/)
+    await reply('course-analytics', 200, results())
+    await shows('Secret fractions')
+    homeStore.reload('list')
+    await reply('/instructor/courses', 200, list([course({ id: 'c2', slug: 'other' })]))
+    await reply('course-analytics', 404)
+    await shows('It is not one of your courses.')
+  })
+
+  it('do not take an answer from before a refusal', async () => {
+    signIn(...MARIAM)
+    page = renderPage(createElement(Results, { slug: 'secret-fractions' }))
+    await vi.waitFor(() => expect(tab.asked.some(({ path }) => path.includes('course-analytics'))).toBe(true))
+    const { homeStore } = await import('@/lib/instructor-home/client')
+    homeStore.refused('course', 'c1')
+    await reply('course-analytics', 200, results())
+    expect(text()).not.toMatch(/L\d|Secret/)
+    await reply('course-analytics', 403, { code: COURSE_REFUSED })
+    await shows('It is not one of your courses.')
+  })
+
+  it('go when a message is refused', async () => {
+    await open()
+    await write('Hello')
+    await reply('announce?courseId', 403, { code: COURSE_REFUSED })
+    await shows('Opening the results...')
+    expect(text()).not.toMatch(/L\d|Secret/)
   })
 })

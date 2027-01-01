@@ -155,6 +155,14 @@ const SHOTS = [
     [`ins-questions-${size[0]}`, 'questions', size, { path: '/instructor/questions', full: true }],
     [`ins-questions-none-${size[0]}`, 'empty', size, { path: '/instructor/questions', full: true }],
   ]),
+  // The final set: a training organisation.
+  ...[LAPTOP, PHONE, [360, 740]].map((size) => [`final-home-${size[0]}`, 'academy', size, { full: true }]),
+  ...[LAPTOP, PHONE].map((size) => [`final-questions-${size[0]}`, 'academyasked', size, { path: '/instructor/questions', full: true }]),
+  ...[LAPTOP, PHONE].flatMap((size) => [false, true].map((open) => [`final-results${open ? '-open' : ''}-${size[0]}`, 'academy', size, { full: true, steps: [
+    `(() => { [...document.querySelectorAll('a')].find((a) => a.getAttribute('href').endsWith('/analytics')).click() })()`,
+    `(async () => { for (let i = 0; i < 80; i++) { if (document.body.innerText.includes('joined.')) return; await new Promise((r) => setTimeout(r, 250)) } throw new Error('the results did not open') })()`,
+    ...(open ? [`document.querySelectorAll('details').forEach((d) => { d.open = true })`, `document.getElementById('message-text').focus()`, type('We meet online on Monday at 10.'), press('Send message'), `new Promise((r) => setTimeout(r, 1500))`,
+      `(() => { if (!document.body.innerText.includes('Send this to 42 learners now?')) throw new Error('not asked first') })()`] : [])] }])),
   // By way of Home, as people go there.
   ...['class45', 'few', 'edited', 'big400', 'long55'].flatMap((who) => [LAPTOP, PHONE].map((size) => [`ins-results-${who}-${size[0]}`, who, size, { full: true, steps: [
     `(() => { [...document.querySelectorAll('a')].find((a) => a.getAttribute('href').endsWith('/analytics')).click() })()`,

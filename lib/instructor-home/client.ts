@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { useAuth, watchPerson } from '@/hooks/useAuth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { supabase } from '@/lib/supabase'
+import type { Delivery, Reach } from './announce'
 import { createAnswers } from './inbox'
 import type { CourseList, CourseResults, HomeSelected, Inbox, InstructorHome } from './types'
 
@@ -551,30 +552,31 @@ export async function fetchResults(slug: string): Promise<CourseResults> {
   throw new RequestError(res.status, refusal)
 }
 
-/** It is sent to one learner after another, so a large course takes its time. */
-const SENDING_TAKES = 5 * 60_000
+/** How many a message to this course would reach. */
+export const fetchReach = (courseId: string) => ask<Reach>(`/api/instructor/announce?courseId=${courseId}`, courseId)
+
+/** The server stops after a minute, and says how many are left. */
+const SENDING_TAKES = 75_000
 
 export type MessageResult =
-  | { kind: 'sent'; sent: number; failed: number }
+  | { kind: 'sent'; delivery: Delivery }
   /** The server said no, and nothing was sent. */
   | { kind: 'not-sent'; reason: string }
-  /** Word of it was lost. Some may have it. */
+  /** Word of it was lost. Sending the same again is safe: nobody gets it twice. */
   | { kind: 'unsure' }
 
-/** One message to everybody on a course. */
-export async function sendMessage(courseId: string, message: string): Promise<MessageResult> {
+/** One message to everybody on a course. `day`: when this message was first tried. */
+export async function sendMessage(courseId: string, message: string, day: string): Promise<MessageResult> {
+  const visit = homeStore.visit()
   try {
     const res = await fetchAs(
       homeStore.getSnapshot().person,
       '/api/instructor/announce',
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId, message }) },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId, message, day }) },
       SENDING_TAKES
     )
-    if (res.ok) {
-      const { sent, failed } = await res.json()
-      return { kind: 'sent', sent, failed }
-    }
-    if (res.status === 401) return { kind: 'not-sent', reason: 'You are signed out. Sign in, then send it again.' }
+    if (res.ok) return { kind: 'sent', delivery: await res.json() }
+    if (await act(res.clone(), courseId, visit)) return { kind: 'not-sent', reason: 'It was not sent. This account may not write to this course.' }
     if (res.status < 500) return { kind: 'not-sent', reason: (await res.json()).error ?? 'It was not sent.' }
   } catch {
     // No answer from the server.

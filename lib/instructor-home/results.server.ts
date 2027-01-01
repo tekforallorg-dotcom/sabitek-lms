@@ -1,6 +1,6 @@
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { courseBySlug, enrolmentsOf, readCourse, type Viewer } from './load.server'
+import { courseBySlug, readRegister, type Viewer } from './load.server'
 import { readAll } from './paging'
 import type { CourseResults, HomeLesson, QuizResult } from './types'
 
@@ -8,9 +8,9 @@ import type { CourseResults, HomeLesson, QuizResult } from './types'
  * How one course is going, for the instructor whose course it is.
  *
  * Who is a learner, what counts as finished and who needs help come from the
- * same reader as Home, so the two pages never disagree. Every row is read,
- * however many (see paging.ts), and a read that fails fails the whole answer:
- * nothing here is ever 0 because it could not be read.
+ * same reader as Home, so the two pages never disagree. Every row is read once,
+ * however many there are (see paging.ts), and a read that fails fails the whole
+ * answer: nothing here is ever 0 because it could not be read.
  */
 
 interface QuizRow {
@@ -69,15 +69,18 @@ export function quizResults(
       if (attempt.passed) passed.add(attempt.user_id)
     }
     const changedAt = quiz.updated_at ?? quiz.created_at
-    const ofToday = [...first.values()].filter(
-      (attempt) => changedAt && Date.parse(changedAt) <= Date.parse(attempt.created_at) && Array.isArray(attempt.answers)
-    )
-    const questions = parseQuizQuestions(quiz.questions).map((question, i) => {
-      const id = question.id || `q-${i}`
+    const ofToday = [...first.values()].filter((attempt) => changedAt && Date.parse(changedAt) <= Date.parse(attempt.created_at))
+    const asked = parseQuizQuestions(quiz.questions)
+    const ids = asked.map((question, i): string => question.id || `q-${i}`)
+    const questions = asked.map((question, i) => {
+      // Two questions with one id cannot be told apart in the answers.
+      const own = ids.indexOf(ids[i]) === ids.lastIndexOf(ids[i])
       let answered = 0
       const missed: string[] = []
-      for (const attempt of ofToday) {
-        const given = (attempt.answers as { question_id?: string; is_correct?: boolean }[]).find((one) => one?.question_id === id)
+      for (const attempt of own ? ofToday : []) {
+        const answers = Array.isArray(attempt.answers) ? (attempt.answers as ({ question_id?: string; is_correct?: boolean } | null)[]) : []
+        const given = answers.find((one) => one?.question_id === ids[i])
+        // No answer, or one that does not say whether it was right, says nothing.
         if (typeof given?.is_correct !== 'boolean') continue
         answered++
         if (!given.is_correct) missed.push(attempt.user_id)
@@ -91,7 +94,8 @@ export function quizResults(
         passedFirst: [...first.values()].filter((attempt) => attempt.passed).length,
         passed: passed.size,
         changedAt,
-        firstTries: ofToday.length,
+        before: first.size - ofToday.length,
+        usable: Math.min(...questions.map((question) => question.answered)),
         questions,
       },
     ]
@@ -100,29 +104,27 @@ export function quizResults(
 
 export async function loadCourseResults(viewer: Viewer, slug: string): Promise<CourseResults> {
   const row = await courseBySlug(viewer, slug)
-  const [{ course, words, lessons, learners }, enrolments, completions, quizRows, attempts] = await Promise.all([
-    readCourse(row),
-    enrolmentsOf(row),
-    readAll((options) =>
+  const { course, words, lessons, learners, enrolments, quizRows, completions, attempts } = await readRegister(row, {
+    quizzes: readAll((options) =>
+      supabaseAdmin
+        .from('quizzes')
+        .select('id, lesson_id, questions, created_at, updated_at, lessons!inner(course_id)', options)
+        .eq('lessons.course_id', row.id)
+    ),
+    completions: readAll((options) =>
       supabaseAdmin
         .from('user_progress')
         .select('id, user_id, lesson_id, completed_at', options)
         .eq('course_id', row.id)
         .not('completed_at', 'is', null)
     ),
-    readAll((options) =>
-      supabaseAdmin
-        .from('quizzes')
-        .select('id, lesson_id, questions, created_at, updated_at, lessons!inner(course_id)', options)
-        .eq('lessons.course_id', row.id)
-    ),
-    readAll((options) =>
+    attempts: readAll((options) =>
       supabaseAdmin
         .from('quiz_attempts')
         .select('id, user_id, lesson_id, passed, answers, created_at', options)
         .eq('course_id', row.id)
     ),
-  ])
+  })
 
   const ours = new Set(lessons.map((lesson) => lesson.id))
   const last = new Map<string, string>()

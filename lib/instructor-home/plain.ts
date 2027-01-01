@@ -118,7 +118,7 @@ export function plainLead({
       support:
         draft.lessons === 0
           ? 'It has no lessons yet.'
-          : `It has ${count(draft.lessons, 'lesson', 'lessons')}. Publish it when you are ready.`,
+          : `${draft.lessons === null ? '' : `It has ${count(draft.lessons, 'lesson', 'lessons')}. `}Publish it when you are ready.`,
       button: 'Continue editing',
       action: 'course',
       course: draft,

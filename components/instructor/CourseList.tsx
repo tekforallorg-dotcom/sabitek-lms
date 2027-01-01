@@ -40,7 +40,7 @@ export default function CourseList({
                 <span className="mt-1 block text-base text-gray-600">
                   {course.learners === null ? `${cap(words.many)} not counted` : course.learners === 0 ? `No ${words.many} yet` : count(course.learners, words.one, words.many)}
                   {' · '}
-                  {count(course.lessons, 'lesson', 'lessons')}
+                  {course.lessons === null ? 'lessons not counted' : count(course.lessons, 'lesson', 'lessons')}
                 </span>
               </span>
               <span className="order-last col-span-2 mt-1 text-base text-gray-600 lg:order-none lg:col-span-1 lg:mt-0">

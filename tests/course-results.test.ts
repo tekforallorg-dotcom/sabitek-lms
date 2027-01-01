@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chancesFinding, finishers, lessonFinding, questionFinding, quizToOpen, standing } from '@/lib/instructor-home/results'
+import { chancesFinding, finishers, joining, lessonFinding, questionFinding, quizToOpen, standing } from '@/lib/instructor-home/results'
 import type { QuizResult, ResultsLearner } from '@/lib/instructor-home/types'
 
 /** What the course results page says about its figures. */
@@ -16,7 +16,7 @@ const course = (people: ResultsLearner[]) => ({
   lessons: Array.from({ length: people[0]?.states.length ?? 3 }, (_, i) => ({ id: `l${i}`, title: `T${i}` })),
 })
 const quiz = (over: Partial<QuizResult> = {}): QuizResult => ({
-  lesson: { id: 'l1', title: 'Halves', number: 1 }, tried: 32, passedFirst: 20, passed: 27, changedAt: '2026-01-01T00:00:00Z', firstTries: 32, questions: [], ...over,
+  lesson: { id: 'l1', title: 'Halves', number: 1 }, tried: 32, passedFirst: 20, passed: 27, changedAt: '2026-01-01T00:00:00Z', before: 0, usable: 32, questions: [], ...over,
 })
 const question = (number: number, missed: number, answered = 32) => ({ number, text: `Q${number}`, answered, missed: Array.from({ length: missed }, (_, i) => `p${i}`) })
 
@@ -52,6 +52,23 @@ describe('the lines under the title', () => {
   })
 })
 
+describe('when they joined', () => {
+  it('counts each of twelve weeks, the one that ends today last', () => {
+    const people = learners([10, 'do'])
+    ;[0, 1, 6.9, 7.1, 20, 30, 40, 70, 83.9, 84.1].forEach((days, i) => (people[i].joinedAt = daysAgo(days)))
+    const found = joining({ learners: people, words }, NOW)!
+    expect(found.weeks.map((week) => week.n)).toEqual([1, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 3])
+    expect(found.weeks.at(-1)!.from.slice(0, 10)).toBe('2026-12-25')
+    expect(found.says).toBe('5 learners joined in the last four weeks, and 2 in the four weeks before.')
+  })
+  it('says nothing about fewer than five, or when a date is missing', () => {
+    expect(joining({ learners: learners([4, 'do']), words }, NOW)).toBeNull()
+    const people = learners([6, 'do'])
+    people[3].joinedAt = null
+    expect(joining({ learners: people, words }, NOW)).toBeNull()
+  })
+})
+
 describe('second chances', () => {
   it('says how many passed after trying again', () => {
     expect(chancesFinding(quiz(), words)).toEqual({ says: '7 more learners passed after trying again.', support: '32 learners have tried this quiz. 5 have not passed yet.' })
@@ -68,15 +85,18 @@ describe('question check', () => {
     expect(found.rows.map(({ number, answered }) => [number, answered])).toEqual([[3, 32], [1, 32], [4, 30]])
   })
   it('does not guess from too few, and says why there are few', () => {
-    const few = questionFinding(quiz({ tried: 3, firstTries: 3, questions: [question(1, 3, 3)] }), words)
-    expect(few).toEqual({ says: 'Not enough answers yet.', support: 'It needs answers from 5 learners, and has 3.', rows: [] })
-    const changed = questionFinding(quiz({ firstTries: 0, questions: [question(1, 0, 0)] }), words)
+    const few = questionFinding(quiz({ tried: 3, usable: 3, questions: [question(1, 3, 3)] }), words)
+    expect(few).toEqual({ says: 'Not enough answers yet.', support: 'It needs first tries from 5 learners that we can read, and has 3.', rows: [] })
+    const changed = questionFinding(quiz({ before: 32, usable: 0, questions: [question(1, 0, 0)] }), words)
     expect(changed.says).toBe('Not enough answers yet.')
     expect(changed.support).toContain('last changed')
     expect(changed.rows).toEqual([])
   })
-  it('says so when nobody missed anything', () =>
-    expect(questionFinding(quiz({ questions: [question(1, 0)] }), words).says).toBe('Nobody missed a question on their first try.'))
+  it('says so when nobody missed anything, and only with enough answers to go by', () => {
+    expect(questionFinding(quiz({ questions: [question(1, 0)] }), words).says).toBe('Nobody missed a question on their first try.')
+    // Thirty-two tried, and four of their answers can be read.
+    expect(questionFinding(quiz({ usable: 4, questions: [question(1, 0, 4)] }), words)).toMatchObject({ says: 'Not enough answers yet.', rows: [] })
+  })
 })
 
 describe('the quiz it opens on', () => {
