@@ -101,20 +101,22 @@ const SHOTS = [
     const at = (name, who, lesson, options = {}) => [`learn-${name}-${size[0]}`, who, size, { path: lesson === null ? LEARN : `${LEARN}/lessons/${LEARN_LESSON(lesson)}`, full: true, ...options }]
     const answers = (...picks) => `(() => { [...document.querySelectorAll('fieldset')].forEach((set, i) => set.querySelectorAll('input')[${JSON.stringify(picks)}[i]]?.click()) })()`
     const wait = (ms) => `new Promise((r) => setTimeout(r, ${ms}))`
+    // On a phone the SabiBot button floats at the right: whatever the page is scrolled to, no main button reaches under it.
+    const clear = size[0] < 700 ? [wait(2500), `(() => { const bot = document.querySelector('button.fixed.bottom-4, .fixed.bottom-4 button'); if (!bot) throw new Error('no SabiBot button to look at'); const edge = bot.getBoundingClientRect().left; const mains = [...document.querySelectorAll('[aria-label="What to do next"] button, [aria-label="What to do next"] a')].filter((b) => b.className.includes('bg-red-600')); if (!mains.length) throw new Error('no main button'); for (const b of mains) if (b.getBoundingClientRect().right > edge) throw new Error('under SabiBot: ' + b.textContent) })()`] : []
     // Answers of the shot before are still there, as they should be.
     const quiz = [`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Clear answers and close')?.click()`, press('Take the quiz')]
     // Last, because it is kept: the quiz of lesson 4 is passed.
-    if (passing) return [at('quiz-passed', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 1, 1), press('Submit answers'), wait(2500)] })]
+    if (passing) return [at('quiz-passed', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 1, 1), press('Submit answers'), wait(2500), ...clear] })]
     return [
-      at('course-new', 'at0', null), at('course-part', 'at4', null), at('course-done', 'at13', null), at('course-visitor', 'newsolo', null),
+      at('course-new', 'at0', null), at('course-part', 'at4', null, { steps: clear }), at('course-done', 'at13', null), at('course-visitor', 'newsolo', null),
       at('course-locked', 'at4', null, { steps: [press('Working with text'), press('Finding names')], full: false }),
       at('course-preview', 'guide', null, { path: `${LEARN}?preview=1` }),
       at('reading', 'at0', 0), at('reading-top', 'at0', 0, { full: false }), at('reading-done', 'at1', 0), at('video', 'at1', 1), at('video-open', 'at1', 1, { steps: [press('Play video')] }), at('pdf', 'at2', 2), at('slides', 'at5', 5), at('upload', 'at6', 6),
-      at('quiz-waiting', 'at3', 3), at('quiz-again', 'at4', 4),
-      at('quiz-open', 'at3', 3, { steps: [...quiz, answers(1, 1)] }),
+      at('quiz-waiting', 'at3', 3, { steps: clear }), at('quiz-again', 'at4', 4),
+      at('quiz-open', 'at3', 3, { steps: [...quiz, answers(1, 1), ...clear] }),
       at('quiz-missing', 'at3', 3, { steps: [...quiz, answers(1, 1), press('Submit answers')], full: false }),
       at('quiz-offline', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 0, 1), `(() => { const real = window.fetch; window.fetch = async (...a) => { if (String(a[0]).includes('/grade')) throw new TypeError('Failed to fetch'); return real(...a) } })()`, press('Submit answers'), wait(1000)], full: false }),
-      at('quiz-failed', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 1, 0), press('Submit answers'), wait(2500)] }),
+      at('quiz-failed', 'at3', 3, { steps: [...quiz, answers(1, 1, 0, 1, 0), press('Submit answers'), wait(2500), ...clear] }),
       at('quiz-late', 'lateQuiz', null), at('quiz-late-lesson', 'lateQuiz', 12), at('empty', 'lateQuiz', 8, { full: false }),
       at('long', 'lateQuiz', 7, { full: false, steps: [`window.scrollTo(0, 1500)`, wait(300)] }), at('long-open', 'lateQuiz', 7, { full: false, steps: [`window.scrollTo(0, 1500)`, wait(300), press('On this page. You are at')] }),
       [`learn-paid-${size[0]}`, 'newsolo', size, { path: `/courses/${slugOf('Writing with care').slug}`, full: true }],

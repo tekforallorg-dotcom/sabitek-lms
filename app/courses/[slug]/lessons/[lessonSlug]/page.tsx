@@ -1051,7 +1051,7 @@ function LessonViewer() {
         course={course?.title}
         place={[`Lesson ${currentIndex + 1} of ${lessons.length}`, media && lesson.duration_minutes ? `${lesson.duration_minutes} min` : null].filter(Boolean).join(' · ')}
         title={lesson.title}
-        count={`${finishedCount} of ${lessons.length} finished`}
+        count={`${finishedCount} of ${lessons.length} finished${quizzesLeft.size === 0 ? '' : quizzesLeft.size === 1 ? ', one quiz remains' : `, ${quizzesLeft.size} quizzes remain`}`}
         outline={(picked) => (
           <CourseOutline
             lessons={lessons}

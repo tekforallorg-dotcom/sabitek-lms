@@ -805,6 +805,7 @@ describe('the one thing to do next', () => {
     await show({ quiz: null, quizLessonIds: ['l1'], completedLessonIds: ['l1', 'l2', 'l3'] })
     params.lessonSlug = 'one'
     expect(now()).toEqual(['All lessons completed. One quiz remains.', 'Continue learning'])
+    expect(box.querySelector('nav')!.textContent).toContain('3 of 3 finished, one quiz remains')
     expect(box.textContent).not.toContain('Get certificate')
     await press('Continue learning')
     expect(router.push).toHaveBeenLastCalledWith('/courses/maths/lessons/one')
