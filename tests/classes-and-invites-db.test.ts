@@ -86,7 +86,9 @@ beforeEach(async () => {
   pg = new PGlite()
   await pg.exec(SCHEMA)
   await pg.exec(sql('20270101_role_access.sql'))
+  await pg.exec(sql('20270103_class_seats.sql'))
   await pg.exec(sql('20270103_classes_and_invites.sql'))
+  await pg.exec(sql('20270103_class_seats.sql'))
   await pg.exec(sql('20270103_classes_and_invites.sql'))
   for (const user of [HEAD, MANAGER, FACI, TEACHER, A, B, C]) {
     await run('insert into users (id) values ($1)', [user])
@@ -275,6 +277,7 @@ describe('courses and questions', () => {
 it('can be undone, and done again', async () => {
   await pg.exec(sql('20270103_classes_and_invites_rollback.sql'))
   expect(await runs(FACI)).toBe(true)
+  await pg.exec(sql('20270103_class_seats.sql'))
   await pg.exec(sql('20270103_classes_and_invites.sql'))
   expect(await runs(FACI)).toBe(false)
 })
