@@ -4,7 +4,7 @@ import { useAuth, watchPerson } from '@/hooks/useAuth'
 import { ALREADY_ANSWERED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { supabase } from '@/lib/supabase'
 import { createAnswers } from './inbox'
-import type { CourseList, HomeSelected, Inbox, InstructorHome } from './types'
+import type { CourseList, CourseResults, HomeSelected, Inbox, InstructorHome } from './types'
 
 /**
  * The browser's copy of the instructor's data, in two parts that load and fail
@@ -388,13 +388,13 @@ export const GIVE_UP_AFTER = 30_000
  * browser has one session: between somebody signing in and this copy hearing of
  * it, a request made for the last person would carry the new one's.
  */
-async function fetchAs(person: string | null, path: string, init: RequestInit = {}): Promise<Response> {
+async function fetchAs(person: string | null, path: string, init: RequestInit = {}, giveUpAfter = GIVE_UP_AFTER): Promise<Response> {
   const limit = new AbortController()
   const tooLong = new Promise<never>((_, reject) =>
     limit.signal.addEventListener('abort', () => reject(new Error('The server took too long')))
   )
   // Not stopped when the answer begins: what is in it can stall as well.
-  setTimeout(() => limit.abort(), GIVE_UP_AFTER)
+  setTimeout(() => limit.abort(), giveUpAfter)
   const send = async () => {
     const {
       data: { session },
@@ -531,4 +531,53 @@ async function postAnswer(questionId: string, courseId: string, answer: string, 
     reason: 'We could not check that your answer was sent. It is still here: check your internet and send it again.',
     unsure: true,
   }
+}
+
+/**
+ * How one course is going, by its address. Somebody who has signed in since it
+ * was asked for gets nothing of it: then it throws, as when it failed.
+ */
+export async function fetchResults(slug: string): Promise<CourseResults> {
+  const visit = homeStore.visit()
+  const res = await fetchAs(homeStore.getSnapshot().person, `/api/instructor/course-analytics?slug=${encodeURIComponent(slug)}`)
+  const results = res.ok ? ((await res.json()) as CourseResults) : null
+  const refusal = res.ok ? null : await refusalIn(res)
+  if (homeStore.visit() !== visit) throw new Error('Somebody else is here now')
+  if (results) return results
+  if (refusal === 'person') homeStore.refused('person', null)
+  // What Home holds about a course that is not theirs any more goes as well.
+  const held = refusal === 'course' && homeStore.getSnapshot().courses?.find((course) => course.slug === slug)
+  if (held) homeStore.refused('course', held.id)
+  throw new RequestError(res.status, refusal)
+}
+
+/** It is sent to one learner after another, so a large course takes its time. */
+const SENDING_TAKES = 5 * 60_000
+
+export type MessageResult =
+  | { kind: 'sent'; sent: number; failed: number }
+  /** The server said no, and nothing was sent. */
+  | { kind: 'not-sent'; reason: string }
+  /** Word of it was lost. Some may have it. */
+  | { kind: 'unsure' }
+
+/** One message to everybody on a course. */
+export async function sendMessage(courseId: string, message: string): Promise<MessageResult> {
+  try {
+    const res = await fetchAs(
+      homeStore.getSnapshot().person,
+      '/api/instructor/announce',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId, message }) },
+      SENDING_TAKES
+    )
+    if (res.ok) {
+      const { sent, failed } = await res.json()
+      return { kind: 'sent', sent, failed }
+    }
+    if (res.status === 401) return { kind: 'not-sent', reason: 'You are signed out. Sign in, then send it again.' }
+    if (res.status < 500) return { kind: 'not-sent', reason: (await res.json()).error ?? 'It was not sent.' }
+  } catch {
+    // No answer from the server.
+  }
+  return { kind: 'unsure' }
 }

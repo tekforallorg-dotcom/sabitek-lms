@@ -291,5 +291,16 @@ export function buildWorld() {
     }
   }
 
+  // --- Instructor home, questions and course results (redesign/instructor) ---
+  // Nothing waiting; somebody with two courses in use; a course of three people;
+  // and one whose quizzes were saved again yesterday, after most tries.
+  const going = (i) => ({ done: 1 + (i % 4) })
+  course({ instructor: instructor('steady', { full_name: 'Tunde Bello' }), title: 'Digital Marketing Basics', modules: modulesOf(2, 6, 'Part'), learners: 24, stops: going, seed: 31 })
+  course({ instructor: instructor('pair', { full_name: 'Tunde Bello' }), title: 'Digital Marketing Basics', modules: modulesOf(2, 6, 'Part'), learners: 24, stops: going, seed: 31 })
+  course({ instructor: people_by_key.pair.id, title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 9, stops: going, seed: 32 })
+  course({ instructor: instructor('few', { full_name: 'Tunde Bello' }), title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 3, stops: going, seed: 33 })
+  const edited = course({ instructor: instructor('edited', { full_name: 'Tunde Bello' }), title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 30, stops: going, seed: 34 })
+  for (const quiz of db.quizzes) if (edited.lessons.some((lesson) => lesson.id === quiz.lesson_id)) quiz.updated_at = ago(1)
+
   return { db, people: people_by_key }
 }

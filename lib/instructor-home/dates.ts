@@ -18,3 +18,9 @@ export function plainDate(iso: string, now: Date = new Date()): string {
     ...(date.getFullYear() !== now.getFullYear() && { year: 'numeric' }),
   })
 }
+
+/** "today", "yesterday" or "on 17 Oct", for the middle of a sentence. */
+export function onDate(iso: string, now: Date = new Date()): string {
+  const date = shortDate(iso, now)
+  return date === 'Today' || date === 'Yesterday' ? date.toLowerCase() : `on ${date}`
+}
