@@ -114,7 +114,7 @@ function comparison(text) {
 
 function query(db, table, params, person) {
   let rows = db[table] ?? []
-  if (table === 'notifications') rows = rows.filter((row) => row.user_id === person)
+  if (table === 'notifications' && person) rows = rows.filter((row) => row.user_id === person)
   const select = params.get('select') ?? '*'
   for (const [column, text] of params) {
     if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(column)) continue
@@ -178,6 +178,17 @@ function organisationHome(db, { p_institution, p_since, p_facilitator }) {
   }
 }
 
+/** is_lesson_unlocked: every lesson before it done, and its quiz passed. */
+function lessonUnlocked(db, { p_lesson_id, p_user }) {
+  const lesson = db.lessons.find((one) => one.id === p_lesson_id)
+  if (!lesson || db.courses.find((one) => one.id === lesson.course_id)?.instructor_id === p_user) return !!lesson
+  const place = (one) => [db.modules.find((m) => m.id === one.module_id)?.order_index ?? 2147483647, one.lesson_order, one.id]
+  const before = (a, b) => { const i = a.findIndex((part, n) => part !== b[n]); return i >= 0 && a[i] < b[i] }
+  return db.lessons.filter((one) => one.course_id === lesson.course_id && before(place(one), place(lesson))).every((one) =>
+    db.user_progress.some((row) => row.user_id === p_user && row.lesson_id === one.id && row.completed_at) &&
+    (!db.quizzes.some((quiz) => quiz.lesson_id === one.id && quiz.questions?.length) || db.quiz_attempts.some((row) => row.user_id === p_user && row.lesson_id === one.id && row.passed)))
+}
+
 /** @returns {{ status: number, body?: unknown, headers?: Record<string, string> }} */
 export function answer(db, { method, url, headers, body }) {
   const person = userFor(db, headers.authorization)
@@ -187,7 +198,7 @@ export function answer(db, { method, url, headers, body }) {
     return { status: 200, body: { id, email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {} } }
   }
   // The functions the pilot pages call, as far as the pages can tell.
-  if (url.pathname === '/rest/v1/rpc/is_lesson_unlocked') return { status: 200, body: true }
+  if (url.pathname === '/rest/v1/rpc/is_lesson_unlocked') return { status: 200, body: lessonUnlocked(db, body) }
   if (url.pathname === '/rest/v1/rpc/note_lesson_opened') {
     for (const today of db.cohort_today.filter((row) => row.lesson_id === body.p_lesson_id)) {
       const place = { cohort_id: today.cohort_id, lesson_id: today.lesson_id, day: today.day, user_id: body.p_user_id }

@@ -5,7 +5,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { homeOf } from '@/lib/route-access'
 import { mostResponsible } from '@/lib/permissions'
 import { loadAreaFacts } from '@/lib/route-access.server'
-import { menuFor } from '@/adaptive/menu.server'
+import { menuFor, menuForLearner } from '@/adaptive/menu.server'
 
 const ROLE_NAMES: Record<string, string> = {
   institution_admin: 'Institution Admin',
@@ -50,14 +50,15 @@ export async function GET(request: NextRequest) {
 
     // The same school as on the school's own pages.
     const school = facts.isSuperAdmin ? null : mostResponsible(places.data ?? [])
+    const route = homeOf(facts)
     return apiSuccess({
-      route: homeOf(facts),
+      route,
       display_role: facts.isSuperAdmin
         ? 'Platform Admin'
         : (school && ROLE_NAMES[school.role]) || (facts.role === 'instructor' ? 'Instructor' : 'Learner'),
       institution_name: school?.institution.name ?? null,
       // Their own menu, where the new pages are on. null: the menu everybody knows.
-      menu: school ? await menuFor(school.role, school.institution) : null,
+      menu: school ? await menuFor(school.role, school.institution) : route === '/dashboard' ? await menuForLearner(user.id) : null,
     })
   } catch (error) {
     console.error('GET /api/auth/resolve-route error:', error)

@@ -11,8 +11,9 @@ export const PATIENCE_MS = 3_000
  * chose. What the browser remembers from last time may be from before the switch
  * was turned, so it is never more than "perhaps": the server did not answer in
  * time, and a page that can ask it in another way may. Any other page is the old one.
+ * `patience`: how long to wait, for a page that is only drawn after the server was heard.
  */
-export function useWhichPage(): 'waiting' | 'new' | 'perhaps' | 'old' {
+export function useWhichPage(patience = PATIENCE_MS): 'waiting' | 'new' | 'perhaps' | 'old' {
   const { user, menu, confirmedMenu } = useAuth()
   const wentBack = useOldPage(user?.id)
   const [late, setLate] = useState(false)
@@ -20,9 +21,9 @@ export function useWhichPage(): 'waiting' | 'new' | 'perhaps' | 'old' {
 
   useEffect(() => {
     if (!waiting) return
-    const wait = setTimeout(() => setLate(true), PATIENCE_MS)
+    const wait = setTimeout(() => setLate(true), patience)
     return () => clearTimeout(wait)
-  }, [waiting])
+  }, [waiting, patience])
 
   if (wentBack) return 'old'
   if (waiting && !late) return 'waiting'
