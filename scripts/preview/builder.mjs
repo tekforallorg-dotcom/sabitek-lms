@@ -260,6 +260,12 @@ try {
   await a.says('Saved.')
   await a.press('Overview')
 
+  // ── The quiz at the end of a module stays there ────────────────────
+  await a.run(`[...document.querySelectorAll('nav[aria-label="Course outline"] li button')].find((one) => one.textContent.includes('Looking at what you have: quiz')).click()`)
+  await a.says('You’re editing “Looking at what you have: quiz”.')
+  check(!(await a.run(`!!document.querySelector('main select')`)), 'a quiz at the end of a module has no choice of module')
+  await a.press('Overview')
+
   // ── From what is missing to published ──────────────────────────────
   await a.press('Add questions')
   check(await a.until(`location.pathname.endsWith('/quiz')`), 'what is missing is one press away')

@@ -694,11 +694,81 @@ describe('the course builder', () => {
     expect(own()).toHaveLength(1)
   })
 
-  it('a module saved by another tab at the same moment is not overwritten, and both texts are kept', async () => {
-    const module = modulesOf()[0]
-    Object.assign(module, { updated_at: LOADED, description: null })
+  it('the quiz that closes a module has no choice of module; a lesson with a quiz keeps it', async () => {
+    const [first, second] = modulesOf()
+    db.lessons.push({ id: first.id, course_id: course().id, title: 'Its quiz', slug: 'its-quiz', content_type: 'quiz', lesson_order: 98, module_id: first.id })
+    const choices = () => page!.all().filter((n) => n.type === 'option').map((n) => n.props.value)
     await edit()
-    page!.all().find((n) => n.props['aria-label'] === `Edit module “${module.title}”`)!.props.onClick!()
+    row('Its quiz')
+    await see('You’re editing “Its quiz”.')
+    expect(choices()).toEqual([])
+    expect(page!.text()).toContain('Add questions')
+    // This one has questions of its own, and is a lesson all the same.
+    const lesson = lessonsOf(course())[0]
+    expect(db.quizzes.some((quiz) => quiz.lesson_id === lesson.id)).toBe(true)
+    row(lesson.title)
+    await see(`You’re editing “${lesson.title}”.`)
+    expect(choices()).toEqual(expect.arrayContaining([first.id, second.id]))
+  })
+
+  it('moves a lesson in front of the quiz of its new module, and refuses to move the quiz', async () => {
+    const [first, second] = modulesOf()
+    const quizOf = (module_id: string, id: string) => db.lessons.push({ id, course_id: course().id, title: `Quiz ${id}`, slug: `quiz-${id}`, content_type: 'quiz', lesson_order: 90, module_id, updated_at: LOADED })
+    quizOf(first.id, 'qa')
+    quizOf(second.id, 'qb')
+    const { lessonPlace } = await import('@/components/course-builder/places')
+    as('writer')
+    const place = lessonPlace(course() as never, () => [], () => {})
+    const quiz = db.lessons.find((one) => one.id === 'qa')!
+    await expect(place.replace({ ...quiz } as never, { ...place.formOf(quiz as never), module_id: second.id })).rejects.toThrow('A quiz stays in its own module.')
+    expect(quiz).toMatchObject({ module_id: first.id, updated_at: LOADED })
+    // Its title can be changed.
+    expect(await place.replace({ ...quiz } as never, { ...place.formOf(quiz as never), title: 'A better name' })).toMatchObject({ title: 'A better name', module_id: first.id })
+
+    const lesson = lessonsOf(course())[0]
+    Object.assign(lesson, { content_type: 'text', lesson_order: 200, updated_at: LOADED })
+    expect(await place.replace({ ...lesson } as never, { ...place.formOf(lesson as never), module_id: second.id })).toMatchObject({ module_id: second.id })
+    expect(db.lessons.find((one) => one.id === 'qb')!.lesson_order).toBeGreaterThan(200)
+  })
+
+  it('a deleted quiz is not brought back beside the one its module has now', async () => {
+    const [first] = modulesOf()
+    db.lessons.push({ id: 'qa', course_id: course().id, title: 'Quiz', slug: 'quiz', content_type: 'quiz', lesson_order: 90, module_id: first.id })
+    const { lessonPlace } = await import('@/components/course-builder/places')
+    as('writer')
+    const place = lessonPlace(course() as never, () => [], () => {})
+    await expect(place.insert('old', { ...place.formOf(db.lessons.at(-1) as never), title: 'Old quiz' })).rejects.toThrow('This module has a quiz already.')
+    expect(lessonsOf(course()).filter((one) => one.content_type === 'quiz')).toHaveLength(1)
+  })
+
+  it('a course where a quiz was moved before still opens, saves and is published', async () => {
+    const [first, second] = modulesOf()
+    for (const [id, lesson_order] of [['qa', 90], [second.id, 91]] as const) {
+      db.lessons.push({ id, course_id: course().id, title: `Quiz ${id === 'qa' ? 'moved' : 'own'}`, slug: `quiz-${id}`, content_type: 'quiz', lesson_order, module_id: second.id, updated_at: LOADED })
+      db.quizzes.push({ id: `of-${id}`, lesson_id: id, title: 'Check', questions: [{ id: 'q', question: 'Why?' }], created_at: LOADED })
+    }
+    expect(first.id).not.toBe(second.id)
+    await edit()
+    row('Quiz moved')
+    await see('You’re editing “Quiz moved”.')
+    page!.type('Quiz title', 'Quiz that was moved')
+    await see('not in the course yet')
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(db.lessons.find((one) => one.id === 'qa')).toMatchObject({ title: 'Quiz that was moved', module_id: second.id })
+    page!.press('Overview')
+    await see('Your course is ready for learners.')
+    page!.press('Publish course')
+    await see('goes to your organisation')
+    confirm('Publish')
+    await see('It is in the Course Library')
+  })
+
+  it('a module saved by another tab at the same moment is not overwritten, and both texts are kept', async () => {
+    const theModule = modulesOf()[0]
+    Object.assign(theModule, { updated_at: LOADED, description: null })
+    await edit()
+    page!.all().find((n) => n.props['aria-label'] === `Edit module “${theModule.title}”`)!.props.onClick!()
     await see('A module groups lessons')
     page!.type('For example: Week 1', 'Mine')
     await see('not in the course yet')
@@ -708,38 +778,38 @@ describe('the course builder', () => {
     vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
       if (first && init.method === 'PATCH' && String(input).includes('/rest/v1/modules')) {
         first = false
-        Object.assign(module, { title: 'Theirs', updated_at: '2027-01-01T09:00:00+00:00' })
+        Object.assign(theModule, { title: 'Theirs', updated_at: '2027-01-01T09:00:00+00:00' })
       }
       return real(input, init)
     })
     page!.press('Save module')
     await see('This module was changed somewhere else')
-    expect(module.title).toBe('Theirs')
+    expect(theModule.title).toBe('Theirs')
     page!.press('Save mine instead')
     await see('Another version of this module')
-    expect(module.title).toBe('Mine')
+    expect(theModule.title).toBe('Mine')
   })
 
   it('a module whose place alone was changed is saved without a question', async () => {
-    const module = modulesOf()[0]
-    Object.assign(module, { updated_at: LOADED, description: null })
+    const theModule = modulesOf()[0]
+    Object.assign(theModule, { updated_at: LOADED, description: null })
     await edit()
-    page!.all().find((n) => n.props['aria-label'] === `Edit module “${module.title}”`)!.props.onClick!()
+    page!.all().find((n) => n.props['aria-label'] === `Edit module “${theModule.title}”`)!.props.onClick!()
     await see('A module groups lessons')
-    Object.assign(module, { order_index: 7, updated_at: '2027-01-01T09:00:00+00:00' })
+    Object.assign(theModule, { order_index: 7, updated_at: '2027-01-01T09:00:00+00:00' })
     page!.type('For example: Week 1', 'Mine')
     await see('not in the course yet')
     page!.press('Save module')
     await see('Saved.')
-    expect(module).toMatchObject({ title: 'Mine', order_index: 7 })
+    expect(theModule).toMatchObject({ title: 'Mine', order_index: 7 })
   })
 
   it('no two things on the page have the same id, also when a module and its quiz share one', async () => {
-    const module = modulesOf()[0]
-    db.lessons.push({ id: module.id, course_id: course().id, title: 'Its quiz', slug: 'its-quiz', content_type: 'quiz', lesson_order: 98, module_id: module.id })
+    const theModule = modulesOf()[0]
+    db.lessons.push({ id: theModule.id, course_id: course().id, title: 'Its quiz', slug: 'its-quiz', content_type: 'quiz', lesson_order: 98, module_id: theModule.id })
     await edit()
     const ids = page!.all().flatMap((n) => (n.props.id ? [String(n.props.id)] : []))
-    expect(ids).toEqual(expect.arrayContaining([`outline-module-${module.id}`, `outline-quiz-${module.id}`]))
+    expect(ids).toEqual(expect.arrayContaining([`outline-module-${theModule.id}`, `outline-quiz-${theModule.id}`]))
     expect(new Set(ids).size).toBe(ids.length)
   })
 
@@ -1073,30 +1143,30 @@ describe('a module with an id of the page', () => {
 
 describe('changing a module over the version the page knew', () => {
   const VERSION = '2027-01-01T08:00:00.123456+00:00'
-  const module = () => db.modules.find((one) => one.course_id === courseCalled('Our own biology').id)!
-  const save = (body: object) => ask(`/api/modules/${module().id}`, { method: 'PATCH', body: JSON.stringify(body) })
+  const theModule = () => db.modules.find((one) => one.course_id === courseCalled('Our own biology').id)!
+  const save = (body: object) => ask(`/api/modules/${theModule().id}`, { method: 'PATCH', body: JSON.stringify(body) })
   beforeEach(() => {
     as('writer')
-    module().updated_at = VERSION
+    theModule().updated_at = VERSION
   })
   it('is done when it is still that one', async () => {
     expect((await save({ title: 'Week 1', version: VERSION })).status).toBe(200)
-    expect(module().title).toBe('Week 1')
-    expect(module().updated_at).not.toBe(VERSION)
+    expect(theModule().title).toBe('Week 1')
+    expect(theModule().updated_at).not.toBe(VERSION)
   })
   it('is refused when it is not, and nothing is changed', async () => {
-    const before = module().title
-    module().updated_at = '2027-01-01T09:00:00+00:00'
+    const before = theModule().title
+    theModule().updated_at = '2027-01-01T09:00:00+00:00'
     expect((await save({ title: 'Week 1', version: VERSION })).status).toBe(409)
-    expect(module().title).toBe(before)
+    expect(theModule().title).toBe(before)
     expect(db.audit_logs).toEqual([])
   })
   it('asks nothing of a call without a version, and is for the owner only', async () => {
-    module().updated_at = '2027-01-01T09:00:00+00:00'
+    theModule().updated_at = '2027-01-01T09:00:00+00:00'
     expect((await save({ title: 'Week 1' })).status).toBe(200)
     expect((await save({ title: 'Week 1', version: 'yesterday' })).status).toBe(400)
     as('principal')
-    expect((await save({ title: 'Week 2', version: module().updated_at })).status).toBe(403)
+    expect((await save({ title: 'Week 2', version: theModule().updated_at })).status).toBe(403)
   })
   it('two at the same moment: one is saved and one is told', async () => {
     const answers = await Promise.all([save({ title: 'One', version: VERSION }), save({ title: 'Two', version: VERSION })])

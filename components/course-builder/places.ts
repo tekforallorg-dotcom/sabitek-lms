@@ -114,6 +114,8 @@ export const lessonPlace = (course: { id: string }, modules: () => Module[], onM
     },
     async insert(id, form) {
       const lessons = await others(id)
+      // One brought back after it was deleted, when its module has a new one.
+      if (isModuleQuiz(form) && findModuleQuiz(lessons, form.module_id)) throw new Refused('module_id', 'This module has a quiz already. Open that one and change it.')
       // Highest order in the course plus 10. Counting lessons instead gave a
       // new lesson the same order as an existing one after a deletion, and
       // two lessons with one order can lock a learner out.
@@ -125,11 +127,14 @@ export const lessonPlace = (course: { id: string }, modules: () => Module[], onM
       return row
     },
     async replace(row, form) {
+      // A quiz that closes a module is a lesson of the kind "quiz" and nothing else is (lib/lessons/module-quiz.ts).
+      // Moved, its new module could end in two, one of them before the lessons it asks about.
+      if (isModuleQuiz(row) && (row.module_id || '') !== form.module_id) throw new Refused('module_id', 'A quiz stays in its own module. Use “Add a quiz” in the other one.')
       // Keep the address a lesson already has unless its title changed, and
       // never reuse another lesson's address in this course: the lesson page
       // finds lessons by address and would open the wrong one.
       const renamed = row.title !== form.title
-      const moved = (row.module_id || '') !== form.module_id && !isModuleQuiz(row)
+      const moved = (row.module_id || '') !== form.module_id
       const lessons = renamed || moved ? await others(row.id) : []
       // Saved only over the version that was opened. (The order is not sent: it may have been changed since as well.)
       const save = supabase

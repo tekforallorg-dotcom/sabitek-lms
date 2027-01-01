@@ -47,9 +47,11 @@ interface LessonPaneProps {
 export default function LessonPane(props: LessonPaneProps) {
   const { work, modules } = props
   const { form, row: lesson, type: change, conflict, state, busy } = work
-  const problem = work.fault?.message ?? null
+  const problem = work.fault?.where === 'title' ? work.fault.message : null
   const quizOnly = form.content_type === MODULE_QUIZ_TYPE
   const inModule = modules.find((module) => module.id === form.module_id)
+  // It closes the module it was made for, and is not moved: another module gets a quiz of its own.
+  const end = inModule ? `“${inModule.title}”` : 'the module'
   const settings = [inModule ? `In “${inModule.title}”` : lesson && modules.length > 0 ? 'Not in a module' : null, form.duration_minutes > 0 && `${form.duration_minutes} min`].filter(Boolean).join(' · ')
 
   const save = conflict ? (conflict.now ? 'Save mine instead' : 'Save as a new lesson') : props.live && lesson ? 'Save changes' : 'Save lesson'
@@ -94,12 +96,11 @@ export default function LessonPane(props: LessonPaneProps) {
         {quizOnly ? (
           <div className="py-6">
             <p className="text-base text-gray-600">
-              {props.questions === undefined ? 'Learners take this quiz at the end of the module.'
-              : props.questions ? `${props.questions} ${props.questions === 1 ? 'question' : 'questions'}. Learners take this quiz at the end of the module.`
+              {props.questions === undefined ? `Learners take this quiz at the end of ${end}.`
+              : props.questions ? `${props.questions} ${props.questions === 1 ? 'question' : 'questions'}. Learners take this quiz at the end of ${end}.`
               : 'This quiz needs questions before learners can take it.'}
             </p>
             <Link href={`/instructor/lessons/${lesson?.id}/quiz`} className={`${mainButton} mt-4`}>{props.questions ? 'Edit questions' : 'Add questions'}</Link>
-            <div className="mt-8 max-w-md">{place}</div>
           </div>
         ) : (
           <>
