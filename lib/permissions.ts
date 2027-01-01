@@ -30,6 +30,10 @@ const WHO_MAY = {
   manageCohorts: MANAGERS,
   /** See who is in a cohort by name; add, approve, remind and remove them. */
   runCohorts: RUNNERS,
+  /** Make sign-in names for a class of pupils with no email address. */
+  makeClassLogins: MANAGERS,
+  /** See the class list, and give a pupil a new password. */
+  resetClassLogins: RUNNERS,
   seeCourseLibrary: MANAGERS,
   seeReports: [...MANAGERS, 'viewer'],
 } as const satisfies Record<string, readonly StaffRole[]>

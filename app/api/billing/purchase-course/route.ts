@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/api-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { isClassEmail } from '@/lib/class-accounts'
 
 const supabase = supabaseAdmin
 
@@ -14,6 +15,14 @@ export async function POST(request: NextRequest) {
     if ('error' in auth) return auth.error
     const userId = auth.user.id
     const email = auth.user.email
+    // A class-list account has no mailbox. The payment provider sends receipts to
+    // the address it is given, so no payment is started for one.
+    if (isClassEmail(email)) {
+      return NextResponse.json(
+        { error: 'A school sign-in account cannot make payments. Ask your school.' },
+        { status: 400 }
+      )
+    }
 
     const { courseId } = await request.json()
 

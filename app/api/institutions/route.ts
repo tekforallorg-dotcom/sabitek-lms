@@ -7,6 +7,8 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { isPlatformAdmin } from '@/lib/route-access'
 import { INSTITUTION_PRIVATE_FIELDS } from '@/lib/institutions/private-fields'
 import { toJson } from '@/lib/db-json'
+import { isClassEmail } from '@/lib/class-accounts'
+import { isClassListAccount } from '@/lib/class-accounts.server'
 
 
 /**
@@ -96,6 +98,11 @@ export async function POST(request: NextRequest) {
 
     const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
     if (authError || !user) return ApiErrors.unauthorized()
+
+    // Creating an organisation makes its creator an admin. A class-list account is a pupil's.
+    if (isClassEmail(user.email) || (await isClassListAccount(user.id))) {
+      return ApiErrors.forbidden('A school sign-in account cannot create an organisation.')
+    }
 
     const body = await request.json()
     const validation = validateBody(createInstitutionSchema, body)
