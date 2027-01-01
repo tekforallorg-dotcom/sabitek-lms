@@ -5,30 +5,47 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** The lesson page in a browser stand-in, with the server's answers made up here. */
 
-const { router, auth, params, progress } = vi.hoisted(() => ({
+const { router, auth, params, progress, session, notes, toasts } = vi.hoisted(() => ({
   router: { push: vi.fn() },
   auth: { user: { id: 'ada' } as { id: string } | null, loading: false },
   params: { slug: 'maths', lessonSlug: 'one' },
-  progress: { error: null as null | { code: string; message: string } },
+  progress: { error: null as null | { code: string; message: string }, hangs: false },
+  session: { get: async () => ({ data: { session: { access_token: 't' } as { access_token: string } | null }, error: null as null | { name: string } }) },
+  notes: { saved: [] as string[], error: null as null | { code: string; message: string } },
+  toasts: [] as string[],
 }))
 vi.mock('next/navigation', () => ({ useRouter: () => router, useParams: () => params }))
 vi.mock('@/components/providers/auth-provider', () => ({ useAuthContext: () => auth }))
 vi.mock('@/components/ai/lesson-summary', () => ({ default: () => null }))
 vi.mock('@/components/ai/lesson-qa', () => ({ default: () => null }))
 vi.mock('@/components/lessons/LessonQuestions', () => ({ default: () => null }))
-vi.mock('@/components/ui/toast', () => ({ toast: { warning: vi.fn() } }))
+vi.mock('@/components/ui/toast', () => ({ toast: { warning: (text: string) => toasts.push(text) } }))
 vi.mock('@/lib/auth-fetch', () => ({ authFetch: async () => Response.json({}) }))
 vi.mock('@/lib/supabase', () => {
-  const chain: Record<string, unknown> = {}
-  for (const step of ['upsert', 'update', 'eq', 'not', 'select']) chain[step] = () => chain
-  chain.then = (done: (answer: unknown) => void) => done({ data: [], error: progress.error })
-  return { supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) }, from: () => chain } }
+  const table = (name: string) => {
+    const chain: Record<string, unknown> = {}
+    const write = (row: { notes?: string } | { content?: string }[]) => {
+      const words = Array.isArray(row) ? row[0].content : row.notes
+      if (name === 'lesson_notes' && !notes.error) notes.saved.push(words!)
+      return chain
+    }
+    for (const step of ['upsert', 'eq', 'not', 'select', 'abortSignal', 'single', 'maybeSingle']) chain[step] = () => chain
+    chain.update = write
+    chain.insert = write
+    chain.then = (done: (answer: unknown) => void) => {
+      if (progress.hangs) return
+      if (name === 'lesson_notes') return done({ data: notes.saved.length ? { id: 1 } : null, error: notes.error })
+      done({ data: [], error: progress.error })
+    }
+    return chain
+  }
+  return { supabase: { auth: { getSession: () => session.get() }, from: table } }
 })
 
 import LessonPage from '@/app/courses/[slug]/lessons/[lessonSlug]/page'
 
 const quiz = {
-  id: 'quiz', lesson_id: 'l1', title: 'Check', pass_percentage: 50,
+  id: 'quiz', lesson_id: 'l1', title: 'Check', pass_percentage: 50, version: 'v1',
   questions: [1, 2].map((n) => ({ id: `q${n}`, question: `What is ${n}?`, options: ['a', 'b'] })),
 }
 const payload = (change: Record<string, unknown> = {}, lesson: Record<string, unknown> = {}) => ({
@@ -49,7 +66,12 @@ beforeEach(() => {
   sent = []
   router.push.mockClear()
   auth.user = { id: 'ada' }
-  progress.error = null
+  Object.assign(progress, { error: null, hangs: false })
+  Object.assign(notes, { saved: [], error: null })
+  session.get = async () => ({ data: { session: { access_token: 't' } }, error: null })
+  toasts.length = 0
+  localStorage.clear()
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://ours.supabase.co')
   lessonAnswer = async () => Response.json(payload())
   gradeAnswer = async () => Response.json({ score: 50, passed: true, correctAnswers: 1, totalQuestions: 2, results: [] })
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -66,7 +88,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   box.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
 
@@ -86,6 +110,21 @@ const button = (name: string, within: ParentNode = box) => {
 const press = (name: string, within?: ParentNode) => act(async () => button(name, within).click())
 const choose = (question: number, option: number) =>
   act(async () => main().querySelectorAll<HTMLInputElement>(`[data-question="${question}"] input`)[option].click())
+const write = (words: string) =>
+  act(async () => {
+    const field = box.querySelector('textarea')!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+/** Gone to another page, or reloaded, and back. */
+const reopen = async (as = 'ada') => {
+  await act(async () => root.unmount())
+  root = createRoot(box)
+  auth.user = { id: as }
+  await draw()
+}
+const kept = () => Object.keys(localStorage).filter((key) => /^sabitek:(quiz|notes):/.test(key))
+const chosen = () => Array.from(main().querySelectorAll('fieldset'), (group) => Array.from(group.querySelectorAll('input')).findIndex((one) => one.checked))
 const loads = () => sent.filter((call) => call.url.includes('lesson-data')).length
 const grades = () => sent.filter((call) => call.url.includes('grade'))
 const offline = async () => {
@@ -130,11 +169,7 @@ describe('while a lesson is open', () => {
     await draw()
     await press('Start Quiz', main())
     await choose(0, 1)
-    const notes = box.querySelector('textarea')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(notes, 'my note')
-      notes.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await write('my note')
     for (const next of [offline, async () => Response.json({}, { status: 429 }), async () => Response.json({}, { status: 401 }), async () => Response.json(payload({ notes: { id: 1, content: 'older' } }))]) {
       lessonAnswer = next
       await announce()
@@ -250,6 +285,204 @@ describe('handing in the quiz', () => {
   })
 })
 
+describe('work that is not saved yet', () => {
+  const start = async () => {
+    await draw()
+    await press('Start Quiz', main())
+  }
+
+  it('answers chosen so far are there again, until Cancel', async () => {
+    await start()
+    await choose(1, 0)
+    await reopen()
+    expect(chosen()).toEqual([-1, 0])
+    expect(button('Submit Quiz (1/2)', main())).toBeTruthy()
+    await press('Cancel', main())
+    expect(kept()).toEqual([])
+    await reopen()
+    expect(main().querySelector('fieldset')).toBeNull()
+  })
+
+  it('a hand-in whose result was lost is offered again under the same id, and then forgotten', async () => {
+    gradeAnswer = offline
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    await reopen()
+    expect(chosen()).toEqual([1, 0])
+    expect(main().querySelector('[role=alert]')!.textContent).toContain('we did not get your result')
+    gradeAnswer = async () => Response.json({ score: 50, passed: true, correctAnswers: 1, totalQuestions: 2, results: [] })
+    await press('Try again', main())
+    expect(grades()[1].body).toEqual(grades()[0].body)
+    expect(grades()[0].body.version).toBe('v1')
+    expect(kept()).toEqual([])
+  })
+
+  it('left before the reply came: the same', async () => {
+    gradeAnswer = () => new Promise(() => {})
+    await start()
+    await choose(0, 1)
+    await choose(1, 0)
+    await press('Submit Quiz', main())
+    await reopen()
+    expect(button('Try again', main()).disabled).toBe(false)
+  })
+
+  it('notes are there again and say so, until they are saved', async () => {
+    await draw()
+    await write('my note')
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('my note')
+    expect(box.textContent).toContain('They are not saved yet')
+    notes.error = { code: '', message: 'TypeError: Failed to fetch' }
+    await press('Save Notes')
+    expect(box.textContent).toContain('Your notes are kept on this computer for now')
+    expect(kept()).toHaveLength(1)
+    notes.error = null
+    await press('OK')
+    await press('Save Notes')
+    expect(notes.saved).toEqual(['my note'])
+    expect(kept()).toEqual([])
+    expect(box.textContent).not.toContain('They are not saved yet')
+  })
+
+  it('notes that were saved after all are not called unsaved, and an emptied box does not hide them', async () => {
+    await draw()
+    await write('my note')
+    lessonAnswer = async () => Response.json(payload({ notes: { id: 1, content: 'my note' } }))
+    await reopen()
+    expect(box.textContent).not.toContain('They are not saved yet')
+    expect(kept()).toEqual([])
+    await write(' ')
+    await reopen()
+    expect(box.querySelector('textarea')!.value).toBe('my note')
+  })
+
+  it('another pupil sees none of it', async () => {
+    await start()
+    await choose(0, 1)
+    await write('my note')
+    await reopen('bola')
+    expect(box.querySelector('textarea')!.value).toBe('')
+    expect(main().querySelector('fieldset')).toBeNull()
+    await reopen('ada')
+    expect(chosen()).toEqual([1, -1])
+  })
+})
+
+describe('the teacher changes the quiz meanwhile', () => {
+  const changed = { ...quiz, version: 'v2', questions: [quiz.questions[1], quiz.questions[0]] }
+  const showing = (now: unknown) => async () => Response.json(payload({ quiz: now, quizLessonIds: now ? ['l1'] : [] }))
+  const start = async () => {
+    await draw()
+    await press('Start Quiz', main())
+    await choose(0, 1)
+    await choose(1, 0)
+  }
+  const told = () => main().querySelector('[role=alert]')?.textContent
+
+  it('seen on a refresh, or on coming back: told, and the choices are cleared', async () => {
+    for (const again of [announce, reopen]) {
+      lessonAnswer = showing(quiz)
+      await reopen()
+      await start()
+      lessonAnswer = showing(changed)
+      await again()
+      expect(told()).toBe('Your teacher has changed this quiz. Please choose your answers again.')
+      expect(chosen()).toEqual([-1, -1])
+      expect(main().querySelector('legend')!.textContent).toBe('1. What is 2?')
+      expect(kept()).toEqual([])
+      await press('Cancel', main())
+    }
+  })
+
+  it('found by the server on hand-in: told, and the new quiz is fetched', async () => {
+    await start()
+    lessonAnswer = showing(changed)
+    gradeAnswer = async () => Response.json({ error: 'changed', code: 'quiz_changed' }, { status: 409 })
+    await press('Submit Quiz', main())
+    expect(told()).toBe('Your teacher has changed this quiz. Please choose your answers again.')
+    expect(chosen()).toEqual([-1, -1])
+    expect(main().querySelector('legend')!.textContent).toBe('1. What is 2?')
+  })
+
+  it('a refresh without a change keeps every choice, and a result stays on screen', async () => {
+    await start()
+    await announce()
+    expect(chosen()).toEqual([1, 0])
+    await press('Submit Quiz', main())
+    lessonAnswer = showing(changed)
+    await announce()
+    expect(main().textContent).toContain('Score: 50%')
+  })
+
+  it('a quiz that was taken away is gone on the next refresh, and after a hand-in', async () => {
+    await start()
+    lessonAnswer = showing(null)
+    await announce()
+    expect(main().querySelector('fieldset')).toBeNull()
+    expect(box.textContent).not.toContain('Start Quiz')
+    expect(toasts).toEqual(['Your teacher has taken this quiz away.'])
+    expect(kept()).toEqual([])
+    lessonAnswer = showing(quiz)
+    await reopen()
+    await start()
+    lessonAnswer = showing(null)
+    gradeAnswer = async () => Response.json({ error: 'No quiz for this lesson' }, { status: 404 })
+    await press('Submit Quiz', main())
+    expect(box.textContent).not.toContain('Submit Quiz')
+  })
+})
+
+describe('thirty seconds, the sign-in included', () => {
+  const never = () => new Promise<never>(() => {})
+  const wait = () => act(async () => void (await vi.advanceTimersByTimeAsync(30_000)))
+
+  it('a session that cannot be renewed does not hold up a lesson, a hand-in, notes or "Complete"', async () => {
+    vi.useFakeTimers()
+    const real = session.get
+    session.get = never
+    await draw()
+    await wait()
+    expect(box.textContent).toContain('This lesson did not open')
+    session.get = real
+    await press('Try again')
+    await press('Start Quiz', main())
+    await choose(0, 1)
+    await choose(1, 0)
+    session.get = never
+    await press('Submit Quiz', main())
+    expect(button('Saving your answers…', main()).disabled).toBe(true)
+    await wait()
+    expect(button('Try again', main()).disabled).toBe(false)
+    expect(grades()).toHaveLength(0)
+    // The database client renews the session for itself, and hangs the same way.
+    progress.hangs = true
+    await write('my note')
+    await press('Save Notes')
+    await wait()
+    expect(box.textContent).toContain('Your notes are kept on this computer for now')
+    await press('OK')
+    session.get = real
+    lessonAnswer = async () => Response.json(payload({ quiz: null, quizLessonIds: [] }))
+    await reopen()
+    await press('Complete')
+    await wait()
+    expect(box.textContent).toContain('We could not mark this lesson complete')
+  })
+
+  it('a renewal the line refused is a lost connection, not "signed out"', async () => {
+    session.get = async () => ({ data: { session: null }, error: { name: 'AuthRetryableFetchError' } })
+    await draw()
+    expect(box.textContent).toContain('This lesson did not open')
+    expect(router.push).not.toHaveBeenCalled()
+    session.get = async () => ({ data: { session: null }, error: null })
+    await press('Try again')
+    expect(router.push).toHaveBeenCalledWith('/auth/login?redirect=%2Fcourses%2Fmaths%2Flessons%2Fone')
+  })
+})
+
 describe('the end of the course', () => {
   const certificate = () => Array.from(box.querySelectorAll('a')).find((link) => link.textContent!.includes('Get certificate'))
 
@@ -303,10 +536,19 @@ describe('videos and files wait to be asked for', () => {
   })
 
   it('a PDF and slides open on a tap', async () => {
-    await openWith({ content_type: 'pdf', pdf_url: 'https://files.example/a.pdf' })
+    const file = 'https://ours.supabase.co/storage/v1/object/public/course-materials/a.pdf'
+    await openWith({ content_type: 'pdf', pdf_url: file })
     expect(box.querySelector('iframe')).toBeNull()
     await press('Open the PDF')
-    expect(box.querySelector('iframe')!.src).toContain('https://files.example/a.pdf')
+    expect(box.querySelector('iframe')!.src).toContain(file)
+  })
+
+  it("somebody else's page is never put in our frame: a link says where it goes", async () => {
+    await openWith({ content_type: 'pdf', pdf_url: 'https://files.example/sign-in' })
+    expect(box.textContent).toContain('This lesson is a PDF on another website: files.example')
+    expect(box.textContent).not.toContain('Open the PDF')
+    const link = Array.from(box.querySelectorAll('a')).find((a) => a.textContent === 'Open the file in a new tab')!
+    expect([link.href, link.target, link.rel]).toEqual(['https://files.example/sign-in', '_blank', 'noopener noreferrer'])
   })
 
   it('an address that is not one is never used', async () => {

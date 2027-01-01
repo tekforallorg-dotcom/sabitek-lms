@@ -145,29 +145,64 @@ function UploadedVideo({ title, src }: { title: string; src: string | null }) {
   )
 }
 
-/** Where a file can be read inside the page. Null when it can only be opened in a tab of its own. */
+const isPowerPoint = (url: URL) => /\.pptx?$/i.test(url.pathname)
+
+/** A file uploaded to this site. Our storage answers with a web page as plain text, never as a page. */
+function isOurs(url: URL): boolean {
+  const storage = new URL('/storage/v1/object/', process.env.NEXT_PUBLIC_SUPABASE_URL)
+  return url.origin === storage.origin && url.pathname.startsWith(storage.pathname)
+}
+
+/**
+ * Where a file can be read inside the page. Null when it can only be opened in
+ * a tab of its own: what is at another website's address can be any page, and
+ * inside our frame its sign-in form would look like ours.
+ */
 export function previewAddress(kind: 'PDF' | 'slides', file: string): string | null {
-  if (kind === 'PDF') return `${file}#toolbar=1&navpanes=0&scrollbar=1&view=FitH`
   const url = new URL(file)
-  const isOn = (...sites: string[]) => sites.some((site) => url.hostname === site || url.hostname.endsWith(`.${site}`))
-  if ((url.hostname === 'docs.google.com' && url.pathname.startsWith('/presentation')) || isOn('onedrive.live.com', 'office.com')) {
-    return file.replace('/edit', '/embed').replace('/view', '/embed')
+  if (kind === 'PDF') {
+    // No sandbox on this frame: Chrome's own PDF reader refuses to open in one.
+    return isOurs(url) && /\.pdf$/i.test(url.pathname) ? `${url.href}#toolbar=1&navpanes=0&scrollbar=1&view=FitH` : null
   }
-  if (/\.pptx?$/i.test(url.pathname)) {
-    return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(file)}`
+  if (isPowerPoint(url) && (url.protocol === 'https:' || isOurs(url))) {
+    return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(url.href)}`
   }
-  return null
+  if (url.protocol !== 'https:') return null
+  if (url.hostname === 'docs.google.com' && url.pathname.startsWith('/presentation/')) {
+    url.pathname = url.pathname.replace(/\/(edit|view|preview)$/, '/embed')
+    return url.href
+  }
+  if (url.hostname === 'onedrive.live.com') {
+    url.pathname = url.pathname.replace(/^\/(edit|view)(\.aspx)?$/, '/embed')
+    return url.pathname === '/embed' ? url.href : null
+  }
+  return url.hostname === 'view.officeapps.live.com' && url.pathname === '/op/embed.aspx' ? url.href : null
 }
 
 function Document({ title, kind, file }: { title: string; kind: 'PDF' | 'slides'; file: string | null }) {
   const [open, setOpen] = useState(false)
   if (!file) return <NothingToOpen what={kind === 'PDF' ? 'PDF' : 'presentation'} />
+  const url = new URL(file)
   const preview = previewAddress(kind, file)
-  const isFile = kind === 'PDF' || /\.pptx?$/i.test(new URL(file).pathname)
+  const isFile = kind === 'PDF' || isPowerPoint(url)
+  const what = kind === 'PDF' ? 'This lesson is a PDF' : 'This lesson is a set of slides'
+
+  if (!preview) {
+    return (
+      <div className="bg-white rounded-xl border border-gray-200 p-6 sm:p-8 text-center">
+        <FileText className="w-8 h-8 mx-auto mb-3 text-red-500" aria-hidden="true" />
+        <p className="text-sm text-gray-600 mb-4 break-words">
+          {what}
+          {isOurs(url) ? '.' : ` on another website: ${url.hostname}`}
+        </p>
+        <NewTabLink href={file}>Open the file in a new tab</NewTabLink>
+      </div>
+    )
+  }
 
   return (
     <div className="w-full">
-      {preview && open ? (
+      {open ? (
         <div className={`${FRAME} bg-gray-100`}>
           <iframe
             src={preview}
@@ -180,14 +215,10 @@ function Document({ title, kind, file }: { title: string; kind: 'PDF' | 'slides'
       ) : (
         <div className="bg-white rounded-xl border border-gray-200 p-6 sm:p-8 text-center">
           <FileText className="w-8 h-8 mx-auto mb-3 text-red-500" aria-hidden="true" />
-          <p className="text-sm text-gray-600 mb-4">
-            {kind === 'PDF' ? 'This lesson is a PDF.' : 'This lesson is a set of slides.'}
-          </p>
-          {preview && (
-            <Button className={MAIN_BUTTON} onClick={() => setOpen(true)}>
-              {kind === 'PDF' ? 'Open the PDF' : 'Open the slides'}
-            </Button>
-          )}
+          <p className="text-sm text-gray-600 mb-4">{what}.</p>
+          <Button className={MAIN_BUTTON} onClick={() => setOpen(true)}>
+            {kind === 'PDF' ? 'Open the PDF' : 'Open the slides'}
+          </Button>
         </div>
       )}
       <div className="mt-3 flex flex-wrap gap-2">

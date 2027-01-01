@@ -13,7 +13,9 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
  * else. Without this check a signed-in person who never enrolled could call
  * the grading and certificate routes directly.
  *
- * `course` is for a route that has read the course already.
+ * `course` is for a route that has read the course already. Such a route also
+ * reports a failed read for what it is (this throws), so that an enrolled pupil
+ * is not told to enrol because the database was slow.
  */
 export async function canDoCourseWork(
   userId: string,
@@ -32,11 +34,14 @@ export async function canDoCourseWork(
       supabaseAdmin.from('users').select('is_super_admin').eq('id', userId).maybeSingle(),
     ])
 
+    const unread = enrolmentRes.error ?? adminRes.error
+    if (course && unread) throw new Error(unread.message)
     if (!courseRes.data) return false
     if (courseRes.data.instructor_id === userId) return true
     if (adminRes.data?.is_super_admin === true) return true
     return (enrolmentRes.data || []).length > 0
-  } catch {
+  } catch (error) {
+    if (course) throw error
     // Fail closed: graded work and certificates are not handed out on an error.
     return false
   }

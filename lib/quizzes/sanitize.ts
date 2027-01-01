@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 /**
@@ -27,6 +28,23 @@ export interface SanitizedQuiz {
   pass_percentage: number
   time_limit: number | null
   questions: Array<{ id: string; question: string; options: string[] }>
+  /** Sent back with the answers: see quizVersion. */
+  version: string
+}
+
+/** The questions as a learner sees them: correct answers and explanations deliberately withheld. */
+function asShown(questions: any[]): SanitizedQuiz['questions'] {
+  return questions.map((q, i) => ({ id: q.id || `q-${i}`, question: q.question, options: q.options }))
+}
+
+/**
+ * A short mark of the questions and options as shown. An answer is the place of
+ * an option in its list, so after a teacher moves or rewords one, "the second"
+ * means something else: grading compares this with the quiz as it is now.
+ * Changing which answer is right, or the pass mark, does not change it.
+ */
+export function quizVersion(questions: any[]): string {
+  return createHash('sha256').update(JSON.stringify(asShown(questions))).digest('hex').slice(0, 16)
 }
 
 /**
@@ -67,12 +85,7 @@ export async function readLessonQuiz(lessonId: string) {
  * never leak into a client payload.
  */
 export async function getLessonQuiz(lessonId: string): Promise<SanitizedQuiz | null> {
-  const quiz = await readLessonQuiz(lessonId).catch((error) => {
-    // Log loudly: without its quiz a gated lesson cannot be completed. The
-    // lesson itself still loads, so a database hiccup does not blank the page.
-    console.error(error.message)
-    return null
-  })
+  const quiz = await readLessonQuiz(lessonId)
   return quiz && {
     id: quiz.id,
     lesson_id: lessonId,
@@ -80,12 +93,8 @@ export async function getLessonQuiz(lessonId: string): Promise<SanitizedQuiz | n
     description: null, // the quizzes table has no description column
     pass_percentage: quiz.pass_percentage,
     time_limit: quiz.time_limit_minutes,
-    questions: quiz.questions.map((q: any, i: number) => ({
-      id: q.id || `q-${i}`,
-      question: q.question,
-      options: q.options,
-      // correct_answer and explanation deliberately withheld
-    })),
+    questions: asShown(quiz.questions),
+    version: quizVersion(quiz.questions),
   }
 }
 
@@ -95,6 +104,9 @@ export async function getLessonQuiz(lessonId: string): Promise<SanitizedQuiz | n
  * in the course. A quiz with none to show (no questions yet, or questions an
  * old version saved as text) is read in full, so the answer is always the one
  * `parseQuizQuestions` would give.
+ *
+ * Throws when they could not be read: "no quizzes" would open every lesson that
+ * is waiting for one to be passed.
  */
 export async function getQuizLessonIds(lessonIds: string[]): Promise<string[]> {
   if (lessonIds.length === 0) return []
@@ -102,14 +114,14 @@ export async function getQuizLessonIds(lessonIds: string[]): Promise<string[]> {
     .from('quizzes')
     .select('id, lesson_id, first:questions->0->>question')
     .in('lesson_id', lessonIds)
-  if (error) console.error('Failed to load lesson quizzes:', error.message)
+  if (error) throw new Error(`Failed to load lesson quizzes: ${error.message}`)
   const rows = (data ?? []) as unknown as { id: string; lesson_id: string | null; first?: string | null }[]
 
   const unclear = rows.filter((row) => !row.first).map((row) => row.id)
   const filled = new Set<string>()
   if (unclear.length > 0) {
     const { data: whole, error: failed } = await supabaseAdmin.from('quizzes').select('id, questions').in('id', unclear)
-    if (failed) console.error('Failed to load lesson quizzes:', failed.message)
+    if (failed) throw new Error(`Failed to load lesson quizzes: ${failed.message}`)
     for (const quiz of whole ?? []) if (parseQuizQuestions(quiz.questions).length > 0) filled.add(quiz.id)
   }
 
@@ -124,10 +136,11 @@ export async function getSanitizedLessonQuiz(
   courseId: string,
   lessonId: string
 ): Promise<{ quiz: SanitizedQuiz | null; quizLessonIds: string[] }> {
-  const { data: lessonRows } = await supabaseAdmin
+  const { data: lessonRows, error } = await supabaseAdmin
     .from('lessons')
     .select('id')
     .eq('course_id', courseId)
+  if (error) throw new Error(error.message)
   const lessonIds = (lessonRows || []).map((l) => l.id)
   const [quiz, quizLessonIds] = await Promise.all([
     lessonIds.includes(lessonId) ? getLessonQuiz(lessonId) : null,

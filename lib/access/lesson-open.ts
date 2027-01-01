@@ -24,7 +24,7 @@ import type { CourseFacts } from '@/lib/access/course-open.server'
  *    locked behind an earlier course of that program. Decided exactly as the
  *    lesson loader decides it (see /api/learner/lesson-data).
  *
- * Throws when the database cannot answer the lesson-order question. Callers
+ * Throws when the database cannot answer either question. Callers
  * already turn an error into a "try again" response; treating an outage as
  * "locked" would tell a learner to go back and redo work they have done.
  *
@@ -71,11 +71,12 @@ async function lockedByProgramOrder(userId: string, courseId: string): Promise<b
   const access = await checkCourseAccess(supabaseAdmin, userId, courseId)
   if (access.accessType !== 'cohort_sponsored') return false
 
-  const { data: course } = await supabaseAdmin
+  const { data: course, error } = await supabaseAdmin
     .from('courses')
     .select('instructor_id')
     .eq('id', courseId)
     .maybeSingle()
+  if (error) throw new Error(`Lesson lock check failed: ${error.message}`)
   if (course?.instructor_id === userId) return false
 
   return (await getProgramLockForCourse(userId, courseId)).locked

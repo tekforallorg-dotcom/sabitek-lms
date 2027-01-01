@@ -39,6 +39,8 @@ interface CourseBasicInfo {
  * @param userId - User ID to check access for
  * @param courseId - Course ID to check access to
  * @returns Access result with type and optional cohort info
+ * @throws when something could not be read: "no access" would be a guess, and
+ *   whoever asks about locks would take it for "not in a programme, so open"
  */
 export async function checkCourseAccess(
   supabaseAdmin: SupabaseClient,
@@ -50,9 +52,10 @@ export async function checkCourseAccess(
     .from('courses')
     .select('id, is_free, price')
     .eq('id', courseId)
-    .single()
+    .maybeSingle()
 
-  if (courseError || !course) {
+  if (courseError) throw new Error(courseError.message)
+  if (!course) {
     console.error('Course not found for access check:', courseId)
     return { hasAccess: false, accessType: 'none' }
   }
@@ -63,15 +66,16 @@ export async function checkCourseAccess(
   }
 
   // 3. Check if user has purchased the course
-  const { data: purchase } = await supabaseAdmin
+  const { data: purchases, error: purchaseError } = await supabaseAdmin
     .from('course_purchases')
     .select('id')
     .eq('user_id', userId)
     .eq('course_id', courseId)
     .eq('status', 'successful')
-    .maybeSingle()
+    .limit(1)
 
-  if (purchase) {
+  if (purchaseError) throw new Error(purchaseError.message)
+  if ((purchases ?? []).length > 0) {
     return { hasAccess: true, accessType: 'purchased' }
   }
 
@@ -128,7 +132,8 @@ async function checkCohortAccess(
     .eq('user_id', userId)
     .in('status', ['active', 'completed'])
 
-  if (membershipError || !memberships || memberships.length === 0) {
+  if (membershipError) throw new Error(membershipError.message)
+  if (!memberships || memberships.length === 0) {
     return null
   }
 
@@ -141,7 +146,8 @@ async function checkCohortAccess(
     .in('id', cohortIds)
     .eq('status', 'active')
 
-  if (cohortsError || !cohorts || cohorts.length === 0) {
+  if (cohortsError) throw new Error(cohortsError.message)
+  if (!cohorts || cohorts.length === 0) {
     return null
   }
 
@@ -154,7 +160,8 @@ async function checkCohortAccess(
     .in('program_id', programIds)
     .eq('course_id', courseId)
 
-  if (pcError || !programCourses || programCourses.length === 0) {
+  if (pcError) throw new Error(pcError.message)
+  if (!programCourses || programCourses.length === 0) {
     return null
   }
 

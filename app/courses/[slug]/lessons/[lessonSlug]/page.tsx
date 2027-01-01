@@ -7,7 +7,9 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Textarea } from '@/components/ui/textarea'
 import { supabase } from '@/lib/supabase'
 import { authFetch } from '@/lib/auth-fetch'
-import { askServer, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
+import { QUIZ_CHANGED } from '@/lib/api-refusals'
+import { askServer, inTime, whatToDo, worthTryingAgain } from '@/lib/lessons/ask'
+import { keepNotesDraft, keepQuizDraft, notesDraft, quizDraft } from '@/lib/lessons/drafts'
 import { signInPath } from '@/lib/post-auth-redirect'
 import { createSubmissions } from '@/lib/quizzes/submission'
 import { useAuthContext } from '@/components/providers/auth-provider'
@@ -89,7 +91,51 @@ interface Quiz {
   }>
   pass_percentage: number
   time_limit?: number
+  /** Which questions and options these are. Goes back with the answers. */
+  version: string
   created_by: string
+}
+
+const CHANGED = 'Your teacher has changed this quiz. Please choose your answers again.'
+const SENT = 'Your answers are still here, but we did not get your result.'
+
+/** One note for each pupil and lesson. Older ones hold their words in `notes`, newer ones in `content`. Returns its id. */
+async function storeNotes(userId: string, lessonId: string, words: string, signal: AbortSignal): Promise<string> {
+  const at = new Date().toISOString()
+  const { data: existing, error: unread } = await supabase
+    .from('lesson_notes')
+    .select('id')
+    .eq('lesson_id', lessonId)
+    .eq('user_id', userId)
+    .abortSignal(signal)
+    .maybeSingle()
+  if (unread) throw unread
+
+  const { data, error } = existing
+    ? await supabase
+        .from('lesson_notes')
+        // The reader takes `notes` first.
+        .update({ notes: words, updated_at: at })
+        .eq('id', existing.id)
+        .eq('user_id', userId)
+        .select('id')
+        .abortSignal(signal)
+        .single()
+    : await supabase
+        .from('lesson_notes')
+        .insert([{ user_id: userId, lesson_id: lessonId, content: words, created_at: at, updated_at: at }])
+        .select('id')
+        .abortSignal(signal)
+        .single()
+  if (error) throw error
+  return data.id
+}
+
+/** The session, renewed if it has run out. Throws when that could not be done: it is not the same as signed out. */
+async function accessToken(): Promise<string | null> {
+  const { data, error } = await supabase.auth.getSession()
+  if (!data.session && error?.name === 'AuthRetryableFetchError') throw error
+  return data.session?.access_token ?? null
 }
 
 interface ModalProps {
@@ -225,6 +271,8 @@ export default function LessonViewerPage() {
   const [notesSaved, setNotesSaved] = useState(false)
   // What is in the notes box and not saved yet. A refresh must not replace it.
   const unsavedNotes = useRef<string | null>(null)
+  // The box was filled from this computer: typed before, never saved.
+  const [notesKept, setNotesKept] = useState(false)
 
   // Quiz state
   const [quiz, setQuiz] = useState<Quiz | null>(null)
@@ -258,6 +306,15 @@ export default function LessonViewerPage() {
   const askingFor = useRef<string | null>(null)
   // Counts what the pupil has saved from this page. See fetchLessonData.
   const saves = useRef(0)
+  // The quiz on screen as it is now, for an answer that was asked for earlier.
+  const quizOnScreen = useRef({ version: '', chosen: false, marked: false })
+  useEffect(() => {
+    quizOnScreen.current = {
+      version: quiz?.version ?? '',
+      chosen: Object.keys(selectedAnswers).length > 0,
+      marked: quizSubmitted,
+    }
+  }, [quiz, selectedAnswers, quizSubmitted])
 
   const [modal, setModal] = useState<{
     isOpen: boolean
@@ -320,6 +377,7 @@ export default function LessonViewerPage() {
       if (!quiet) {
         shownFor.current = null
         unsavedNotes.current = null
+        submissions.current.finished()
         setLoading(true)
         setLoadProblem(null)
         setProgramLock(null)
@@ -336,16 +394,10 @@ export default function LessonViewerPage() {
       // attempts, session] -> access -> quiz). Client-side state/gating
       // logic below is unchanged - it is just fed from one payload.
       const lessonPath = `/courses/${params.slug}/lessons/${params.lessonSlug}`
-      const { data: { session } } = await supabase.auth.getSession()
-      const accessToken = session?.access_token
-      if (!accessToken) {
-        if (!quiet) leaveFor(signInPath(lessonPath))
-        return
-      }
-
       const reply = await askServer(
         `/api/learner/lesson-data?courseSlug=${encodeURIComponent(String(params.slug))}&lessonSlug=${encodeURIComponent(String(params.lessonSlug))}`,
-        { headers: { Authorization: `Bearer ${accessToken}` } }
+        {},
+        accessToken
       )
       // Another lesson, or another pupil, was opened meanwhile.
       if (askingFor.current !== wanted) return
@@ -436,15 +488,16 @@ export default function LessonViewerPage() {
       setProgramLock(null)
 
       // Notes for the current lesson (normalized server-side).
-      if (quiet && unsavedNotes.current !== null) {
-        // Still being written.
-      } else if (data.notes) {
-        setNotesContent(data.notes.content || '')
-        setNotesId(data.notes.id)
-      } else {
-        setNotesContent('')
-        setNotesId(null)
+      if (!quiet) {
+        const kept = notesDraft(user.id, currentLesson.id)
+        // Saved after all: only word of it was lost.
+        if (kept?.trim() === (data.notes?.content || '').trim()) keepNotesDraft(user.id, currentLesson.id, null)
+        else unsavedNotes.current = kept
+        setNotesKept(unsavedNotes.current !== null)
       }
+      setNotesId(data.notes?.id ?? null)
+      // What is still being written stays.
+      setNotesContent((now) => (quiet && unsavedNotes.current !== null ? now : (unsavedNotes.current ?? data.notes?.content ?? '')))
 
       // Sanitized quiz - correct answers never reach the browser (grading
       // happens in /api/quizzes/grade).
@@ -476,12 +529,8 @@ export default function LessonViewerPage() {
         return
       }
 
-      if (serverQuiz) {
-        setQuiz(serverQuiz)
-        setQuizAttempts(attemptRows.filter((a) => a.lesson_id === currentLesson.id).length)
-      } else if (!quiet) {
-        setQuiz(null)
-      }
+      showQuizFrom(serverQuiz, user.id, currentLesson.id, quiet)
+      if (serverQuiz) setQuizAttempts(attemptRows.filter((a) => a.lesson_id === currentLesson.id).length)
       shownFor.current = wanted
     } catch (error) {
       console.error('Error fetching lesson data:', error)
@@ -492,6 +541,46 @@ export default function LessonViewerPage() {
         // On the way to another page the loader stays, instead of half a lesson.
         if (!leaving) setLoading(false)
       }
+    }
+  }
+
+  /** The quiz as the teacher has it now, with what this pupil had chosen if that still means the same. */
+  const showQuizFrom = (now: Quiz | null, userId: string, lessonId: string, quiet: boolean) => {
+    const clear = (why?: string) => {
+      keepQuizDraft(userId, lessonId, null)
+      submissions.current.finished()
+      setSelectedAnswers({})
+      setQuizMessage(why ? { text: why, retry: false } : null)
+    }
+
+    if (quiet) {
+      const { version, chosen, marked } = quizOnScreen.current
+      // On its way to be marked: the server says if it has changed. Marked: the
+      // result belongs to the questions it was given for.
+      if (sending.current || (now && marked)) return
+      if (!now && version) {
+        clear()
+        setShowQuiz(false)
+        setQuizSubmitted(false)
+        setQuizResults(null)
+        toast.warning('Your teacher has taken this quiz away.')
+      } else if (now && version && now.version !== version && chosen) {
+        clear(CHANGED)
+      }
+      setQuiz(now)
+      return
+    }
+
+    setQuiz(now)
+    const kept = quizDraft(userId, lessonId)
+    if (!kept) return
+    if (!now) return keepQuizDraft(userId, lessonId, null)
+    setShowQuiz(true)
+    if (kept.version !== now.version) return clear(CHANGED)
+    setSelectedAnswers(kept.answers)
+    if (kept.sent) {
+      submissions.current.resume(lessonId, kept.version, kept.answers, kept.sent)
+      setQuizMessage({ text: `${SENT} Press Try again. Your answers will only count once.`, retry: true })
     }
   }
 
@@ -518,42 +607,45 @@ export default function LessonViewerPage() {
       return
     }
 
-    try {
-      const { error } = await supabase
-        .from('user_progress')
-        .upsert(
+    const notReached = () =>
+      showModal(
+        'Not saved yet',
+        'We could not mark this lesson complete. Check your internet connection, then press Try again.',
+        'warning',
+        [
+          { label: 'Close', onClick: closeModal, variant: 'secondary' },
           {
-            user_id: user.id,
-            lesson_id: lesson.id,
-            course_id: course?.id,
-            completed_at: new Date().toISOString(),
+            label: 'Try again',
+            onClick: () => {
+              closeModal()
+              markAsComplete(options)
+            },
+            variant: 'primary',
           },
-          { onConflict: 'user_id,lesson_id' }
-        )
-        .select()
+        ]
+      )
+
+    try {
+      const { error } = await inTime(async (signal) =>
+        supabase
+          .from('user_progress')
+          .upsert(
+            {
+              user_id: user.id,
+              lesson_id: lesson.id,
+              course_id: course?.id,
+              completed_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id,lesson_id' }
+          )
+          .select()
+          .abortSignal(signal)
+      )
 
       if (error) {
         console.error('Mark complete error:', error)
         // The database gives every refusal a code. Without one, it was never reached.
-        if (!error.code) {
-          showModal(
-            'Not saved yet',
-            'We could not mark this lesson complete. Check your internet connection, then press Try again.',
-            'warning',
-            [
-              { label: 'Close', onClick: closeModal, variant: 'secondary' },
-              {
-                label: 'Try again',
-                onClick: () => {
-                  closeModal()
-                  markAsComplete(options)
-                },
-                variant: 'primary',
-              },
-            ]
-          )
-          return
-        }
+        if (!error.code) return notReached()
         showModal(
           'Not available yet',
           'This lesson cannot be completed yet. You may need to finish the previous lesson, pass its quiz, or complete an earlier course in your program first.',
@@ -561,130 +653,74 @@ export default function LessonViewerPage() {
         )
         return
       }
-
-      saves.current++
-      setIsCompleted(true)
-      setCompletedLessonIds((prev) => {
-        const next = new Set(prev)
-        next.add(lesson.id)
-        return next
-      })
-
-      // Completing a lesson counts toward the daily goal + streak
-      authFetch('/api/sabibot/memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update_streak' }),
-      }).catch(() => {})
-
-      const { data: completedLessons } = await supabase
-        .from('user_progress')
-        .select('id')
-        .eq('user_id', user.id)
-        .eq('course_id', course?.id)
-        .not('completed_at', 'is', null)
-
-      const progress = Math.round(((completedLessons?.length || 0) / lessons.length) * 100)
-
-      await supabase
-        .from('course_enrollments')
-        .update({ progress_percentage: progress })
-        .eq('user_id', user.id)
-        .eq('course_id', course?.id)
     } catch (error) {
-      console.error('Unexpected error:', error)
-      showModal(
-        'Not available yet',
-        'We could not mark this lesson complete right now. Please refresh the page and try again in a moment.',
-        'error'
-      )
+      console.error('Mark complete error:', error)
+      return notReached()
+    }
+
+    saves.current++
+    setIsCompleted(true)
+    setCompletedLessonIds((prev) => {
+      const next = new Set(prev)
+      next.add(lesson.id)
+      return next
+    })
+
+    // Completing a lesson counts toward the daily goal + streak
+    authFetch('/api/sabibot/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update_streak' }),
+    }).catch(() => {})
+
+    // The lesson is complete whether or not this figure is kept up to date.
+    try {
+      await inTime(async (signal) => {
+        const { data: completedLessons, error } = await supabase
+          .from('user_progress')
+          .select('id')
+          .eq('user_id', user.id)
+          .eq('course_id', course?.id)
+          .not('completed_at', 'is', null)
+          .abortSignal(signal)
+        if (error) throw error
+
+        const progress = Math.round(((completedLessons?.length || 0) / lessons.length) * 100)
+
+        await supabase
+          .from('course_enrollments')
+          .update({ progress_percentage: progress })
+          .eq('user_id', user.id)
+          .eq('course_id', course?.id)
+          .abortSignal(signal)
+      })
+    } catch (error) {
+      console.error('Progress figure not updated:', error)
     }
   }
 
   const saveNotes = async () => {
     if (!lesson || !user || !notesContent.trim()) return
 
+    const typed = notesContent
     setSavingNotes(true)
     setNotesSaved(false)
-    const savedNotes = () => {
+    try {
+      setNotesId(await inTime((signal) => storeNotes(user.id, lesson.id, typed.trim(), signal)))
       saves.current++
-      if (unsavedNotes.current === notesContent) unsavedNotes.current = null
+      if (unsavedNotes.current === typed) unsavedNotes.current = null
+      // Whatever was typed while this was being saved is still only here.
+      if (notesDraft(user.id, lesson.id) === typed) keepNotesDraft(user.id, lesson.id, null)
+      setNotesKept(false)
       setNotesSaved(true)
       setTimeout(() => setNotesSaved(false), 3000)
-    }
-
-    try {
-      const { data: existingNote } = await supabase
-        .from('lesson_notes')
-        .select('*')
-        .eq('lesson_id', lesson.id)
-        .eq('user_id', user.id)
-        .maybeSingle()
-
-      if (existingNote) {
-        const updateData: any = { updated_at: new Date().toISOString() }
-        if ('notes' in existingNote) updateData.notes = notesContent.trim()
-        else if ('content' in existingNote) updateData.content = notesContent.trim()
-        else if ('note_content' in existingNote) updateData.note_content = notesContent.trim()
-        else updateData.content = notesContent.trim()
-
-        const { error: updateError } = await supabase
-          .from('lesson_notes')
-          .update(updateData)
-          .eq('id', existingNote.id)
-          .eq('user_id', user.id)
-
-        if (updateError) {
-          console.error('Notes update error:', updateError)
-          showModal('Not saved', 'We could not save your notes right now. Please try again in a moment.', 'error')
-        } else {
-          setNotesId(existingNote.id)
-          savedNotes()
-        }
-      } else {
-        const noteData = {
-          user_id: user.id,
-          lesson_id: lesson.id,
-          content: notesContent.trim(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }
-
-        const { data: newNote, error: insertError } = await supabase
-          .from('lesson_notes')
-          .insert([noteData])
-          .select()
-          .single()
-
-        if (insertError) {
-          const altNoteData = {
-            user_id: user.id,
-            lesson_id: lesson.id,
-            notes: notesContent.trim(),
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          }
-
-          const { data: altNewNote, error: altInsertError } = await supabase
-            .from('lesson_notes')
-            .insert([altNoteData])
-            .select()
-            .single()
-
-          if (altInsertError) {
-            showModal('Error', 'Failed to create notes. Please check the table structure.', 'error')
-          } else {
-            setNotesId(altNewNote.id)
-            savedNotes()
-          }
-        } else {
-          setNotesId(newNote.id)
-          savedNotes()
-        }
-      }
     } catch (error) {
-      console.error('Unexpected error:', error)
-      showModal('Not saved', 'We could not save your notes right now. Please try again in a moment.', 'error')
+      console.error('Notes not saved:', error)
+      showModal(
+        'Not saved yet',
+        'Your notes are kept on this computer for now. Check your internet connection, then press Save Notes again.',
+        'error'
+      )
     } finally {
       setSavingNotes(false)
     }
@@ -692,7 +728,9 @@ export default function LessonViewerPage() {
 
   const handleAnswerSelect = (questionId: string, answerIndex: number) => {
     setQuizMessage(null)
-    setSelectedAnswers((prev) => ({ ...prev, [questionId]: answerIndex }))
+    const answers = { ...selectedAnswers, [questionId]: answerIndex }
+    setSelectedAnswers(answers)
+    if (user && lesson && quiz) keepQuizDraft(user.id, lesson.id, { answers, version: quiz.version })
   }
 
   /** The quiz is drawn twice, for phones and for wider screens. Only one of the two can be seen. */
@@ -713,29 +751,24 @@ export default function LessonViewerPage() {
       return
     }
 
+    let quizIsOld = false
     sending.current = true
     setSubmitting(true)
     setQuizMessage(null)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const reply = session
-        ? await askServer(
-            '/api/quizzes/grade',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${session.access_token}`,
-              },
-              body: JSON.stringify({
-                lessonId: lesson.id,
-                answers: selectedAnswers,
-                submissionId: submissions.current.idFor(lesson.id, selectedAnswers),
-              }),
-            },
-            45_000
-          )
-        : { status: 401, body: {} }
+      const answers = selectedAnswers
+      const submissionId = submissions.current.idFor(lesson.id, quiz.version, answers)
+      // Kept as sent before it is: the page can be left, or closed, before the reply.
+      keepQuizDraft(user.id, lesson.id, { answers, version: quiz.version, sent: submissionId })
+      const reply = await askServer(
+        '/api/quizzes/grade',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lessonId: lesson.id, answers, submissionId, version: quiz.version }),
+        },
+        accessToken
+      )
 
       if (reply.status === 401) {
         setQuizMessage({
@@ -746,12 +779,22 @@ export default function LessonViewerPage() {
       }
       if (worthTryingAgain(reply)) {
         setQuizMessage({
-          text: `Your answers are still here, but we did not get your result. ${whatToDo(reply)} Your answers will only count once.`,
+          text: `${SENT} ${whatToDo(reply)} Your answers will only count once.`,
           retry: true,
         })
         return
       }
+      if (reply.body.code === QUIZ_CHANGED) {
+        keepQuizDraft(user.id, lesson.id, null)
+        submissions.current.finished()
+        setSelectedAnswers({})
+        setQuizMessage({ text: CHANGED, retry: false })
+        quizIsOld = true
+        return
+      }
       if (reply.status !== 200) {
+        // 404: the teacher has taken the quiz, or the lesson, away.
+        quizIsOld = reply.status === 404
         setQuizMessage({ text: reply.body.error || 'Your quiz could not be marked. Please tell your teacher.', retry: false })
         return
       }
@@ -759,6 +802,7 @@ export default function LessonViewerPage() {
       const { score, passed, correctAnswers, totalQuestions, results } = reply.body
 
       submissions.current.finished()
+      keepQuizDraft(user.id, lesson.id, null)
       saves.current++
       setQuizResults({ score, passed, correctAnswers, totalQuestions, results })
       setQuizSubmitted(true)
@@ -779,12 +823,13 @@ export default function LessonViewerPage() {
     } catch (error) {
       console.error('Error submitting quiz:', error)
       setQuizMessage({
-        text: `Your answers are still here, but we did not get your result. ${whatToDo({ status: 0, body: null })} Your answers will only count once.`,
+        text: `${SENT} ${whatToDo({ status: 0, body: null })} Your answers will only count once.`,
         retry: true,
       })
     } finally {
       sending.current = false
       setSubmitting(false)
+      if (quizIsOld) fetchLessonData()
     }
   }
 
@@ -1078,6 +1123,7 @@ export default function LessonViewerPage() {
                                 setShowQuiz(false)
                                 setSelectedAnswers({})
                                 setQuizMessage(null)
+                                if (user && lesson) keepQuizDraft(user.id, lesson.id, null)
                               }}
                               className="w-full text-sm bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
                               size="sm"
@@ -1392,13 +1438,17 @@ export default function LessonViewerPage() {
                       value={notesContent}
                       onChange={(e) => {
                         unsavedNotes.current = e.target.value
+                        if (user && lesson) keepNotesDraft(user.id, lesson.id, e.target.value)
                         setNotesContent(e.target.value)
                       }}
                       placeholder="Take notes while learning..."
                       rows={7}
                       className="w-full resize-none text-sm bg-white/70 border-gray-200 focus:border-red-300 focus:ring-red-300 rounded-xl"
                     />
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                      {notesKept && (
+                        <p className="text-xs text-amber-700">You wrote these before. They are not saved yet.</p>
+                      )}
                       <Button
                         onClick={saveNotes}
                         disabled={savingNotes || !notesContent.trim()}

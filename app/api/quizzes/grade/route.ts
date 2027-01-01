@@ -6,7 +6,8 @@ import { maySeeCourse } from '@/lib/access/course-open.server'
 import { canDoCourseWork } from '@/lib/access/course-entitlement'
 import { isLessonLocked, LESSON_LOCKED_MESSAGE } from '@/lib/access/lesson-open'
 import { classworkPupil } from '@/lib/classwork.server'
-import { readLessonQuiz } from '@/lib/quizzes/sanitize'
+import { quizVersion, readLessonQuiz } from '@/lib/quizzes/sanitize'
+import { QUIZ_CHANGED } from '@/lib/api-refusals'
 import { uuidSchema } from '@/lib/validations'
 import type { Json } from '@/types/supabase'
 
@@ -67,6 +68,10 @@ const hasNoSubmissionColumn = (error: { code?: string } | null) => error?.code =
  * `submissionId` is made by the page for one set of answers and sent again with
  * every retry of it. On a slow line the answers often arrive and the reply does
  * not: the retry then gets the first result back, and there is one attempt.
+ *
+ * `version` is the mark of the quiz the answers were chosen from. Answers to
+ * questions that have changed since are not graded. A page opened before this
+ * existed sends none, and is graded as it always was.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -80,10 +85,11 @@ export async function POST(request: NextRequest) {
     const { userId } = pupil
 
     const body = await request.json()
-    const { lessonId, answers, submissionId } = body as {
+    const { lessonId, answers, submissionId, version } = body as {
       lessonId?: string
       answers?: Record<string, number>
       submissionId?: string
+      version?: string
     }
     if (!lessonId || !answers || typeof answers !== 'object') {
       return NextResponse.json({ error: 'lessonId and answers required' }, { status: 400 })
@@ -139,6 +145,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'No quiz for this lesson' }, { status: 404 })
     }
     const questions = quizRow.questions
+    if (version !== undefined && version !== quizVersion(questions)) {
+      return NextResponse.json(
+        { error: 'Your teacher has changed this quiz. Please choose your answers again.', code: QUIZ_CHANGED },
+        { status: 409 }
+      )
+    }
 
     // Every question must be answered
     const unanswered = questions.filter((q: any, i: number) => {
