@@ -1,93 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { supabaseAdmin } from '@/lib/supabase-admin'
-import { sendCourseAnnouncementEmail } from '@/lib/email'
-import { notify } from '@/lib/notifications'
+import { requireActiveUser } from '@/lib/api-auth'
+import { LONGEST_MESSAGE } from '@/lib/instructor-home/announce'
+import { announce, dayOfMessage, reachOf } from '@/lib/instructor-home/announce.server'
+import { reloadFirst, respond } from '@/lib/instructor-home/respond.server'
+
+// Sending stops in good time before this, and says how many are left: see announce.server.ts.
+export const maxDuration = 60
 
 /**
- * Instructor announcement: one message to every enrolled learner of a
- * course, sent from the platform with reply-to set to the instructor.
+ * An instructor's message to everybody on one of their own courses, by email
+ * (reply-to the instructor) and as a notice in Sabitek. An active account only,
+ * and the course's own instructor only.
+ *
+ * GET  ?courseId=                       how many it would reach
+ * POST { courseId, message, day }       sends it. The same message on the same
+ *                                       day goes to nobody twice.
  */
+export async function GET(request: NextRequest) {
+  const auth = await requireActiveUser(request)
+  if ('error' in auth) return auth.error
+  return respond('the recipients', () => reachOf(auth, request.nextUrl.searchParams.get('courseId') ?? ''))
+}
+
 export async function POST(request: NextRequest) {
-  try {
-    const authHeader = request.headers.get('authorization') || ''
-    const token = authHeader.replace(/^Bearer\s+/i, '')
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const { data: userData, error: authError } = await supabaseAdmin.auth.getUser(token)
-    if (authError || !userData?.user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-    const userId = userData.user.id
+  const auth = await requireActiveUser(request)
+  if ('error' in auth) return auth.error
 
-    const body = await request.json()
-    const { courseId, message } = body as { courseId?: string; message?: string }
-    if (!courseId || !message?.trim()) {
-      return NextResponse.json({ error: 'courseId and message are required' }, { status: 400 })
-    }
-    if (message.length > 2000) {
-      return NextResponse.json({ error: 'Keep announcements under 2000 characters' }, { status: 400 })
-    }
-
-    const { data: course } = await supabaseAdmin
-      .from('courses')
-      .select('id, title, instructor_id')
-      .eq('id', courseId)
-      .single()
-    if (!course) return NextResponse.json({ error: 'Course not found' }, { status: 404 })
-    if (course.instructor_id !== userId) {
-      return NextResponse.json({ error: 'Not your course' }, { status: 403 })
-    }
-
-    const [{ data: instructor }, { data: enrollments }] = await Promise.all([
-      supabaseAdmin.from('users').select('full_name, email').eq('id', userId).single(),
-      supabaseAdmin
-        .from('course_enrollments')
-        .select('users(id, email, full_name)')
-        .eq('course_id', courseId)
-        .limit(500),
-    ])
-
-    const recipients = (enrollments || [])
-      .map((e: any) => e.users)
-      .filter((u: any) => u?.email)
-
-    // In-app copies alongside the emails
-    for (const e of enrollments || []) {
-      const uid = (e as any).users?.id
-      if (uid) {
-        notify(uid, {
-          type: 'announcement',
-          title: `Announcement: ${course.title}`,
-          body: message.trim().slice(0, 140),
-          href: '/dashboard',
-        })
-      }
-    }
-    if (recipients.length === 0) {
-      return NextResponse.json({ error: 'No enrolled learners to notify yet' }, { status: 400 })
-    }
-
-    let sent = 0
-    let failed = 0
-    for (const r of recipients) {
-      try {
-        const res = await sendCourseAnnouncementEmail({
-          to: r.email,
-          firstName: (r.full_name || 'there').split(' ')[0],
-          courseTitle: course.title,
-          instructorName: instructor?.full_name || 'Your instructor',
-          message: message.trim(),
-          replyTo: instructor?.email || undefined,
-        })
-        if (res.success) sent++
-        else failed++
-      } catch {
-        failed++
-      }
-    }
-
-    return NextResponse.json({ sent, failed, total: recipients.length })
-  } catch (error) {
-    console.error('announce error:', error)
-    return NextResponse.json({ error: 'Failed to send announcement' }, { status: 500 })
+  const body = (await request.json().catch(() => null)) as { courseId?: unknown; message?: unknown; day?: unknown } | null
+  // A results page from before this was added. It would send without knowing what is
+  // left to send, or that sending again is safe: nothing is sent for it.
+  if (body && body.day === undefined) return reloadFirst('send your message again')
+  const message = typeof body?.message === 'string' ? body.message.trim() : ''
+  if (typeof body?.courseId !== 'string' || !message) {
+    return NextResponse.json({ error: 'courseId and message are required' }, { status: 400 })
   }
+  if (message.length > LONGEST_MESSAGE) {
+    return NextResponse.json({ error: `Keep messages under ${LONGEST_MESSAGE} characters` }, { status: 400 })
+  }
+  const courseId = body.courseId
+  return respond('the message', async () => announce(auth, { courseId, message, day: dayOfMessage(body.day) }))
 }

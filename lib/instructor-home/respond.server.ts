@@ -17,3 +17,10 @@ export async function respond(what: string, answer: () => Promise<unknown>): Pro
     return NextResponse.json({ error: `Failed to load ${what}` }, { status: 500 })
   }
 }
+
+/**
+ * For a page that was opened before a release and asks in a way that is not
+ * understood any more. The sentence is in `error`, where such pages look for it.
+ */
+export const reloadFirst = (then: string) =>
+  NextResponse.json({ error: `Sabitek was updated. Reload this page, then ${then}.` }, { status: 409 })

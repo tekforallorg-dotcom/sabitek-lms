@@ -12,6 +12,7 @@ export interface Drawn {
   children: Drawn[]
   text?: string
   scrollIntoView: () => void
+  focus: () => void
 }
 
 const node = (type: string, props: Drawn['props'] = {}, text?: string): Drawn => ({
@@ -20,6 +21,7 @@ const node = (type: string, props: Drawn['props'] = {}, text?: string): Drawn =>
   children: [],
   text,
   scrollIntoView: () => {},
+  focus: () => {},
 })
 const remove = (parent: Drawn, child: Drawn) => {
   const at = parent.children.indexOf(child)

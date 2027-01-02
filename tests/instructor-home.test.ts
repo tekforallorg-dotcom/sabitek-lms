@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { ACCOUNT_CLOSED, COURSE_REFUSED } from '@/lib/api-refusals'
 import { createHomeStore } from '@/lib/instructor-home/client'
 import { readAll } from '@/lib/instructor-home/paging'
-import { coverFor } from '@/lib/instructor-home/covers'
 import { greeting, initials, inUseFirst, plainLead, plainLearner } from '@/lib/instructor-home/plain'
 import { buildLessonSequence, lessonStates, mostRetried } from '@/lib/instructor-home/states'
 import type { CourseStatus, HomeCourse, HomeLearner, HomeSelected, InstructorHome } from '@/lib/instructor-home/types'
@@ -174,6 +173,12 @@ describe('reading more rows than one request may answer', () => {
   it('copes with a project that answers fewer rows than asked for', async () => {
     const table = tableOf(rowsTo(9600), { cap: 300 })
     expect(await readAll(table.query)).toEqual(table.rows)
+  })
+
+  it('asks for no page more when the last one is full', async () => {
+    const table = tableOf(rowsTo(3000))
+    expect(await readAll(table.query)).toEqual(table.rows)
+    expect(table.requests).toEqual(['first', 'offset', 'offset'])
   })
 
   it('asks once when one page is enough', async () => {
@@ -675,89 +680,109 @@ describe('the browser’s copy', () => {
 })
 
 describe('the one thing to do next, in plain words', () => {
-  it('puts questions first, then learners who are stuck', () => {
-    const stuck = selected(['ddr', 'ddr', 'rll', 'ddd', 'dol'])
-    expect(plainLead({ ...stuck, questions: 2 })).toMatchObject({
-      title: '2 questions are waiting for your answer.',
-      action: 'questions',
-    })
-    expect(plainLead(stuck)).toMatchObject({
-      title: '3 learners need your help.',
-      support: '2 of them have not passed the quiz in lesson 3, “Title 3”.',
-      action: 'pupils',
-    })
+  /** Their courses are the one on screen and `others`; the questions are counted unless said otherwise. */
+  const next = (
+    one: HomeSelected,
+    { others = [], ...over }: { others?: HomeCourse[]; waiting?: number | null; doubt?: 'old' | 'answer' } = {}
+  ) => plainLead({ courses: [{ ...one.course, learners: one.learners.length, lessons: one.lessons.length }, ...others], selected: one, waiting: one.questions, ...over })!
+  const stuck = selected(['ddr', 'ddr', 'rll', 'ddd', 'dol'])
+  const quiet = selected(['ddo', 'oll'])
+  const draft = course({ id: 'c2', title: 'Data Basics', status: 'draft' })
+  const empty = course({ id: 'c3', title: 'Hand washing', learners: 0 })
+
+  it('goes down the list: new, questions, help, draft, nobody yet, nothing waiting', () => {
+    const others = [empty, draft]
+    expect(plainLead({ courses: [], selected: null, waiting: 0 })).toMatchObject({ title: 'Create your first course.', button: 'Create a course', action: 'create' })
+    expect(next({ ...stuck, questions: 3 }, { others })).toMatchObject({ title: '3 questions are waiting for your answer.', button: 'Answer questions', action: 'questions' })
+    expect(next(stuck, { others })).toMatchObject({ title: '2 learners need help with lesson 3.', button: 'See who needs help', action: 'pupils' })
+    expect(next(quiet, { others })).toMatchObject({ title: '“Data Basics” is still a draft.', button: 'Continue editing', action: 'course', course: { id: 'c2' } })
+    expect(next(quiet, { others: [empty] })).toMatchObject({ title: '“Hand washing” is ready to share.', button: 'Copy course link', action: 'share', course: { id: 'c3' } })
+    expect(next(quiet)).toMatchObject({ title: 'You’re up to date.', button: 'View learners', action: 'pupils' })
   })
 
-  it('mentions questions waiting in another course too', () => {
-    const quiet = selected(['ddr'])
-    expect(plainLead(quiet, 1)).toMatchObject({ title: '1 question is waiting for your answer.', action: 'questions' })
-    expect(plainLead(quiet, null).action).toBe('pupils')
-    expect(plainLead({ ...quiet, questions: 2 }, null).title).toBe('2 questions are waiting for your answer.')
+  it('counts the questions over all of their courses, and names one only when they are all in it', () => {
+    expect(next(quiet, { waiting: 1 })).toMatchObject({ title: '1 question is waiting for your answer.', button: 'Answer the question', course: null })
+    expect(next({ ...quiet, questions: 2 }).support).toBe('Asked in “Basic science”.')
+    const other = course({ id: 'c2', learners: 4 })
+    expect(next({ ...quiet, questions: 2 }, { others: [other] }).support).toBe('Asked in “Basic science”.')
+    expect(next({ ...quiet, questions: 2 }, { others: [other], waiting: 5 }).support).toBe('Your learners asked while doing their lessons.')
     // The register could not be read again, and the newer figure says there is none.
-    expect(plainLead({ ...quiet, questions: 1 }, 0).action).toBe('pupils')
+    expect(next({ ...quiet, questions: 1 }, { waiting: 0 }).action).toBe('pupils')
+    // They come first while the learners are still on their way.
+    expect(plainLead({ courses: [course()], selected: null, waiting: 2 })?.action).toBe('questions')
+  })
+
+  it('never says "up to date" about something that could not be read', () => {
+    for (const over of [{ waiting: null }, { doubt: 'old' as const }, { doubt: 'answer' as const }]) {
+      const lead = next(quiet, over)
+      expect(lead.action).toBe('retry')
+      expect(`${lead.title} ${lead.support}`).not.toMatch(/up to date\.|\b0\b|no questions/i)
+    }
+    // Nor anything about learners who have not been read.
+    expect(plainLead({ courses: [course({ learners: 3 }), draft], selected: null, waiting: 0 })).toBeNull()
+    // One course is known by then, and its own questions: the page opens on that one.
+    expect(next({ ...quiet, questions: 2 }, { waiting: null })).toMatchObject({ title: '2 questions are waiting for your answer.', course: { id: 'c1' } })
+  })
+
+  it('speaks only for the course whose learners it has read', () => {
+    for (const learners of [4, null]) {
+      const lead = next(quiet, { others: [course({ id: 'c2', learners })] })
+      expect(lead.title).toBe('You’re up to date with this course.')
+      expect(lead.support).toContain('“Basic science”')
+    }
+    // A course whose learners could not be counted is not one that nobody has joined.
+    expect(next(quiet, { others: [{ ...empty, learners: null }] }).action).not.toBe('share')
+    // Nor is one whose lessons could not be counted one without lessons.
+    expect(next(quiet, { others: [{ ...draft, lessons: null }] }).support).toBe('Publish it when you are ready.')
   })
 
   it('never sends learners to a lesson that is not there', () => {
-    const lead = plainLead({ ...selected(['', '']), lessons: [] })
-    expect(lead).toMatchObject({ title: 'Add your first lesson.', action: 'course' })
-    expect(lead.support).toBe('2 learners joined “Basic science”, but it has no lessons yet.')
+    expect(next({ ...selected(['', '']), lessons: [] })).toMatchObject({ title: '“Basic science” has no lessons yet.', support: '2 learners have joined it.', action: 'course' })
+    expect(next({ ...selected([]), lessons: [] })).toMatchObject({ button: 'Add a lesson', action: 'course' })
   })
 
-  it('names exactly the people the list calls "Need help"', () => {
-    const { learners, lessons } = selected(['ddr', 'rll', 'ddd', 'dol', 'oll'])
-    const lead = plainLead(selected(['ddr', 'rll', 'ddd', 'dol', 'oll']))
-    expect(lead.people.map((l) => l.id)).toEqual(
-      learners.filter((l) => plainLearner(l, lessons.length).standing === 'help').map((l) => l.id)
+  it('is about exactly the people the list calls "Need help", those of its lesson first', () => {
+    const { learners, lessons } = stuck
+    const lead = next(stuck)
+    expect(new Set(lead.people.map((l) => l.id))).toEqual(
+      new Set(learners.filter((l) => plainLearner(l, lessons.length).standing === 'help').map((l) => l.id))
     )
+    expect(lead.people.map((l) => l.next)).toEqual([2, 2, 0])
+    expect(lead.support).toBe('They have not passed the quiz in “Title 3” yet. 1 more needs help with another lesson of “Basic science”.')
   })
 
   it('speaks of one person as one person', () => {
-    expect(plainLead(selected(['ddr']))).toMatchObject({
-      title: '1 learner needs your help.',
-      support: 'This learner has not passed the quiz in lesson 3, “Title 3”.',
-    })
-    expect(plainLead(selected(['ddd'])).title).toBe('Your learner has finished. Well done!')
-  })
-
-  it('says all is well only when nobody is stuck', () => {
-    expect(plainLead(selected(['ddo', 'oll']))).toMatchObject({
-      title: 'Nobody needs help with a quiz right now.',
-      support: '1 of 2 learners has finished at least one lesson.',
-    })
-    expect(plainLead(selected(['oll', 'oll']))).toMatchObject({ title: '2 learners have joined.', support: 'No lesson is finished yet.' })
-    expect(plainLead(selected(['oll'])).title).toBe('1 learner has joined.')
-    expect(plainLead(selected(['dol'])).support).toBe('Your learner has finished at least one lesson.')
+    expect(next(selected(['ddr']))).toMatchObject({ title: '1 learner needs help with lesson 3.' })
+    expect(next(selected(['ddd']))).toMatchObject({ support: 'Your learner has finished “Basic science”.', button: 'View learner' })
+    expect(next(selected(['dol'])).support).toBe('Your learner on “Basic science” has finished at least one lesson.')
     // Finished, and then a quiz was added to it.
     const later = selected(['oll'])
     later.learners[0].quizOnly = true
-    expect(plainLead(later).support).toBe('Your learner has finished at least one lesson.')
-    expect(plainLead(selected(['ddd', 'ddd'])).title).toBe('Everyone has finished. Well done!')
+    expect(next(later).support).toBe('Your learner on “Basic science” has finished at least one lesson.')
   })
 
-  it('offers the link only for a published course', () => {
-    const none = selected([])
-    expect(plainLead(none).action).toBe('share')
+  it('says how they are doing when nothing is waiting', () => {
+    expect(next(quiet).support).toBe('1 of 2 learners on “Basic science” has finished at least one lesson.')
+    expect(next(selected(['oll', 'oll'])).support).toBe('2 learners have joined “Basic science”. No lesson is finished yet.')
+    expect(next(selected(['ddd', 'ddd'])).support).toBe('All 2 learners have finished “Basic science”.')
+  })
+
+  it('offers the link only for a published course that learners can join by it', () => {
+    expect(next(selected([])).action).toBe('share')
     for (const status of ['draft', 'unpublished', 'archived'] as CourseStatus[]) {
-      expect(plainLead({ ...none, course: course({ status }) }).action).toBe('course')
+      expect(next({ ...selected([]), course: course({ status }) }).action).toBe('course')
     }
-    expect(plainLead(null).action).toBe('create')
-    // It names the course, and a school's course is not joined by a link to it.
-    expect(plainLead(none).support).toContain('“Basic science”')
-    expect(plainLead({ ...none, course: course({ school: true }) })).toMatchObject({ title: 'Your course is ready.', action: 'course' })
-    // Nobody is invited to a course with nothing in it.
-    expect(plainLead({ ...none, lessons: [] }).title).toBe('Add your first lesson.')
+    expect(next({ ...selected([]), course: course({ school: true }) })).toMatchObject({ title: '“Basic science” is ready.', action: 'course' })
   })
 
-  it('says so when a course with learners is not open to others', () => {
-    expect(plainLead(selected(['dol'], { course: course({ status: 'draft' }) }))).toMatchObject({ title: 'This course is not published.' })
-    expect(plainLead(selected(['ddr'], { course: course({ status: 'archived' }) }))).toMatchObject({ title: 'This course is archived.' })
-    // Somebody who needs help comes before that.
-    expect(plainLead(selected(['ddr'], { course: course({ status: 'draft' }) })).action).toBe('pupils')
+  it('takes the draft on screen before the newest one', () => {
+    const newer = course({ id: 'c9', title: 'Newer', status: 'draft', createdAt: '2026-12-01' })
+    expect(next({ ...selected([]), course: course({ status: 'draft' }) }, { others: [newer] }).course?.id).toBe('c1')
+    expect(next(quiet, { others: [draft, newer] }).course?.id).toBe('c9')
   })
 
-  it('uses the school’s own word', () => {
-    const pupils = selected(['ddr', 'ddr'], { words: { one: 'pupil', many: 'pupils' } })
-    expect(plainLead(pupils).title).toBe('2 pupils need your help.')
+  it('uses the organisation’s own word', () => {
+    expect(next(selected(['ddr', 'ddr'], { words: { one: 'pupil', many: 'pupils' } })).title).toBe('2 pupils need help with lesson 3.')
   })
 })
 
@@ -778,8 +803,8 @@ describe('each learner, in plain words', () => {
   })
 })
 
-describe('the course cards', () => {
-  it('put the courses in use first', () => {
+describe('the course list', () => {
+  it('puts the courses in use first', () => {
     const list = [
       course({ id: 'draft', status: 'draft', createdAt: '2026-12-01' }),
       course({ id: 'small', learners: 3 }),
@@ -787,12 +812,6 @@ describe('the course cards', () => {
       course({ id: 'full', learners: 45 }),
     ]
     expect(inUseFirst(list).map((c) => c.id)).toEqual(['full', 'small', 'draft', 'old'])
-  })
-
-  it('choose a picture by subject, on whole words only', () => {
-    expect(coverFor('Using AI safely')).toBe('/illustrations/cover-ai.webp')
-    expect(coverFor('Fractions in everyday life')).toBe('/illustrations/cover-maths.webp')
-    expect(coverFor('How to maintain a farm')).toBe('/illustrations/cover-general.webp')
   })
 
   it('greets by the time of day', () => {

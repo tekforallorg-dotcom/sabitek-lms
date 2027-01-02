@@ -69,13 +69,17 @@ export async function answerOf<T>(send: (signal: AbortSignal) => Promise<Reply |
  *           be renewed on a bad connection must not be answered as a stranger.
  *   if-any  strangers may ask as well
  *   no      the same answer for everybody
+ *
+ * `as`: the person the page is about. When somebody else has signed in since, in
+ * another tab, nothing is sent: their answer does not belong on this page.
  */
-export function askServer<T>(path: string, signIn: 'needed' | 'if-any' | 'no' = 'needed'): Promise<Answer<T>> {
+export function askServer<T>(path: string, signIn: 'needed' | 'if-any' | 'no' = 'needed', as?: string): Promise<Answer<T>> {
   return answerOf<T>(async (signal) => {
     const headers: Record<string, string> = {}
     if (signIn !== 'no') {
       const { data, error } = await supabase.auth.getSession()
       if (error || (!data.session && signIn === 'needed')) return null
+      if (as && data.session && data.session.user.id !== as) return null
       if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`
     }
     return fetch(path, { headers, signal })

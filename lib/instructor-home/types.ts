@@ -31,7 +31,8 @@ export interface HomeCourse {
   school: boolean
   /** The course's own picture, or null when it has none. */
   cover: string | null
-  lessons: number
+  /** Null when it could not be counted, as with the learners. */
+  lessons: number | null
   /** Null when it could not be counted. Never 0 for "unknown". */
   learners: number | null
 }
@@ -108,4 +109,50 @@ export interface Inbox {
   answered: number
   /** There are more than were asked for. */
   more: boolean
+}
+
+/** One learner on the course results page: where they stand, and since when. */
+export interface ResultsLearner extends HomeLearner {
+  joinedAt: string | null
+  /** When they last finished a lesson of this course; null when they never have. */
+  lastFinished: string | null
+}
+
+export interface QuestionResult {
+  /** Its place in the quiz, from 1. */
+  number: number
+  text: string
+  /** Learners whose first try has an answer to it. */
+  answered: number
+  /** Ids of the learners whose first answer to it was wrong. */
+  missed: string[]
+}
+
+/** One lesson's quiz. Everything is counted by learner, never by try. */
+export interface QuizResult {
+  lesson: { id: string; title: string; number: number }
+  /** Learners who have tried it. */
+  tried: number
+  passedFirst: number
+  /** Passed by now, the first time or later. */
+  passed: number
+  /** When the quiz was last saved. */
+  changedAt: string | null
+  /** Learners whose first try was before that: it may have been at other questions. */
+  before: number
+  /**
+   * The fewest first tries that any question of today has a readable answer
+   * from. What is said about the questions rests on at least so many.
+   */
+  usable: number
+  questions: QuestionResult[]
+}
+
+export interface CourseResults {
+  course: HomeCourse
+  words: HomeSelected['words']
+  lessons: HomeLesson[]
+  learners: ResultsLearner[]
+  /** The quizzes that have questions, in the order of the lessons. */
+  quizzes: QuizResult[]
 }

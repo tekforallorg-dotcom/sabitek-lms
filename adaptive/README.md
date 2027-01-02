@@ -9,11 +9,12 @@ the blocks. Rules put them in order, free and in under a millisecond. An AI is
 asked only to understand a sentence the rules did not, and it can answer only
 with a handful of small changes that are checked before they count.
 
-> **Built and tested:** the rules, the words, saving, and the first page: the home of
+> **Built and tested:** the rules, the words, saving, and two pages: the home of
 > organisation admins and programme managers, with "Change this page", its menu and
-> the team page. **Designed, not built:** the other roles' pages, the reports, what an
+> the team page; and the learner's home. **Designed, not built:** the other roles' pages, the reports, what an
 > organisation sets for its people, suggestions, evening summaries. On since
-> 1 January 2027 for the organisations in `platform_settings.adaptive_home`. The real
+> 1 January 2027 for the organisations in `platform_settings.adaptive_home`; the learner's
+> home has a switch of its own, `adaptive_home_learners`, and is off until that is set. The real
 > DeepSeek got 32 of 32 wishes right, in 0.7 seconds each; it is switched off all the same.
 
 ## What moves and what never does
@@ -67,7 +68,12 @@ adaptive/
   packs/                   what differs by organisation: 14 ready-made ways of speaking, openings. And the menus
   screens/                 the pages people see, and "Change this page"
   ui/parts.tsx             the few pieces every block is made of
-  home.server.ts           who is asking, what they may have, and each block's figures
+  home.server.ts           who is asking, and the page put together for them
+  reading.server.ts        which figures an organisation's page and a learner's page are made of
+  learner.server.ts        who a learner is here: their cohorts, and the organisation they give the page its words from
+  ask.ts                   asking from the browser, as the person the page is about or not at all
+  head-start.ts            the page's figures asked for while the guard still finds out who it is
+  belongs.ts               whose an answer is: one person, one role, one organisation, or it is not shown
   engine/                  the rules. No React, no database, no AI
   ai/
     instructions/          what DeepSeek is told, in numbered files (its own README)
@@ -82,6 +88,26 @@ Imports go one way: blocks and ai use engine and packs, those use contract.
 **A new block** is a line in the catalogue and a folder. **A new role or kind of
 organisation** is a line in `packs/`. Neither touches the engine, and the tests go
 through every combination by themselves.
+
+## The learner's home
+
+The lead is one of these, the first that is true (`blocks/next_step/learner.server.ts`):
+today's lesson, or what comes before it while it is locked, or the lesson itself again
+when it is done; the next lesson of the course they worked in last; the first lesson of
+a new one; everything finished; a cohort without courses; no course at all.
+
+- **No button leads to a closed door.** Which lesson is open, which course waits for
+  another and what counts as finished is asked of the rules the lesson page, the
+  programmes and the certificates use. `tests/learner-home.test.ts` presses every button
+  of every made-up learner and asks the lesson page whether it would let them in.
+- **A block with nothing in it is not there**, and not offered under "Change this page"
+  either (`nothing` in the context). A new answer takes the place of the week until it is opened.
+- **Nobody is newly enrolled for a cohort that is over**, or that they are no longer in, and
+  the page does not offer it. What somebody enrolled in before stays as open as it was.
+- **Fifteen calls to the database at the most** for a cohort learner, however many courses they
+  have; counted in the same test. What one rule needs is read once and given to all of them.
+- **Could not be read is not none.** The block stays and says so, with "Try again".
+- Checklist, daily goal, badges, points and the leaderboard are on the old page only.
 
 ## When an AI works on a block
 
@@ -108,6 +134,10 @@ A block is finished when it:
 | A wish contains instructions for the AI | The answer can only be one of six changes to blocks they already may have. At worst the order is odd |
 | One person's wish affects another | A saved answer is made from that sentence alone, and is held against the rights of whoever asks |
 | Names end up with the AI or on the shelf | Who is asking is never sent. A wish with an address, a link or a long number is not sent either. The shelf keeps a fingerprint, not the sentence |
+| An answer is from before somebody's role or organisation changed | There is one record of who this is, in which role and organisation, kept by `lib/auth-store.ts` from everybody who hears it of the server. Figures are held against that alone (`belongs.ts`), and leave the screen the moment it changes |
+| Who somebody is cannot be settled, or not in time | All of it has one limit of thirty seconds, then the page says so, with "Try again". `belongs.ts` only finds out; a page that is still on the screen does something about it |
+| An account is closed while a page is open | resolve-route says so, the record becomes nobody, and the guards see them out to where closed accounts go |
+| A list comes back cut short | The database says how many rows there are beside those it sent (`allOf` in `lib/read-all.ts`). Fewer is a failed read: what is open is then not known, and never taken for open |
 | A browser reads the tables | It has no rights on them; only the server does |
 | DeepSeek is down, slow or over its limit | The person picks from a list. No page waits for an AI |
 
@@ -161,11 +191,14 @@ What keeps it there:
 
 - **One person:** "Use the old page" at the bottom of the page, and "Use the new page" to return.
 - **Everybody, or one organisation:** `platform_settings.adaptive_home` is `false`, `true`, or a
-  list of organisation ids. It works within half a minute, without a release.
+  list of organisation ids. `platform_settings.adaptive_home_learners` is the same for learners;
+  who learns without an organisation is in no list, so only `true` is for them.
+  Both work within half a minute, without a release.
 - **If the new page cannot be worked out at all,** the old one opens by itself.
 - **The database:** `20270107_adaptive_rollback.sql`. Only what people chose is lost.
 
-The old page is kept whole, in `components/institution/OldDashboard.tsx`, until the owner says it can go.
+The old pages are kept whole, in `components/institution/OldDashboard.tsx` and
+`components/dashboard/OldDashboard.tsx`, until the owner says they can go.
 
 ## Taken from others, and not
 

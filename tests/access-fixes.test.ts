@@ -545,8 +545,8 @@ describe('course files', () => {
     const folders = new Set<string>()
     for (const path of [
       'app/profile/page.tsx',
-      'app/instructor/courses/create/page.tsx',
-      'app/instructor/courses/[slug]/page.tsx',
+      'components/course-builder/CourseFields.tsx',
+      'components/course-builder/LessonPane.tsx',
     ]) {
       for (const match of read(path).matchAll(/folder="([^"]+)"/g)) folders.add(match[1])
     }

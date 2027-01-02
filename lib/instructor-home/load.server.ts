@@ -53,7 +53,7 @@ const ROWS_AT_ONCE = 1_000
 const COURSE_COLUMNS =
   'id, title, slug, status, created_at, cover_image_url, instructor_id, institution_id, lessons(count), course_enrollments(count)'
 
-interface CourseRow {
+export interface CourseRow {
   id: string
   title: string
   slug: string
@@ -62,8 +62,8 @@ interface CourseRow {
   cover_image_url: string | null
   instructor_id: string
   institution_id: string | null
-  lessons: { count: number }[]
-  course_enrollments: { count: number }[]
+  lessons: { count: number }[] | null
+  course_enrollments: { count: number }[] | null
 }
 
 interface Failure {
@@ -100,9 +100,13 @@ const toCourse = (row: CourseRow, learners: number | null): HomeCourse => ({
   createdAt: row.created_at,
   school: row.institution_id !== null,
   cover: row.cover_image_url || null,
-  lessons: row.lessons[0]?.count ?? 0,
+  lessons: countIn(row.lessons),
   learners,
 })
+
+/** A count that came inside another row. Null, and never 0, when it is not there. */
+const countIn = (counted: { count: number }[] | null | undefined): number | null =>
+  typeof counted?.[0]?.count === 'number' ? counted[0].count : null
 
 /** Some accounts carry their email address as their name. It is not shown here. */
 const showName = (name: string | null | undefined) => {
@@ -111,16 +115,30 @@ const showName = (name: string | null | undefined) => {
 }
 
 /** The course, once we know it is this person's own. */
-async function courseFor(viewer: Viewer, courseId: string): Promise<CourseRow> {
+export async function courseFor(viewer: Viewer, courseId: string): Promise<CourseRow> {
   if (!UUID.test(courseId)) throw new HomeError('Not a course id', 400)
   const course = must(
     await supabaseAdmin.from('courses').select(COURSE_COLUMNS).eq('id', courseId).maybeSingle()
   ) as unknown as CourseRow | null
+  return ownOnly(viewer, course)
+}
+
+function ownOnly(viewer: Viewer, course: CourseRow | null): CourseRow {
   if (!course) throw new HomeError('Course not found', 404)
   if (course.instructor_id !== viewer.userId) {
     throw new HomeError('Not your course', 403, COURSE_REFUSED)
   }
   return course
+}
+
+/** The same by the course's address, which no two courses share. */
+export async function courseBySlug(viewer: Viewer, slug: string): Promise<CourseRow> {
+  return ownOnly(
+    viewer,
+    must(
+      await supabaseAdmin.from('courses').select(COURSE_COLUMNS).eq('slug', slug).maybeSingle()
+    ) as unknown as CourseRow | null
+  )
 }
 
 /** Newest first. */
@@ -137,6 +155,17 @@ const enrolmentsOf = (course: CourseRow) =>
     supabaseAdmin
       .from('course_enrollments')
       .select('id, user_id, enrolled_at, users!inner(full_name, status)', options)
+      .eq('course_id', course.id)
+      .neq('user_id', course.instructor_id)
+      .neq('users.status', DELETED)
+  )
+
+/** The same people with their email addresses: for writing to them, and for nothing that is sent to a page. */
+export const addressesOf = (course: CourseRow) =>
+  readAll((options) =>
+    supabaseAdmin
+      .from('course_enrollments')
+      .select('id, user_id, users!inner(full_name, email, status)', options)
       .eq('course_id', course.id)
       .neq('user_id', course.instructor_id)
       .neq('users.status', DELETED)
@@ -216,20 +245,24 @@ async function listOf(viewer: Viewer, rows: CourseRow[]): Promise<CourseList> {
       )
     ),
   ])
-  const courses = rows.map((row) =>
-    toCourse(row, others && (row.course_enrollments[0]?.count ?? 0) - (others.get(row.id) ?? 0))
-  )
+  const courses = rows.map((row) => {
+    const enrolled = countIn(row.course_enrollments)
+    return toCourse(row, others && enrolled !== null ? enrolled - (others.get(row.id) ?? 0) : null)
+  })
+  const sumOf = (what: 'lessons' | 'learners') =>
+    courses.reduce<number | null>((sum, { [what]: n }) => (sum === null || n === null ? null : sum + n), 0)
+  const [lessons, learners] = [sumOf('lessons'), sumOf('learners')]
   return {
     courses,
     questions,
     setup:
-      others && quizzes !== null
+      lessons !== null && learners !== null && quizzes !== null
         ? instructorSteps({
             courses: courses.length,
-            lessons: courses.reduce((sum, course) => sum + course.lessons, 0),
+            lessons,
             quizzes,
             published: courses.filter((course) => course.status === 'published').length,
-            learners: courses.reduce((sum, course) => sum + (course.learners ?? 0), 0),
+            learners,
           })
         : null,
   }
@@ -291,42 +324,41 @@ async function wordsFor(institutionId: string | null): Promise<{ one: string; ma
   }
 }
 
+/** What the register needs of these three. A page that shows more asks for more of each row, and not for the rows again. */
+export interface Records<
+  Quiz extends { lesson_id: string | null; questions: unknown },
+  Completion extends { user_id: string; lesson_id: string },
+  Attempt extends { user_id: string; lesson_id: string; passed: boolean },
+> {
+  quizzes: Promise<Quiz[]>
+  completions: Promise<Completion[]>
+  attempts: Promise<Attempt[]>
+}
+
 /**
  * Everything the register is drawn from, asked for in one go: no read here
- * waits for another. Progress and attempts are therefore selected by course,
- * and rows whose lesson is not one of this course's are dropped as they are
- * sorted (the two columns are separate in the database and can disagree).
+ * waits for another, and each is made once. Progress and attempts are therefore
+ * selected by course, and rows whose lesson is not one of this course's are
+ * dropped as they are sorted (the two columns are separate in the database and
+ * can disagree).
  */
-async function readCourse(row: CourseRow): Promise<HomeSelected> {
-  const [lessonRows, moduleRows, quizRows, enrolments, words, questions, completions, attempts] = await Promise.all([
+export async function readRegister<
+  Quiz extends { lesson_id: string | null; questions: unknown },
+  Completion extends { user_id: string; lesson_id: string },
+  Attempt extends { user_id: string; lesson_id: string; passed: boolean },
+>(row: CourseRow, reads: Records<Quiz, Completion, Attempt>) {
+  const [lessonRows, moduleRows, enrolments, words, quizRows, completions, attempts] = await Promise.all([
     readAll((options) =>
       supabaseAdmin.from('lessons').select('id, title, lesson_order, module_id', options).eq('course_id', row.id)
     ),
     readAll((options) =>
       supabaseAdmin.from('modules').select('id, order_index', options).eq('course_id', row.id)
     ),
-    readAll((options) =>
-      supabaseAdmin
-        .from('quizzes')
-        .select('id, lesson_id, questions, lessons!inner(course_id)', options)
-        .eq('lessons.course_id', row.id)
-    ),
     enrolmentsOf(row),
     wordsFor(row.institution_id),
-    waitingQuestions([row.id], row.instructor_id),
-    readAll((options) =>
-      supabaseAdmin
-        .from('user_progress')
-        .select('id, user_id, lesson_id', options)
-        .eq('course_id', row.id)
-        .not('completed_at', 'is', null)
-    ),
-    readAll((options) =>
-      supabaseAdmin
-        .from('quiz_attempts')
-        .select('id, user_id, lesson_id, passed', options)
-        .eq('course_id', row.id)
-    ),
+    reads.quizzes,
+    reads.completions,
+    reads.attempts,
   ])
 
   const sequence = buildLessonSequence(lessonRows, moduleRows)
@@ -361,8 +393,40 @@ async function readCourse(row: CourseRow): Promise<HomeSelected> {
     words,
     lessons: sequence.map(({ id, title }) => ({ id, title })),
     learners,
-    questions,
+    enrolments,
+    quizRows,
+    completions,
+    attempts,
   }
+}
+
+/** The register as Home draws it. */
+async function readCourse(row: CourseRow): Promise<HomeSelected> {
+  const [{ course, words, lessons, learners }, questions] = await Promise.all([
+    readRegister(row, {
+      quizzes: readAll((options) =>
+        supabaseAdmin
+          .from('quizzes')
+          .select('id, lesson_id, questions, lessons!inner(course_id)', options)
+          .eq('lessons.course_id', row.id)
+      ),
+      completions: readAll((options) =>
+        supabaseAdmin
+          .from('user_progress')
+          .select('id, user_id, lesson_id', options)
+          .eq('course_id', row.id)
+          .not('completed_at', 'is', null)
+      ),
+      attempts: readAll((options) =>
+        supabaseAdmin
+          .from('quiz_attempts')
+          .select('id, user_id, lesson_id, passed', options)
+          .eq('course_id', row.id)
+      ),
+    }),
+    waitingQuestions([row.id], row.instructor_id),
+  ])
+  return { course, words, lessons, learners, questions }
 }
 
 export async function loadInstructorHome(viewer: Viewer, courseId: string | null): Promise<InstructorHome> {

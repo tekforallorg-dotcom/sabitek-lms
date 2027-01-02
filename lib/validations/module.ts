@@ -9,6 +9,8 @@ import { z } from 'zod'
 // ============================================================================
 
 export const createModuleSchema = z.object({
+  /** Chosen by the page before the first send, so that sending it again makes no second module. */
+  id: z.string().uuid('Invalid module ID').optional(),
   title: z.string()
     .min(2, 'Module title must be at least 2 characters')
     .max(200, 'Module title must be less than 200 characters'),
@@ -30,6 +32,8 @@ export const updateModuleSchema = z.object({
     .nullable()
     .transform(v => v ?? undefined),
   order_index: z.number().int().min(1, 'Order index must be at least 1').optional(),
+  /** The `updated_at` of the module as the page knows it: it is changed only while that still holds. */
+  version: z.string().datetime({ offset: true, message: 'Invalid version' }).optional(),
 })
 
 export const reorderModulesSchema = z.object({

@@ -1,75 +1,40 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { useForm } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from 'zod'
-import { useAuth } from '@/hooks/useAuth'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
-import { generateSlug } from '@/lib/utils'
-import { COURSE_CATEGORIES, DIFFICULTY_LEVELS, DIFFICULTY_VALUES } from '@/lib/courses/course-options'
-import FileUploader from '@/components/upload/file-uploader'
-import {
-  Image,
-  ChevronLeft,
-  CheckCircle,
-  FileText,
-  Video,
-  Upload,
-  GraduationCap,
-  AlertCircle
-} from 'lucide-react'
+import { z } from 'zod'
+import { mainButton, plainLink, Title } from '@/adaptive/ui/parts'
+import CourseFields, { type CourseProblems } from '@/components/course-builder/CourseFields'
+import { thisDevice } from '@/components/course-builder/device'
+import { Dialog, SaveBar } from '@/components/course-builder/parts'
+import { coursePlace } from '@/components/course-builder/places'
+import Recovery, { standing } from '@/components/course-builder/Recovery'
+import { EMPTY_COURSE, type Course, type CourseForm } from '@/components/course-builder/types'
+import { useUnsaved } from '@/components/course-builder/useUnsaved'
+import { useWork, Work } from '@/components/course-builder/work'
 import { SabiPageLoader } from '@/components/ui/SabiLoader'
+import { useAuth } from '@/hooks/useAuth'
+import { DIFFICULTY_VALUES } from '@/lib/courses/course-options'
 
 const courseSchema = z.object({
-  title: z.string().min(1, 'Title is required').min(3, 'Title must be at least 3 characters'),
+  title: z.string().min(1, 'Give the course a title.').min(3, 'A title has at least 3 letters.'),
   description: z.string()
-    .min(1, 'Description is required')
-    .min(10, 'Description must be at least 10 characters')
-    .max(500, 'Description must be less than 500 characters'),
+    .min(1, 'Say what learners will be able to do.')
+    .min(10, 'Write a little more: at least 10 letters.')
+    .max(500, 'Write at most 500 letters.'),
   difficulty_level: z.enum(DIFFICULTY_VALUES),
-  category: z.string().min(1, 'Category is required'),
-  intro_video_url: z.string().optional(),
-  is_free: z.boolean(),
-  price: z.string().optional(),
+  category: z.string().min(1, 'Choose a category.'),
 })
-
-type CourseInput = z.infer<typeof courseSchema>
-
-const builderSteps = [
-  { number: 1, label: 'Details', sublabel: 'Title, category & pricing', status: 'current' as const },
-  { number: 2, label: 'Curriculum', sublabel: 'Next: add modules & lessons', status: 'upcoming' as const },
-  { number: 3, label: 'Publish', sublabel: 'Review & go live', status: 'upcoming' as const },
-]
 
 export default function CreateCoursePage() {
   const router = useRouter()
   const { user, loading } = useAuth()
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [coverImageUrl, setCoverImageUrl] = useState('')
-
-  const {
-    register,
-    handleSubmit,
-    watch,
-    formState: { errors },
-  } = useForm<CourseInput>({
-    resolver: zodResolver(courseSchema),
-    defaultValues: {
-      difficulty_level: 'beginner',
-      category: '',
-      is_free: true,
-      price: '0',
-    }
-  })
-
-  const isFree = watch('is_free')
-  const description = watch('description')
-  const difficultyLevel = watch('difficulty_level')
+  const [work, setWork] = useState<Work<CourseForm, Course> | null>(null)
+  // What happens to the typed text: see work.ts.
+  useWork(work)
+  const [problems, setProblems] = useState<CourseProblems>({})
+  const [leaving, setLeaving] = useState<null | (() => void)>(null)
+  const page = useRef<HTMLFormElement>(null)
 
   useEffect(() => {
     if (!loading && !user) {
@@ -78,83 +43,34 @@ export default function CreateCoursePage() {
     // Who may be here is decided by the guard around the instructor's pages.
   }, [user, loading, router])
 
-  const onSubmit = async (data: CourseInput) => {
-    console.log('Form submitted with data:', data)
-    console.log('Description length:', data.description.length)
+  const userId = user?.id
+  useEffect(() => {
+    if (!userId) return
+    setWork(new Work<CourseForm, Course>({
+      device: thisDevice(), user: userId, course: 'new', newItem: 'course', itemOf: () => 'course', start: EMPTY_COURSE, row: null, place: coursePlace(userId),
+    }))
+  }, [userId])
 
-    if (!user) {
-      console.log('No user')
+  useUnsaved(!!work?.unsaved, (go) => {
+    work?.flush()
+    setLeaving(() => go)
+  })
+
+  const create = async () => {
+    if (!work || work.busy) return
+    const checked = courseSchema.safeParse(work.form)
+    if (!checked.success) {
+      const found: CourseProblems = {}
+      for (const { path, message } of checked.error.issues) found[path[0] as keyof CourseForm] ??= message
+      setProblems(found)
+      const first = (['title', 'description', 'category'] as const).find((name) => found[name])
+      page.current?.querySelector?.<HTMLElement>(`[data-field="${first}"]`)?.focus()
       return
     }
-
-    setIsSubmitting(true)
-    setError(null)
-
-    try {
-      const slug = generateSlug(data.title)
-
-      // Check if slug already exists
-      const { data: existingCourse } = await supabase
-        .from('courses')
-        .select('id')
-        .eq('slug', slug)
-        .single()
-
-      if (existingCourse) {
-        setError('A course with a similar title already exists. Please choose a different title.')
-        setIsSubmitting(false)
-        return
-      }
-
-      // Institution instructors author PROPRIETARY courses: stamp the
-      // owning institution so tenancy rules scope visibility to its
-      // members and cohorts. Independent instructors stay public (null).
-      const { data: { session } } = await supabase.auth.getSession()
-      const memberRes = await fetch('/api/institutions/my-membership?for=teaching', {
-        headers: { Authorization: `Bearer ${session?.access_token}` },
-      })
-      // 404: not at a school. Anything else is not an answer, and a school's
-      // course must not be made public because the connection dropped.
-      if (!memberRes.ok && memberRes.status !== 404) {
-        setError('We could not check your school. Check your internet connection, then try again.')
-        return
-      }
-      const institutionId: string | null = memberRes.ok ? (await memberRes.json()).institution_id : null
-
-      // Create the course
-      const { data: newCourse, error: insertError } = await supabase
-        .from('courses')
-        .insert({
-          institution_id: institutionId,
-          title: data.title,
-          slug: slug,
-          description: data.description,
-          difficulty_level: data.difficulty_level,
-          category: data.category,
-          cover_image_url: coverImageUrl || null,
-          intro_video_url: data.intro_video_url || null,
-          is_free: data.is_free,
-          price: data.is_free ? 0 : parseFloat(data.price || '0'),
-          instructor_id: user.id,
-          status: 'draft'
-        })
-        .select()
-        .single()
-
-      if (insertError) {
-        console.error('Error creating course:', insertError)
-        setError(insertError.message)
-        return
-      }
-
-      // Redirect to course management page
-      router.push(`/instructor/courses/${slug}`)
-    } catch (err) {
-      console.error('Unexpected error:', err)
-      setError('An unexpected error occurred')
-    } finally {
-      setIsSubmitting(false)
-    }
+    setProblems({})
+    // Opened when all of it is there. With something typed meanwhile, this page stays.
+    if ((await work.save()) === 'saved') router.push(`/instructor/courses/${work.row!.slug}`)
+    else if (work.fault && work.fault.where in work.form) setProblems({ [work.fault.where]: work.fault.message })
   }
 
   if (loading) {
@@ -163,325 +79,55 @@ export default function CreateCoursePage() {
     )
   }
 
-  if (!user) {
+  if (!user || !work) {
     return null
   }
 
-  const inputClasses = "rounded-xl bg-white/70 border-gray-200 placeholder:text-gray-400 focus:border-red-400 focus:ring-red-400"
-  const labelClasses = "text-sm font-medium text-gray-700"
-
   return (
     <div className="min-h-screen bg-gray-50">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-        {/* Header */}
-        <button
-          onClick={() => router.push('/instructor')}
-          className="flex items-center gap-2 text-gray-500 hover:text-red-600 transition-colors mb-6"
+      {leaving && (
+        <Dialog
+          title={work.row ? 'Leave without saving the rest?' : 'Leave without creating the course?'}
+          message={work.onDevice ? 'What you typed stays on this device, and is offered the next time you create a course here.' : 'What you typed here is not saved yet.'}
+          onClose={() => setLeaving(null)}
+          actions={[
+            { label: 'Leave', onClick: () => { setLeaving(null); leaving() } },
+            { label: 'Keep writing', onClick: () => setLeaving(null), main: true },
+          ]}
+        />
+      )}
+      <main className="mx-auto max-w-3xl px-4 pb-24 pt-4 sm:px-6 sm:pt-6">
+        <Link href="/instructor" className={plainLink}>Back to courses</Link>
+        <div className="mt-1"><Title as="h1" size="text-4xl sm:text-5xl">What will you teach?</Title></div>
+        <p className="mb-8 mt-3 text-lg text-gray-600">Learners cannot see your course until you publish it. You write the lessons next.</p>
+
+        <form
+          ref={page}
+          noValidate
+          className="rounded-xl border border-gray-200 bg-white"
+          onSubmit={(event) => {
+            event.preventDefault()
+            create()
+          }}
         >
-          <ChevronLeft className="w-4 h-4" />
-          <span className="text-sm">Back to Dashboard</span>
-        </button>
-
-        <div className="mb-6">
-          <p className="text-xs font-medium uppercase tracking-[0.2em] text-red-600 mb-2">Course builder</p>
-          <h1 className="text-2xl sm:text-3xl font-medium tracking-tight text-gray-900">
-            Create a new <span className="font-serif italic text-red-600">course</span>
-          </h1>
-          <p className="text-sm text-gray-500 mt-2">Share your knowledge with learners across Africa</p>
-        </div>
-
-        {/* Stepper */}
-        <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200 px-5 sm:px-6 py-4 mb-8">
-          <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5">
-            {builderSteps.map((step, index) => (
-              <div key={step.number} className="flex items-center gap-4 sm:gap-5 sm:flex-1">
-                <div className="flex items-center gap-3">
-                  {step.status === 'current' ? (
-                    <span className="w-9 h-9 rounded-full bg-red-600 flex items-center justify-center text-white text-sm font-medium shadow-sm flex-shrink-0">
-                      {step.number}
-                    </span>
-                  ) : (
-                    <span className="w-9 h-9 rounded-full bg-red-50 border border-gray-200 text-gray-400 flex items-center justify-center text-sm font-medium flex-shrink-0">
-                      {step.number}
-                    </span>
-                  )}
-                  <div>
-                    <p className={`text-sm font-medium ${step.status === 'current' ? 'text-gray-900' : 'text-gray-400'}`}>
-                      {step.label}
-                    </p>
-                    <p className="text-xs text-gray-500">{step.sublabel}</p>
-                  </div>
-                </div>
-                {index < builderSteps.length - 1 && (
-                  <span className="hidden sm:block h-px flex-1 bg-red-100" aria-hidden="true" />
-                )}
-              </div>
-            ))}
+          <div className="px-4 pb-2 pt-6 sm:px-8 sm:pt-8">
+            <Recovery work={work} what="course" className="mb-6" tell={(other) => <><p className="font-medium text-gray-900">{other.title}</p><p className="whitespace-pre-line">{other.description}</p></>} />
+            <CourseFields
+              key={work.page}
+              form={work.form}
+              change={(part) => {
+                work.type(part)
+                setProblems((now) => Object.fromEntries(Object.entries(now).filter(([name]) => !(name in part))))
+              }}
+              problems={problems}
+              onUploading={work.uploading}
+            />
           </div>
-        </div>
-
-        {/* Form panel */}
-        <div className="relative overflow-hidden bg-white rounded-xl border border-gray-200">
-          <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
-          <div className="px-5 sm:px-8 py-6 border-b border-gray-200">
-            <h2 className="text-lg font-medium tracking-tight text-gray-900">Course Details</h2>
-            <p className="text-xs text-gray-500 mt-1">
-              Fill in the course information. You can add lessons after creating the course.
-            </p>
-          </div>
-          <div className="px-5 sm:px-8 py-6">
-            <form onSubmit={handleSubmit(onSubmit)} className="space-y-8">
-              {error && (
-                <div className="flex items-start gap-3 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">
-                  <AlertCircle className="w-5 h-5 flex-shrink-0 mt-1" />
-                  <span>{error}</span>
-                </div>
-              )}
-
-              {/* Basic Information */}
-              <div className="space-y-4">
-                <div className="flex items-center gap-2 pb-2 border-b border-gray-200">
-                  <FileText className="w-5 h-5 text-red-500" />
-                  <h3 className="text-base font-medium tracking-tight text-gray-900">Basic Information</h3>
-                </div>
-
-                <div className="space-y-2">
-                  <label htmlFor="title" className={labelClasses}>
-                    Course Title <span className="text-red-500">*</span>
-                  </label>
-                  <Input
-                    id="title"
-                    type="text"
-                    placeholder="e.g., Introduction to Web Development"
-                    className={inputClasses}
-                    {...register('title')}
-                  />
-                  {errors.title && (
-                    <p className="text-sm text-red-600 flex items-center gap-1">
-                      <AlertCircle className="w-3 h-3" />
-                      {errors.title.message}
-                    </p>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <label htmlFor="description" className={labelClasses}>
-                    Description <span className="text-red-500">*</span>
-                    <span className={`text-xs ml-2 ${(description?.length || 0) > 450 ? 'text-amber-600' : 'text-gray-500'}`}>
-                      ({description?.length || 0}/500)
-                    </span>
-                  </label>
-                  <textarea
-                    id="description"
-                    rows={4}
-                    maxLength={500}
-                    className="flex w-full rounded-xl border border-gray-200 bg-white/70 px-3 py-2 text-sm placeholder:text-gray-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:border-red-400"
-                    placeholder="Describe what students will learn in this course..."
-                    {...register('description')}
-                  />
-                  {errors.description && (
-                    <p className="text-sm text-red-600 flex items-center gap-1">
-                      <AlertCircle className="w-3 h-3" />
-                      {errors.description.message}
-                    </p>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label htmlFor="category" className={labelClasses}>
-                      Category <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      id="category"
-                      className="flex h-10 w-full rounded-xl border border-gray-200 bg-white/70 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:border-red-400"
-                      {...register('category')}
-                    >
-                      <option value="">Select a category</option>
-                      {COURSE_CATEGORIES.map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
-                    {errors.category && (
-                      <p className="text-sm text-red-600 flex items-center gap-1">
-                        <AlertCircle className="w-3 h-3" />
-                        {errors.category.message}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <label htmlFor="difficulty_level" className={labelClasses}>
-                      Difficulty Level
-                    </label>
-                    <select
-                      id="difficulty_level"
-                      className="flex h-10 w-full rounded-xl border border-gray-200 bg-white/70 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:border-red-400"
-                      {...register('difficulty_level')}
-                    >
-                      {DIFFICULTY_LEVELS.map(level => (
-                        <option key={level.value} value={level.value}>
-                           {level.label}
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-xs text-gray-500">
-                      {DIFFICULTY_LEVELS.find(l => l.value === difficultyLevel)?.description || 'Select a difficulty level'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Media */}
-              <div className="space-y-4">
-                <div className="flex items-center gap-2 pb-2 border-b border-gray-200">
-                  <Image className="w-5 h-5 text-red-500" />
-                  <h3 className="text-base font-medium tracking-tight text-gray-900">Course Media</h3>
-                </div>
-
-                <div className="space-y-2">
-                  <label className={labelClasses}>
-                    Cover Image <span className="text-gray-400 font-normal">(Optional)</span>
-                  </label>
-                  <div className="border border-dashed border-gray-200 bg-gray-50 rounded-xl p-3">
-                    <FileUploader
-                      label="Upload Cover Image"
-                      accept="image/*"
-                      folder="course-covers"
-                      currentUrl={coverImageUrl}
-                      onUpload={(url: string) => setCoverImageUrl(url)}
-                    />
-                  </div>
-                  <p className="text-xs text-gray-500 flex items-center gap-1">
-                    <Upload className="w-3 h-3" />
-                    Recommended size: 1280×720px (16:9 ratio)
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <label htmlFor="intro_video_url" className={labelClasses}>
-                    Intro Video URL <span className="text-gray-400 font-normal">(Optional)</span>
-                  </label>
-                  <Input
-                    id="intro_video_url"
-                    type="text"
-                    placeholder="https://www.youtube.com/watch?v=..."
-                    className={inputClasses}
-                    {...register('intro_video_url')}
-                  />
-                  <p className="text-xs text-gray-500 flex items-center gap-1">
-                    <Video className="w-3 h-3" />
-                    Add a YouTube or Vimeo link to introduce your course
-                  </p>
-                </div>
-              </div>
-
-              {/* Pricing */}
-              <div className="space-y-4">
-                <div className="flex items-center gap-2 pb-2 border-b border-gray-200">
-                  <span className="w-5 h-5 flex items-center justify-center text-red-500 font-medium text-sm">₦</span>
-                  <h3 className="text-base font-medium tracking-tight text-gray-900">Pricing</h3>
-                </div>
-
-                <div className="flex items-center space-x-3 p-4 bg-gray-50 border border-gray-200 rounded-xl">
-                  <input
-                    type="checkbox"
-                    id="is_free"
-                    {...register('is_free')}
-                    className="h-5 w-5 rounded border-gray-200 text-red-600 focus:ring-red-500"
-                  />
-                  <label htmlFor="is_free" className={`${labelClasses} flex items-center gap-2`}>
-                    <span>This course is free</span>
-                    {isFree && (
-                      <span className="px-2 py-1 bg-green-50 border border-green-100 text-green-700 text-xs font-medium rounded-full">
-                        Free for all learners
-                      </span>
-                    )}
-                  </label>
-                </div>
-
-                {!isFree && (
-                  <div className="space-y-2">
-                    <label htmlFor="price" className={labelClasses}>
-                      Price (₦)
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">₦</span>
-                      <Input
-                        id="price"
-                        type="number"
-                        step="0.01"
-                        placeholder="0.00"
-                        className={`${inputClasses} pl-8`}
-                        {...register('price')}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex gap-3 pt-4 border-t border-gray-200">
-                <Button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="flex-1 relative overflow-hidden bg-red-600 hover:bg-red-700 text-white font-medium rounded-full ring-1 ring-red-600/50 transition-all disabled:opacity-50"
-                >
-                  {isSubmitting ? (
-                    <span className="relative flex items-center gap-2">
-                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Creating...
-                    </span>
-                  ) : (
-                    <span className="relative">Create Course</span>
-                  )}
-                </Button>
-                <Link href="/instructor">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="bg-white border border-gray-200 hover:border-gray-200 hover:bg-white rounded-full shadow-sm"
-                  >
-                    Cancel
-                  </Button>
-                </Link>
-              </div>
-            </form>
-          </div>
-        </div>
-
-        {/* What happens next */}
-        <div className="relative overflow-hidden mt-6 p-5 sm:p-6 bg-white rounded-xl border border-gray-200">
-          <span className="absolute top-0 inset-x-10 h-px bg-gray-200" aria-hidden="true" />
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 bg-red-600 rounded-xl flex items-center justify-center flex-shrink-0">
-              <GraduationCap className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <h3 className="text-sm font-medium text-gray-900 mb-3">What happens next?</h3>
-              <ul className="text-sm text-gray-600 space-y-2">
-                <li className="flex items-start gap-2">
-                  <CheckCircle className="w-4 h-4 text-green-500 mt-1 flex-shrink-0" />
-                  <span>Add lessons with PDFs, PowerPoints, or YouTube videos</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <CheckCircle className="w-4 h-4 text-green-500 mt-1 flex-shrink-0" />
-                  <span>Create quizzes to test learner understanding</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <CheckCircle className="w-4 h-4 text-green-500 mt-1 flex-shrink-0" />
-                  <span>Course starts in draft mode — publish when you&apos;re ready</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <CheckCircle className="w-4 h-4 text-green-500 mt-1 flex-shrink-0" />
-                  <span>Students can enroll once your course is published</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </div>
+          <SaveBar button={<button type="submit" className={mainButton} disabled={work.busy}>{work.state === 'saving' ? 'Creating...' : work.conflict ? 'Save mine instead' : work.row ? 'Save and go on' : 'Create draft'}</button>}>
+            {work.state === 'saving' ? '' : work.row && work.differs && !work.conflict && work.state === 'saved' ? 'Your course is created. You wrote more since: save it, then go on.' : Object.keys(problems).length > 0 ? null : standing(work as never, { live: false })}
+          </SaveBar>
+        </form>
+      </main>
     </div>
   )
 }

@@ -1,7 +1,7 @@
 import { mayGoOnLearning, type CourseFacts } from '@/lib/access/course-open.server'
 import { isLessonLocked } from '@/lib/access/lesson-open'
 import { schoolDay, type ClassToday, type CourseChoice, type PupilToday } from '@/lib/cohorts/today'
-import { readAll } from '@/lib/read-all'
+import { allOf, readAll } from '@/lib/read-all'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 const must = <T>({ data, error }: { data: T; error: { message: string } | null }): NonNullable<T> => {
@@ -76,6 +76,32 @@ export async function loadClassToday(cohortId: string, programId: string): Promi
   }
 }
 
+/** What was chosen today for these classes, of the courses that are published. */
+export async function todaysChoices(cohortIds: string[]) {
+  return allOf(
+    await supabaseAdmin
+      .from('cohort_today')
+      .select(
+        'cohort_id, lesson_id, course_id, lessons!inner(title, slug), courses!inner(id, title, slug, status, instructor_id, institution_id, is_free, price)',
+        { count: 'exact' }
+      )
+      .in('cohort_id', cohortIds)
+      .eq('day', schoolDay())
+  ).filter((row) => row.courses.status === 'published')
+}
+
+/** One of them, as the pupil sees it. */
+export const pupilSees = (row: Awaited<ReturnType<typeof todaysChoices>>[number], cohortName: string, state: PupilToday['state']): PupilToday => ({
+  cohort_id: row.cohort_id,
+  cohort_name: cohortName,
+  course_id: row.course_id,
+  lesson_id: row.lesson_id,
+  lesson_title: row.lessons.title,
+  course_title: row.courses.title,
+  state,
+  href: state === 'locked' ? `/courses/${row.courses.slug}` : `/courses/${row.courses.slug}/lessons/${row.lessons.slug}`,
+})
+
 /** Today's lesson of each class this pupil is in, each read once: what is shown is what is started. */
 async function pupilToday(userId: string) {
   const places = must(
@@ -87,15 +113,7 @@ async function pupilToday(userId: string) {
   ).filter((place) => place.cohorts.status === 'active')
   if (places.length === 0) return []
 
-  const chosen = must(
-    await supabaseAdmin
-      .from('cohort_today')
-      .select(
-        'cohort_id, lesson_id, course_id, lessons!inner(title, slug), courses!inner(id, title, slug, status, instructor_id, institution_id, is_free, price)'
-      )
-      .in('cohort_id', places.map((place) => place.cohort_id))
-      .eq('day', schoolDay())
-  ).filter((row) => row.courses.status === 'published')
+  const chosen = await todaysChoices(places.map((place) => place.cohort_id))
   if (chosen.length === 0) return []
   const offered = must(
     await supabaseAdmin
@@ -124,14 +142,7 @@ async function pupilToday(userId: string) {
         : (await isLessonLocked(userId, row.lesson_id, row.course_id))
           ? ('locked' as const)
           : ('open' as const)
-      const shown: PupilToday = {
-        cohort_id: row.cohort_id,
-        cohort_name: places.find((place) => place.cohort_id === row.cohort_id)!.cohorts.name,
-        lesson_title: row.lessons.title,
-        course_title: row.courses.title,
-        state,
-        href: state === 'locked' ? `/courses/${row.courses.slug}` : `/courses/${row.courses.slug}/lessons/${row.lessons.slug}`,
-      }
+      const shown = pupilSees(row, places.find((place) => place.cohort_id === row.cohort_id)!.cohorts.name, state)
       return { shown, lessonId: row.lesson_id, course: row.courses as CourseFacts }
     })
   )

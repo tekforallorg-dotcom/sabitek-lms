@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, verifyHomeRoute } from '@/hooks/useAuth'
-import { arrived, sendHome } from '@/lib/enter'
+import { arrived, CLOSED_PAGE, sendHome } from '@/lib/enter'
 import { isPlatformAdmin } from '@/lib/route-access'
 import type { UserProfile } from '@/types'
 
@@ -21,15 +21,20 @@ interface AdminAuthReturn {
  * back here, without end.
  */
 export function useAdminAuth(): AdminAuthReturn {
-  const { user, userProfile, loading, confirmedHomeRoute } = useAuth()
+  const { user, userProfile, loading, accountClosed, confirmedHomeRoute } = useAuth()
   const [stuckFor, setStuckFor] = useState<string | null>(null)
   const router = useRouter()
-  const isAdmin = isPlatformAdmin(userProfile)
+  const isAdmin = isPlatformAdmin(userProfile) && !accountClosed
 
   useEffect(() => {
     if (loading) return
     if (!user) {
       router.replace('/auth/login')
+      return
+    }
+    // Closed while they were here: seen out as everybody else is.
+    if (accountClosed) {
+      if (!sendHome(CLOSED_PAGE)) setStuckFor(user.id)
       return
     }
     // The profile is asked for until it comes (lib/auth-store.ts).
@@ -45,7 +50,7 @@ export function useAdminAuth(): AdminAuthReturn {
     return () => {
       gone = true
     }
-  }, [user, userProfile, loading, isAdmin, confirmedHomeRoute, router])
+  }, [user, userProfile, loading, isAdmin, accountClosed, confirmedHomeRoute, router])
 
   return {
     isAdmin,

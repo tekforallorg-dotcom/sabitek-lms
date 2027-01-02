@@ -7,150 +7,187 @@ import type { HomeCourse, HomeLearner, HomeSelected } from './types'
  * percentages, no terms of ours, one button.
  */
 
-export type LeadAction = 'questions' | 'pupils' | 'share' | 'course' | 'create'
-export type LeadPicture = 'class' | 'done' | 'invite' | 'write'
+/** What the button does. `retry`: what is known is not enough to say anything. */
+export type LeadAction = 'create' | 'questions' | 'pupils' | 'course' | 'share' | 'retry'
 
 export interface Lead {
-  /** The course it is about, when the words do not name it. */
-  course: string | null
   title: string
   support: string
   button: string
   action: LeadAction
-  picture: LeadPicture
+  /** The course it is about, where the button opens or shares one. */
+  course: HomeCourse | null
   /** The learners it is about. */
   people: HomeLearner[]
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const named = (course: HomeCourse) => `“${course.title}”`
+const LEARNERS = { one: 'learner', many: 'learners' }
 
-/** `waiting`: unanswered questions in all their courses, or null when that is not known. */
-export function plainLead(selected: HomeSelected | null, waiting: number | null = null): Lead {
-  const lead = (over: Partial<Lead> & Pick<Lead, 'title' | 'support' | 'button' | 'action' | 'picture'>): Lead => ({
-    course: null,
-    people: [],
-    ...over,
-  })
-  if (!selected) {
+/**
+ * The first of these that is true: no course, questions waiting, learners who
+ * need help, a draft, a course nobody has joined, nothing waiting.
+ *
+ * Questions, drafts and courses without learners are looked for in all of their
+ * courses; who needs help is known for the course on screen only, and the words
+ * say which one that is. "Up to date" is said only when everything it rests on
+ * has been read: `waiting` is null when the questions could not be counted, and
+ * `doubt` says that the figures may be old, or that an answer may not be saved.
+ *
+ * Null when the learners are not there yet and nothing comes before them.
+ */
+export function plainLead({
+  courses,
+  selected,
+  waiting,
+  doubt = null,
+}: {
+  courses: HomeCourse[]
+  selected: HomeSelected | null
+  waiting: number | null
+  doubt?: 'old' | 'answer' | null
+}): Lead | null {
+  const lead = (over: Omit<Lead, 'course' | 'people'> & Partial<Lead>): Lead => ({ course: null, people: [], ...over })
+  if (courses.length === 0) {
     return lead({
       title: 'Create your first course.',
       support: 'Give it a name, then add your lessons one at a time. Nobody sees it until you publish it.',
       button: 'Create a course',
       action: 'create',
-      picture: 'write',
     })
   }
-  const { course, words, lessons, learners } = selected
-  const named = `“${course.title}”`
-  const everybody = count(learners.length, words.one, words.many)
-  const alone = learners.length === 1
+  const words = selected?.words ?? LEARNERS
+
   // The figure over all courses has this one in it, and can be the newer of the two.
-  const questions = waiting ?? selected.questions
-
+  const questions = waiting ?? selected?.questions ?? 0
   if (questions > 0) {
+    const from = courses.length === 1 ? courses[0] : selected?.questions === questions ? selected.course : null
     return lead({
-      title:
-        questions === 1 ? '1 question is waiting for your answer.' : `${questions} questions are waiting for your answer.`,
-      support: `Your ${words.many} asked while doing their lessons.`,
-      button: questions === 1 ? 'Answer it' : 'Answer them',
+      title: questions === 1 ? '1 question is waiting for your answer.' : `${questions} questions are waiting for your answer.`,
+      support: from ? `Asked in ${named(from)}.` : `Your ${words.many} asked while doing their lessons.`,
+      button: questions === 1 ? 'Answer the question' : 'Answer questions',
       action: 'questions',
-      picture: 'class',
+      // Without the figure over all courses, the page opens on the one that is known.
+      course: waiting === null ? (selected?.course ?? null) : null,
     })
   }
 
-  if (course.status === 'archived') {
-    return lead({
-      title: 'This course is archived.',
-      support: `New ${words.many} cannot join ${named} while it is archived.`,
-      button: 'Open the course',
-      action: 'course',
-      picture: 'write',
-    })
-  }
+  if (!selected) return null
+  const { lessons, learners } = selected
+  // Counted from what was read, whatever the list says.
+  const course = { ...selected.course, lessons: lessons.length, learners: learners.length }
+  const everybody = count(learners.length, words.one, words.many)
 
-  if (lessons.length === 0) {
+  if (lessons.length === 0 && learners.length > 0) {
     return lead({
-      title: 'Add your first lesson.',
-      support: learners.length > 0 ? `${everybody} joined ${named}, but it has no lessons yet.` : `${named} has no lessons yet.`,
+      title: `${named(course)} has no lessons yet.`,
+      support: `${everybody} ${learners.length === 1 ? 'has' : 'have'} joined it.`,
       button: 'Add a lesson',
       action: 'course',
-      picture: 'write',
+      course,
     })
   }
 
-  // The same people the list below calls "Need help", so the numbers agree.
-  const people = learners.filter(isRetrying)
   const most = mostRetried(learners)
   if (most) {
-    const quiz = `the quiz in lesson ${most.lesson + 1}, “${lessons[most.lesson].title}”`
+    // The same people the list below calls "Need help", so the numbers agree. Those of this lesson first.
+    const here = (learner: HomeLearner) => learner.next === most.lesson
+    const stuck = learners.filter(isRetrying)
+    const people = [...stuck.filter(here), ...stuck.filter((learner) => !here(learner))]
+    const more = people.length - most.learners
     return lead({
-      course: course.title,
-      title: `${count(people.length, words.one, words.many)} ${people.length === 1 ? 'needs' : 'need'} your help.`,
-      support:
-        most.learners < people.length
-          ? `${most.learners} of them ${most.learners === 1 ? 'has' : 'have'} not passed ${quiz}.`
-          : `${people.length === 1 ? `This ${words.one} has` : 'They have'} not passed ${quiz}.`,
+      title: `${count(most.learners, words.one, words.many)} ${most.learners === 1 ? 'needs' : 'need'} help with lesson ${most.lesson + 1}.`,
+      support: `They have not passed the quiz in “${lessons[most.lesson].title}” yet. ${
+        more > 0 ? `${more} more ${more === 1 ? 'needs' : 'need'} help with another lesson of ${named(course)}.` : `It is part of ${named(course)}.`
+      }`,
       button: 'See who needs help',
       action: 'pupils',
-      picture: 'class',
       people,
     })
   }
 
-  if (course.status !== 'published') {
+  // The one on screen before the others, then the newest.
+  const first = (wanted: (one: HomeCourse) => boolean) =>
+    [course, ...courses.filter((one) => one.id !== course.id).sort(newestFirst)].find(wanted)
+
+  const draft = first((one) => one.status === 'draft')
+  if (draft) {
     return lead({
-      title: learners.length > 0 ? 'This course is not published.' : 'Finish your course.',
+      title: `${named(draft)} is still a draft.`,
       support:
-        learners.length > 0
-          ? `${everybody} joined ${named}. Nobody else can join until you publish it.`
-          : `${named} has ${count(lessons.length, 'lesson', 'lessons')}. Publish it when you are ready.`,
-      button: learners.length > 0 ? 'Open the course' : 'Carry on',
+        draft.lessons === 0
+          ? 'It has no lessons yet.'
+          : `${draft.lessons === null ? '' : `It has ${count(draft.lessons, 'lesson', 'lessons')}. `}Publish it when you are ready.`,
+      button: 'Continue editing',
       action: 'course',
-      picture: 'write',
+      course: draft,
     })
   }
 
-  if (learners.length === 0) {
-    return course.school
+  const ready = first((one) => one.status === 'published' && one.learners === 0)
+  if (ready) {
+    if (ready.lessons === 0) {
+      return lead({ title: `${named(ready)} has no lessons yet.`, support: 'Nobody has joined it.', button: 'Add a lesson', action: 'course', course: ready })
+    }
+    return ready.school
       ? lead({
-          title: 'Your course is ready.',
-          support: `Ask your school how your ${words.many} will join ${named}.`,
+          title: `${named(ready)} is ready.`,
+          support: `Nobody has joined yet. Ask your organisation how your ${words.many} will join it.`,
           button: 'Open the course',
           action: 'course',
-          picture: 'invite',
+          course: ready,
         })
       : lead({
-          title: `Your course is ready. Invite your ${words.many}.`,
-          support: `Copy the link to ${named} and send it to them. You will see how they are doing here.`,
-          button: 'Copy the link',
+          title: `${named(ready)} is ready to share.`,
+          support: `Nobody has joined yet. Send the link to your ${words.many}, and you will see here how they are doing.`,
+          button: 'Copy course link',
           action: 'share',
-          picture: 'invite',
+          course: ready,
         })
   }
 
-  const see = { button: alone ? `See your ${words.one}` : `See your ${words.many}`, action: 'pupils' as const }
-  if (learners.every((learner) => learner.next < 0)) {
+  if (doubt === 'answer') {
     return lead({
-      title: alone ? `Your ${words.one} has finished. Well done!` : 'Everyone has finished. Well done!',
-      support: `${everybody} completed ${named}.`,
-      ...see,
-      picture: 'done',
+      title: 'We are still checking an answer you sent.',
+      support: 'It may not have been saved. We will look again in a moment.',
+      button: 'Check again',
+      action: 'retry',
+    })
+  }
+  if (doubt || waiting === null) {
+    return lead({
+      title: 'We could not check everything just now.',
+      support: doubt
+        ? 'What you see here may be out of date. Check your internet connection, then try again.'
+        : 'We could not count the questions waiting for you.',
+      button: 'Try again',
+      action: 'retry',
     })
   }
 
+  // Who needs help on another course is not known here, so it is not spoken for.
+  const others = courses.some((one) => one.id !== course.id && one.learners !== 0)
+  const title = others ? 'You’re up to date with this course.' : 'You’re up to date.'
+  const elsewhere = others ? ' Choose another course below to check it.' : ''
+  if (learners.length === 0) {
+    return lead({ title, support: `Nobody has joined ${named(course)}.${elsewhere}`, button: 'Open the course', action: 'course', course })
+  }
+  const alone = learners.length === 1
   // A lesson whose quiz came later has still been finished once.
   const moving = learners.filter((learner) => learner.quizOnly || learner.states.includes('d')).length
   return lead({
-    course: course.title,
-    title: moving === 0 ? `${everybody} ${alone ? 'has' : 'have'} joined.` : 'Nobody needs help with a quiz right now.',
+    title,
     support:
-      moving === 0
-        ? 'No lesson is finished yet.'
-        : alone
-          ? `Your ${words.one} has finished at least one lesson.`
-          : `${moving} of ${learners.length} ${words.many} ${moving === 1 ? 'has' : 'have'} finished at least one lesson.`,
-    ...see,
-    picture: 'class',
+      (learners.every((learner) => learner.next < 0)
+        ? `${alone ? `Your ${words.one} has` : `All ${everybody} have`} finished ${named(course)}.`
+        : moving === 0
+          ? `${everybody} ${alone ? 'has' : 'have'} joined ${named(course)}. No lesson is finished yet.`
+          : alone
+            ? `Your ${words.one} on ${named(course)} has finished at least one lesson.`
+            : `${moving === learners.length ? 'All' : `${moving} of`} ${everybody} on ${named(course)} ${moving === 1 ? 'has' : 'have'} finished at least one lesson.`) + elsewhere,
+    button: `View ${alone ? words.one : words.many}`,
+    action: 'pupils',
   })
 }
 
@@ -187,11 +224,13 @@ export const greeting = (hour: number) => (hour < 12 ? 'Good morning' : hour < 1
 
 const PLACE: Record<HomeCourse['status'], number> = { published: 0, draft: 1, unpublished: 2, archived: 3 }
 
+const newestFirst = (a: HomeCourse, b: HomeCourse) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+
 /** Live courses first, the fullest first; then drafts, newest first; then the rest. */
 export const inUseFirst = (courses: HomeCourse[]): HomeCourse[] =>
   [...courses].sort(
     (a, b) =>
       PLACE[a.status] - PLACE[b.status] ||
       (a.status === 'published' ? (b.learners ?? 0) - (a.learners ?? 0) : 0) ||
-      (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+      newestFirst(a, b)
   )

@@ -23,8 +23,8 @@ const MOST_ON_A_PHONE = 5
 const MOST_EVER = { phone: 6, computer: 8 }
 const MOST_CHANGES = 40
 
-const may = (block: BlockManifest, { role }: Context): boolean =>
-  block.roles.includes(role) && (!block.needs || role === 'platform_admin' || staffMay(role, block.needs))
+const may = (block: BlockManifest, { role, nothing }: Context): boolean =>
+  !nothing?.includes(block.id) && block.roles.includes(role) && (!block.needs || role === 'platform_admin' || staffMay(role, block.needs))
 
 /** The blocks this person could have here: what the AI is told of, and what "add" offers. */
 export const allowedBlocks = (context: Context): BlockManifest[] =>

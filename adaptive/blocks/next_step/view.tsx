@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import type { NextStep } from './data.server'
+import LearnerLead from './learner'
 import type { View } from '@/adaptive/blocks/views'
 import { a, count, say, type Words } from '@/adaptive/packs/words'
 import { dayOf, mainButton, when } from '@/adaptive/ui/parts'
@@ -58,7 +59,8 @@ export function leadOf(step: NextStep, words: Words): Lead {
   }
 }
 
-const NextStepView: View<'next_step'> = ({ figures, words }) => {
+const NextStepView: View<'next_step'> = ({ figures, words, page }) => {
+  if ('for' in figures) return <LearnerLead next={figures} words={words} page={page} />
   const lead = leadOf(figures, words)
   const faces = figures.kind === 'waiting' ? figures.initials : []
   return (

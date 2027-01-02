@@ -4,11 +4,10 @@ import { changeSchema } from '@/adaptive/ai/gate'
 import { hear, told } from '@/adaptive/ai/ladder'
 import { instructionsFor, versionOf } from '@/adaptive/ai/prompt.server'
 import { blockCalled } from '@/adaptive/blocks/catalogue'
-import { factsOf } from '@/adaptive/blocks/facts.server'
 import { allowedBlocks } from '@/adaptive/engine/compose'
 import { LONGEST_WISH } from '@/adaptive/engine/understand'
 import type { Changed, Home } from '@/adaptive/home'
-import { contextOf, homeOf, pageOf, viewerOf, visitOf, type Device } from '@/adaptive/home.server'
+import { askedBy, contextOf, homeOf, pageOf, type Device } from '@/adaptive/home.server'
 import { say } from '@/adaptive/packs/words'
 import { aiMayHelp } from '@/adaptive/switch.server'
 import { choose, preferenceSchema, put, shelf } from '@/adaptive/store.server'
@@ -27,8 +26,8 @@ export async function GET(request: NextRequest) {
   try {
     const auth = await requireActiveUser(request)
     if ('error' in auth) return auth.error
-    const visit = await visitOf(auth.userId)
-    return apiSuccess<Home>(visit ? await homeOf(visit, deviceOf(request)) : { look: 'old' })
+    const asked = await askedBy(auth)
+    return apiSuccess<Home>(asked ? await homeOf(asked, deviceOf(request)) : { look: 'old' })
   } catch (error) {
     console.error('Home GET error:', error)
     return ApiErrors.internal()
@@ -51,21 +50,21 @@ export async function POST(request: NextRequest) {
     if (!limit.success) return tooManyRequests(limit.limit, limit.resetAt)
     const parsed = bodySchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) return ApiErrors.badRequest('That change is not one we know')
-    const visit = await visitOf(auth.userId)
-    if (!visit) return ApiErrors.notFound('This page cannot be changed')
+    const asked = await askedBy(auth)
+    if (!asked) return ApiErrors.notFound('This page cannot be changed')
 
+    const { visit } = asked
     const { userId, words } = visit
     const device = deviceOf(request)
-    const facts = factsOf(viewerOf(visit))
     const answer = async (said: string, before: Extract<Changed, { understood: true }>['before']) =>
-      apiSuccess<Changed>({ understood: true, told: said, before, home: await homeOf(visit, device, facts) })
+      apiSuccess<Changed>({ understood: true, told: said, before, home: await homeOf(asked, device) })
 
     if ('undo' in parsed.data) {
       await put(pageOf(visit), parsed.data.undo ?? { v: 1, changes: [] })
       return answer('Undone.', null)
     }
 
-    const context = await contextOf(visit, device, facts)
+    const context = await contextOf(asked, device)
     let changes
     if ('wish' in parsed.data) {
       const instructions = instructionsFor(context)

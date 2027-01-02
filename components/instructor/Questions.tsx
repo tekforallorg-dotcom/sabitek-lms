@@ -1,7 +1,7 @@
 'use client'
-import Image from 'next/image'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
+import { mainButton, plainLink, Title } from '@/adaptive/ui/parts'
 import SabiLoader from '@/components/ui/SabiLoader'
 import { useAuth } from '@/hooks/useAuth'
 import {
@@ -14,14 +14,12 @@ import {
   type AnswerResult,
 } from '@/lib/instructor-home/client'
 import { createInbox, draftIsSpent, NO_INBOX, type Answers, type HeldInbox, type HeldQuestion } from '@/lib/instructor-home/inbox'
-import { shortDate } from '@/lib/instructor-home/dates'
+import { onDate, shortDate } from '@/lib/instructor-home/dates'
 import type { HomeCourse } from '@/lib/instructor-home/types'
-import { initials } from '@/lib/instructor-home/plain'
-import { redButton } from './Welcome'
 
 const LONGEST_ANSWER = 3000
-const textButton =
-  'min-h-12 text-base font-medium text-red-600 underline underline-offset-4 hover:text-red-700 disabled:opacity-50 cursor-pointer'
+const textButton = `${plainLink} min-h-12 disabled:opacity-50`
+const heading1 = 'text-3xl sm:text-5xl'
 
 /**
  * The questions inbox: the unanswered ones first, first asked first, answered
@@ -77,8 +75,8 @@ function QuestionsOf() {
   if (listStatus === 'denied') {
     return (
       <Page>
-        <h1 className="text-3xl font-medium tracking-tight">We could not open your questions.</h1>
-        <p className="mt-3 text-lg text-gray-600">This account cannot see them. Sign in again, or ask your school for help.</p>
+        <h1 className={`font-medium tracking-tight text-gray-900 ${heading1}`}>We could not open your questions.</h1>
+        <p className="mt-3 text-lg text-gray-600">This account cannot see them. Sign in again, or ask your organisation for help.</p>
       </Page>
     )
   }
@@ -91,7 +89,7 @@ function QuestionsOf() {
   return (
     <Page>
       {options.length > 2 && (
-        <label className="mb-6 flex w-full max-w-md items-center gap-2 text-base text-gray-600">
+        <label className="mb-8 flex w-full max-w-md items-center gap-3 text-base text-gray-600">
           Course
           <select
             value={courseId ?? ''}
@@ -138,7 +136,9 @@ function QuestionsOf() {
 function Page({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-gray-50">
-      <div className="mx-auto max-w-4xl px-4 pb-24 pt-8 sm:px-6 sm:pt-10 lg:px-8">{children}</div>
+      <div className="mx-auto max-w-7xl px-4 pb-24 pt-8 sm:px-6 sm:pt-10 lg:px-8">
+        <div className="max-w-4xl">{children}</div>
+      </div>
     </div>
   )
 }
@@ -146,7 +146,7 @@ function Page({ children }: { children: React.ReactNode }) {
 function Opening() {
   return (
     <>
-      <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">Questions</h1>
+      <h1 className={`font-medium tracking-tight text-gray-900 ${heading1}`}>Questions</h1>
       <SabiLoader text="Opening questions..." className="py-16" />
     </>
   )
@@ -215,9 +215,9 @@ function List({
     if (state === 'failed') {
       return (
         <div role="alert">
-          <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">We couldn’t open the questions.</h1>
+          <h1 className={`text-balance font-medium tracking-tight text-gray-900 ${heading1}`}>We could not open the questions.</h1>
           <p className="mt-3 text-pretty text-lg text-gray-600">Check your connection and try again.</p>
-          <button type="button" className={`${redButton} mt-6`} onClick={box.retry}>
+          <button type="button" className={`${mainButton} mt-6`} onClick={box.retry}>
             Try again
           </button>
         </div>
@@ -240,7 +240,7 @@ function List({
 
   return (
     <>
-      <h1 className="text-balance text-3xl font-medium tracking-tight sm:text-4xl">{title}</h1>
+      <Title as="h1" size={heading1}>{title}</Title>
       <p className="mt-3 text-pretty text-lg text-gray-600">{support}</p>
 
       {state === 'failed' && (
@@ -250,12 +250,6 @@ function List({
             Try again
           </button>
         </p>
-      )}
-
-      {inbox.waiting + inbox.answered === 0 && (
-        <div className="relative mt-8 h-56 overflow-hidden rounded-xl border border-gray-200 bg-white sm:h-96">
-          <Image src="/illustrations/cover-general.webp" alt="" fill unoptimized className="object-cover object-[50%_20%]" />
-        </div>
       )}
 
       {inbox.waiting + inbox.answered > 0 && (
@@ -270,7 +264,7 @@ function List({
       )}
 
       {listed.length > 0 && (
-        <ul className="mt-6 space-y-4">
+        <ul className="mt-6 divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white">
           {listed.map((question) => (
             <li key={question.id}>
               <Question
@@ -311,12 +305,6 @@ function heading(inbox: HeldInbox, oldest: string | null): { title: string; supp
     title: inbox.waiting === 1 ? '1 question to answer.' : `${inbox.waiting} questions to answer.`,
     support: oldest ? `The first was asked ${onDate(oldest)}.` : 'Choose “To answer” to see them.',
   }
-}
-
-/** "today", "yesterday" or "on 17 Oct", for the middle of a sentence. */
-function onDate(iso: string): string {
-  const date = shortDate(iso)
-  return date === 'Today' || date === 'Yesterday' ? date.toLowerCase() : `on ${date}`
 }
 
 /**
@@ -383,23 +371,17 @@ function Question({
   }
 
   return (
-    <article className="rounded-xl border border-gray-200 bg-white p-5 sm:p-6" aria-labelledby={`asked-${id}`}>
-      <div className="flex items-center gap-3">
-        <span
-          aria-hidden="true"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 text-sm font-medium text-gray-700"
-        >
-          {initials(name)}
-        </span>
-        <h2 id={`asked-${id}`} className="min-w-0 flex-1 text-base font-medium">
+    <article className="px-5 py-6 sm:px-8" aria-labelledby={`asked-${id}`}>
+      <div className="flex items-baseline justify-between gap-4">
+        <h2 id={`asked-${id}`} className="min-w-0 break-words text-base font-medium text-gray-900">
           {name}
         </h2>
-        <p className="text-base text-gray-600">
+        <p className="shrink-0 text-base text-gray-600">
           <time dateTime={question.askedAt}>{shortDate(question.askedAt)}</time>
         </p>
       </div>
-      <div className="mt-4">
-        <p className="mb-2 whitespace-pre-wrap text-pretty text-xl text-gray-900">{question.question}</p>
+      <div className="mt-2">
+        <p className="mb-2 whitespace-pre-wrap break-words text-pretty text-xl text-gray-900">{question.question}</p>
         <p className="text-base text-gray-600">
           {question.lesson}
           {showCourse && ` · ${question.course.title}`}
@@ -453,7 +435,7 @@ function Question({
               </p>
             )}
             <div className="mt-3 flex items-center gap-6">
-              <button type="submit" className={redButton} aria-disabled={sending}>
+              <button type="submit" className={mainButton} aria-disabled={sending}>
                 {sending ? 'Sending...' : 'Send answer'}
               </button>
               <button type="button" className={textButton} onClick={() => onOpen(false)}>

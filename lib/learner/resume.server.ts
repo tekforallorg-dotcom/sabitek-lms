@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { mayGoOnLearning } from '@/lib/access/course-open.server'
+import { givenByCohort, mayGoOnLearning } from '@/lib/access/course-open.server'
+import { followsProgramOrder, needsCover, programsInPlay, readCourseCover } from '@/lib/access/course-cover.server'
 import { getProgramLockForCourse } from '@/lib/access/program-sequence'
 import { buildLessonSequence, lessonToContinue } from '@/lib/lesson-gating'
 import { parseQuizQuestions } from '@/lib/quizzes/sanitize'
@@ -61,6 +62,30 @@ export async function resumeFor(userId: string): Promise<Resume | null> {
   return null
 }
 
+/**
+ * A learner presses "Start" on a course of their cohort. As with today's lesson
+ * (startToday), being in the cohort is what entitles them, so a course they
+ * have not enrolled in yet is not a page they are sent away to first. Nobody is
+ * newly enrolled for a cohort that is over, or that they are no longer in. Returns
+ * the lesson to open, worked out now and not when the page was made; null when
+ * there is none they can open.
+ */
+export async function startCourse(userId: string, courseId: string): Promise<string | null> {
+  const next = await nextIn(userId, courseId)
+  if (!next) return null
+  const enrolled = must(
+    await supabaseAdmin.from('course_enrollments').select('id').eq('user_id', userId).eq('course_id', courseId).limit(1)
+  )
+  if (enrolled.length === 0) {
+    if (!(await givenByCohort(userId, courseId))) return null
+    const { error } = await supabaseAdmin
+      .from('course_enrollments')
+      .upsert({ user_id: userId, course_id: courseId, progress_percentage: 0 }, { onConflict: 'user_id,course_id', ignoreDuplicates: true })
+    if (error) throw new Error(error.message)
+  }
+  return next.href
+}
+
 async function nextIn(userId: string, courseId: string): Promise<Resume | null> {
   const [courses, lessons, modules, progress] = await Promise.all([
     supabaseAdmin
@@ -103,8 +128,11 @@ async function nextIn(userId: string, courseId: string): Promise<Resume | null> 
     new Set(quizzes.filter((quiz) => parseQuizQuestions(quiz.questions).length > 0).map((quiz) => quiz.lesson_id ?? '')),
     new Set(passes.map((attempt) => attempt.lesson_id))
   )
-  if (!next || !(await mayGoOnLearning(userId, course))) return null
-  if ((await getProgramLockForCourse(userId, courseId)).locked) return null
+  if (!next) return null
+  // Read once, for whether they may go on and for whether another course comes first.
+  const cover = needsCover(userId, course) ? await readCourseCover(userId, courseId) : null
+  if (!(await mayGoOnLearning(userId, course, cover ?? undefined))) return null
+  if (followsProgramOrder(userId, course, cover) && (await getProgramLockForCourse(userId, courseId, programsInPlay(cover))).locked) return null
 
   return {
     course_id: course.id,

@@ -5,7 +5,9 @@
  * period; the teacher signs in again and sees them counted.
  *
  *   node scripts/preview/fake-supabase.mjs & node scripts/preview/dev.mjs start &
- *   node scripts/preview/lesson.mjs
+ *   node scripts/preview/lesson.mjs        (the database started afresh)
+ *
+ * OLD_HOME=1: with the learner's new home switched off, as it is until it is switched on.
  */
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -34,6 +36,8 @@ const step = (ok, what, more = '') => {
 
 try {
   const people = await (await fetch(`${DB}/preview/people`)).json()
+  // Before anybody has asked for a page: the app remembers a switch for half a minute.
+  if (process.env.OLD_HOME) await write('platform_settings', 'PATCH', '?key=eq.adaptive_home_learners', { value: false })
   const pupil = people.newsolo
   const [course] = await read(`courses?select=id,slug&title=eq.Our own biology`)
   const [lesson] = await read(`lessons?select=id,title&course_id=eq.${course.id}&order=lesson_order&limit=1`)
@@ -88,15 +92,20 @@ try {
   await page('Page.navigate', { url: `${APP}/auth/login` })
 
   await signIn(pupil, '/dashboard')
-  step(await says("Today's lesson · SS 1A"), 'the pupil sees it first', (await text()).slice(0, 400))
-  await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.includes("Today's lesson")).click()`)
+  if (process.env.OLD_HOME) {
+    step(await says("Today's lesson · SS 1A"), 'the pupil sees it first', (await text()).slice(0, 400))
+    await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.includes("Today's lesson")).click()`)
+  } else {
+    step(await says('Today in SS 1A'), 'the pupil sees it first', (await text()).slice(0, 400))
+    await press('Start lesson')
+  }
   step(await until(`location.pathname.startsWith('/courses/${course.slug}/lessons/')`), 'it opens', await run('location.href'))
-  await press('Start Quiz')
+  await press('Take the quiz')
   step(await until(`document.querySelectorAll('fieldset').length > 0 && document.body.innerText.includes(${JSON.stringify(lesson.title)})`), 'the lesson and its quiz are there', (await text()).slice(0, 300))
-  step(!(await text()).includes('Enrollment Required'), 'and does not ask them to enrol')
+  step(!(await text()).includes('Enroll in this course'), 'and does not ask them to enrol')
   await run(`(() => { for (const [q, o] of [[0, 0], [1, 1]]) { const sets = [...document.querySelectorAll('fieldset')].filter((f) => f.offsetParent && f.querySelector('input[type=radio]')); sets[q].querySelectorAll('input[type=radio]')[o].click() } })()`)
   await sleep(300)
-  await press('Submit Quiz')
+  await press('Submit answers')
   await sleep(2500)
   const attempts = await read(`quiz_attempts?select=id,passed&user_id=eq.${pupil.id}`)
   step(attempts.length === 1 && attempts[0].passed === true, 'their answers are saved once, and passed', JSON.stringify(attempts) + (await text()).slice(0, 600))

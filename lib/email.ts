@@ -1,4 +1,4 @@
-import { Resend } from 'resend'
+import { Resend, type CreateBatchOptions } from 'resend'
 import { isClassEmail } from '@/lib/class-accounts'
 
 const mailer = new Resend(process.env.RESEND_API_KEY)
@@ -26,6 +26,13 @@ const resend = {
       }
       return mailer.emails.send({ ...payload, to: deliverable } as typeof payload, options)
     }) as SendEmail,
+  },
+  batch: {
+    /** Several messages in one request, each to one person with a mailbox: the caller has left out the others. */
+    send: async (payload: (CreateBatchOptions[number] & { to: string })[], idempotencyKey: string) => {
+      if (payload.some(({ to }) => isClassEmail(to))) throw new Error('A school sign-in name has no mailbox')
+      return mailer.batch.send(payload, { idempotencyKey, batchValidation: 'permissive' })
+    },
   },
 }
 
@@ -767,28 +774,44 @@ export async function sendProgramCompletionEmail({
 }
 
 
-export async function sendCourseAnnouncementEmail({
-  to,
-  firstName,
+/** The mail service takes this many messages in one request. */
+export const EMAILS_AT_ONCE = 100
+
+/** As long as is waited for one such request, with everything tried again. */
+const EMAILS_TAKE = 15_000
+
+/** `unknown`: no usable answer came back, so it may have gone out. */
+export type EmailOutcome = 'sent' | 'failed' | 'unknown'
+
+/**
+ * One announcement to up to EMAILS_AT_ONCE people with a mailbox, in one
+ * request. The mail service does not send the same `key` twice within a day, so
+ * a request whose answer was lost is made again, and so is one that came too
+ * soon after the last. Never throws, and never takes much longer than
+ * EMAILS_TAKE.
+ */
+export async function sendCourseAnnouncementEmails({
+  key,
+  people,
   courseTitle,
   instructorName,
   message,
   replyTo,
 }: {
-  to: string
-  firstName: string
+  key: string
+  people: { to: string; firstName: string }[]
   courseTitle: string
   instructorName: string
   message: string
   replyTo?: string
-}) {
-  try {
-    const { data, error } = await resend.emails.send({
-      from: FROM_EMAIL,
-      to,
-      ...(replyTo ? { replyTo } : {}),
-      subject: `Update from your instructor: ${courseTitle}`,
-      html: `
+}): Promise<EmailOutcome[]> {
+  const same = (outcome: EmailOutcome) => people.map(() => outcome)
+  const payload = people.map(({ to, firstName }) => ({
+    from: FROM_EMAIL,
+    to,
+    ...(replyTo ? { replyTo } : {}),
+    subject: `Update from your instructor: ${courseTitle}`,
+    html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 40px 20px;">
           <div style="background: #fff; border: 1px solid #fecdd3; border-radius: 12px; padding: 32px;">
             <p style="color: #9ca3af; font-size: 12px; text-transform: uppercase; letter-spacing: 2px; margin: 0 0 8px;">Course announcement</p>
@@ -801,14 +824,26 @@ export async function sendCourseAnnouncementEmail({
           </div>
         </div>
       `,
-    })
-    if (error) return { success: false as const, error }
-    return { success: true as const, data }
-  } catch (error) {
-    return { success: false as const, error }
+  }))
+  const until = Date.now() + EMAILS_TAKE
+  const pause = (ms: number) => new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
+  let perhaps = false
+  for (let turn = 1; ; turn++) {
+    const answer = await Promise.race([resend.batch.send(payload, key).catch(() => null), pause(Math.max(0, until - Date.now()))])
+    if (answer?.data) {
+      const bad = new Set(answer.data.errors?.map(({ index }) => index))
+      return people.map((_, index) => (bad.has(index) ? 'failed' : 'sent'))
+    }
+    const error = answer?.error
+    const tooSoon = error?.name === 'rate_limit_exceeded'
+    // 409 is this very key being worked on, or used, already. Any other 4xx was refused as a whole.
+    const refused = !!error?.statusCode && error.statusCode >= 400 && error.statusCode < 500 && error.statusCode !== 409
+    // Once it may have gone out, no later "no" makes it certain that it did not.
+    perhaps ||= !refused
+    if ((refused && !tooSoon) || turn === 3 || Date.now() + 1000 > until) return same(perhaps ? 'unknown' : 'failed')
+    await pause(1000)
   }
 }
-
 
 export async function sendCourseInLibraryEmail({
   to,

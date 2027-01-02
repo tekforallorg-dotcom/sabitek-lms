@@ -40,6 +40,28 @@ export async function coveredByCohort(userId: string, courseId: string): Promise
   return (rows ?? []).length > 0
 }
 
+/**
+ * Is a cohort giving them this course now: their own place is not over, and
+ * neither is the cohort? That is what enrolling somebody for the first time
+ * needs, here as in the browser's own rule (can_self_enroll), and no less.
+ * What they enrolled in before is not asked about this (mayGoOnLearning).
+ */
+export async function givenByCohort(userId: string, courseId: string): Promise<boolean> {
+  const places = must(
+    await supabaseAdmin
+      .from('cohort_members')
+      .select('cohorts!inner(program_id, status)')
+      .eq('user_id', userId)
+      .eq('status', 'active')
+  )
+  const programIds = [...new Set((places ?? []).filter((place) => place.cohorts.status === 'active').map((place) => place.cohorts.program_id))]
+  if (programIds.length === 0) return false
+  const rows = must(
+    await supabaseAdmin.from('program_courses').select('id').eq('course_id', courseId).in('program_id', programIds).limit(1)
+  )
+  return (rows ?? []).length > 0
+}
+
 /** Paid for, so it stays theirs whatever school or cohort they are in. */
 async function bought(userId: string, courseId: string): Promise<boolean> {
   const rows = must(

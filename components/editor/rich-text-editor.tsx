@@ -19,46 +19,35 @@ import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey, NodeSelection } from '@tiptap/pm/state'
 import { DOMParser as ProseMirrorDOMParser, Slice } from '@tiptap/pm/model'
 import { Callout, Columns, Column, CtaButton } from './lesson-blocks'
-import { Button } from '@/components/ui/button'
-import { supabase } from '@/lib/supabase'
-import { 
-  Bold, 
-  Italic, 
-  Underline as UnderlineIcon,
-  List,
-  ListOrdered,
-  AlignLeft,
+import { Choice, Menu, Tool } from './toolbar'
+import {
+  AlertTriangle,
   AlignCenter,
-  AlignRight,
   AlignJustify,
-  Image as ImageIcon,
-  Link as LinkIcon,
+  AlignLeft,
+  AlignRight,
+  Bold,
   Code,
-  Quote,
-  Minus,
-  Palette,
-  Type,
-  Highlighter,
-  Table as TableIcon,
-  TableCellsMerge,
-  Plus,
-  Trash2,
-  Eye,
-  EyeOff,
-  Undo,
-  Redo,
-  ClipboardPaste,
+  Columns2,
+  FlaskConical,
   Heading1,
   Heading2,
   Heading3,
-  Lightbulb,
-  AlertTriangle,
-  FlaskConical,
+  Image as ImageIcon,
   Info,
+  Italic,
   Key,
-  Columns2,
+  Lightbulb,
+  Link as LinkIcon,
+  List,
+  ListOrdered,
+  Minus,
   MousePointerClick,
-  History
+  Quote,
+  Redo,
+  Table as TableIcon,
+  Underline as UnderlineIcon,
+  Undo,
 } from 'lucide-react'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import DOMPurify from 'dompurify'
@@ -220,20 +209,10 @@ interface RichTextEditorProps {
   onChange: (content: string) => void
   placeholder?: string
   editable?: boolean
-  /** When set, drafts are debounced to localStorage under this key and can be restored on reload. */
-  autosaveKey?: string
-}
-
-// Human-friendly "x minutes ago" for the draft-restore bar.
-function relativeTime(ts: number): string {
-  const diff = Date.now() - ts
-  const mins = Math.floor(diff / 60000)
-  if (mins < 1) return 'just now'
-  if (mins < 60) return `${mins} minute${mins > 1 ? 's' : ''} ago`
-  const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs} hour${hrs > 1 ? 's' : ''} ago`
-  const days = Math.floor(hrs / 24)
-  return `${days} day${days > 1 ? 's' : ''} ago`
+  /** A page that saves waits for a picture. */
+  onUploading?: (busy: boolean) => void
+  /** A picture that came when this editor was gone: where its text is now, it belongs at the end. */
+  onLatePicture?: (html: string) => void
 }
 
 interface SlashMenuState {
@@ -250,21 +229,19 @@ export default function RichTextEditor({
   onChange,
   placeholder = 'Start writing your lesson content... (Paste formatted text from Word, Google Docs, or any webpage)',
   editable = true,
-  autosaveKey
+  onUploading,
+  onLatePicture
 }: RichTextEditorProps) {
-  const [showColorPicker, setShowColorPicker] = useState(false)
-  const [showBgColorPicker, setShowBgColorPicker] = useState(false)
-  const [showFontSizePicker, setShowFontSizePicker] = useState(false)
-  const [showFontFamilyPicker, setShowFontFamilyPicker] = useState(false)
-  const [showLinkDialog, setShowLinkDialog] = useState(false)
+  const [menu, setMenu] = useState<'insert' | 'link' | 'colour' | 'highlight' | null>(null)
+  const [more, setMore] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
+  // The toolbar shows what the text at the caret is, so it is drawn again when the caret moves.
+  const [, redraw] = useState(0)
   const [linkUrl, setLinkUrl] = useState('')
   const [uploadingImage, setUploadingImage] = useState(false)
   const [selectedImage, setSelectedImage] = useState(false)
   const [imageCaption, setImageCaption] = useState('')
   const [imageAlt, setImageAlt] = useState('')
-  const [wordCount, setWordCount] = useState(0)
-  const [charCount, setCharCount] = useState(0)
   // CTA button selection (mirrors the image control-strip pattern).
   const [selectedCta, setSelectedCta] = useState(false)
   const [ctaText, setCtaText] = useState('')
@@ -273,8 +250,6 @@ export default function RichTextEditor({
   const [slashMenu, setSlashMenu] = useState<SlashMenuState>({
     open: false, query: '', from: 0, index: 0, left: 0, top: 0,
   })
-  // localStorage draft-restore bar (Phase 4a).
-  const [draftBar, setDraftBar] = useState<{ html: string; ts: number } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   // Bridge so editorProps (created before insertImageFile) can call it.
@@ -285,10 +260,10 @@ export default function RichTextEditor({
   const slashNavRef = useRef<((dir: 1 | -1) => void) | null>(null)
   const slashExecRef = useRef<(() => void) | null>(null)
   const slashCloseRef = useRef<(() => void) | null>(null)
-  // Autosave debounce + a ref so the once-created onUpdate reads the live key.
-  const autosaveKeyRef = useRef<string | undefined>(autosaveKey)
-  autosaveKeyRef.current = autosaveKey
-  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const uploads = useRef({ onUploading, onLatePicture })
+  useEffect(() => {
+    uploads.current = { onUploading, onLatePicture }
+  })
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -405,26 +380,6 @@ export default function RichTextEditor({
     editable,
     onUpdate: ({ editor }) => {
       onChange(editor.getHTML())
-      const chars = editor.storage.characterCount.characters()
-      const words = editor.storage.characterCount.words()
-      setCharCount(chars)
-      setWordCount(words)
-
-      // Phase 4a autosave: debounce a draft snapshot to localStorage.
-      const key = autosaveKeyRef.current
-      if (key && typeof window !== 'undefined') {
-        if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
-        autosaveTimer.current = setTimeout(() => {
-          try {
-            localStorage.setItem(
-              key,
-              JSON.stringify({ html: editor.getHTML(), ts: Date.now() })
-            )
-          } catch {
-            /* storage full / disabled — non-fatal */
-          }
-        }, 1000)
-      }
     },
   })
 
@@ -518,6 +473,7 @@ export default function RichTextEditor({
       checkImageSelection()
       checkCtaSelection()
       updateSlashMenu()
+      redraw((n) => n + 1)
     }
     editor.on('selectionUpdate', onSelect)
     editor.on('transaction', onSelect)
@@ -545,31 +501,6 @@ export default function RichTextEditor({
     }
   }, [editor, checkImageSelection, checkCtaSelection, updateSlashMenu])
 
-  // Draft-restore bar: once the editor is ready, surface a recent (<7d) draft
-  // that differs from the loaded content.
-  useEffect(() => {
-    if (!editor || !autosaveKey || typeof window === 'undefined') return
-    try {
-      const raw = localStorage.getItem(autosaveKey)
-      if (!raw) return
-      const saved = JSON.parse(raw)
-      const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000
-      if (
-        saved &&
-        typeof saved.html === 'string' &&
-        typeof saved.ts === 'number' &&
-        Date.now() - saved.ts < SEVEN_DAYS &&
-        saved.html !== editor.getHTML()
-      ) {
-        setDraftBar({ html: saved.html, ts: saved.ts })
-      }
-    } catch {
-      /* corrupt draft — ignore */
-    }
-    // Intentionally run once when the editor becomes available.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor])
-
   // Cleanup editor on unmount
   useEffect(() => {
     return () => {
@@ -584,15 +515,19 @@ export default function RichTextEditor({
   const insertImageFile = async (file: File) => {
     try {
       setUploadingImage(true)
+      uploads.current.onUploading?.(true)
       const publicUrl = await uploadLessonImage(file)
-      if (editor) {
+      if (editor && !editor.isDestroyed) {
         editor.chain().focus().setImage({ src: publicUrl }).run()
+      } else {
+        uploads.current.onLatePicture?.(`<img class="img-center" src="${publicUrl.replace(/"/g, '%22')}">`)
       }
-      toast.success('Image added')
+      toast.success('Picture added.')
     } catch (error: any) {
-      toast.error(error.message || 'Image upload failed')
+      toast.error(error.message || 'The picture was not added. Check your connection, then try again.')
     } finally {
       setUploadingImage(false)
+      uploads.current.onUploading?.(false)
     }
   }
 
@@ -606,8 +541,10 @@ export default function RichTextEditor({
 
   const setLink = () => {
     if (linkUrl && editor) {
-      editor.chain().focus().setLink({ href: linkUrl }).run()
-      setShowLinkDialog(false)
+      // "example.com" alone would be looked for inside Sabitek.
+      const href = /^([a-z]+:|[/#])/i.test(linkUrl.trim()) ? linkUrl.trim() : `https://${linkUrl.trim()}`
+      editor.chain().focus().setLink({ href }).run()
+      setMenu(null)
       setLinkUrl('')
     }
   }
@@ -615,14 +552,12 @@ export default function RichTextEditor({
   const handleSetFontSize = (size: string) => {
     if (editor) {
       (editor.chain().focus() as any).setFontSize(size).run()
-      setShowFontSizePicker(false)
     }
   }
 
   const handleSetFontFamily = (font: string) => {
     if (editor) {
       editor.chain().focus().setFontFamily(font).run()
-      setShowFontFamilyPicker(false)
     }
   }
 
@@ -657,20 +592,20 @@ export default function RichTextEditor({
 
   const slashItems: SlashItem[] = editor
     ? [
-        { label: 'Heading 1', description: 'Section title', Icon: Heading1, run: () => editor.chain().focus().toggleHeading({ level: 1 }).run() },
-        { label: 'Heading 2', description: 'Sub-section title', Icon: Heading2, run: () => editor.chain().focus().toggleHeading({ level: 2 }).run() },
-        { label: 'Heading 3', description: 'Minor heading', Icon: Heading3, run: () => editor.chain().focus().toggleHeading({ level: 3 }).run() },
-        { label: 'Key point', description: 'Green callout card', Icon: Key, run: () => chain().insertCallout('key').run() },
-        { label: 'Tip', description: 'Helpful aside callout', Icon: Lightbulb, run: () => chain().insertCallout('tip').run() },
-        { label: 'Warning', description: 'Caution callout', Icon: AlertTriangle, run: () => chain().insertCallout('warning').run() },
-        { label: 'Example', description: 'Worked example callout', Icon: FlaskConical, run: () => chain().insertCallout('example').run() },
-        { label: 'Info', description: 'Informational callout', Icon: Info, run: () => chain().insertCallout('info').run() },
-        { label: 'Two columns', description: 'Side-by-side layout', Icon: Columns2, run: () => chain().insertColumns().run() },
-        { label: 'Button', description: 'Call-to-action link', Icon: MousePointerClick, run: () => chain().insertCtaButton().run() },
-        { label: 'Image', description: 'Upload an illustration', Icon: ImageIcon, run: () => fileInputRef.current?.click() },
-        { label: 'Divider', description: 'Horizontal rule', Icon: Minus, run: () => editor.chain().focus().setHorizontalRule().run() },
-        { label: 'Quote', description: 'Blockquote', Icon: Quote, run: () => editor.chain().focus().toggleBlockquote().run() },
-        { label: 'Table', description: 'Insert a 3×3 table', Icon: TableIcon, run: () => insertTable() },
+        { label: 'Heading 1', description: 'The title of a part', Icon: Heading1, run: () => editor.chain().focus().toggleHeading({ level: 1 }).run() },
+        { label: 'Heading 2', description: 'A smaller title', Icon: Heading2, run: () => editor.chain().focus().toggleHeading({ level: 2 }).run() },
+        { label: 'Heading 3', description: 'The smallest title', Icon: Heading3, run: () => editor.chain().focus().toggleHeading({ level: 3 }).run() },
+        { label: 'Key point', description: 'Worth remembering', Icon: Key, run: () => chain().insertCallout('key').run() },
+        { label: 'Tip', description: 'Something that helps', Icon: Lightbulb, run: () => chain().insertCallout('tip').run() },
+        { label: 'Warning', description: 'Something to be careful with', Icon: AlertTriangle, run: () => chain().insertCallout('warning').run() },
+        { label: 'Example', description: 'Shows how it is done', Icon: FlaskConical, run: () => chain().insertCallout('example').run() },
+        { label: 'Info', description: 'Good to know', Icon: Info, run: () => chain().insertCallout('info').run() },
+        { label: 'Two columns', description: 'Text side by side', Icon: Columns2, run: () => chain().insertColumns().run() },
+        { label: 'Button', description: 'A link that stands out', Icon: MousePointerClick, run: () => chain().insertCtaButton().run() },
+        { label: 'Picture', description: 'From this device', Icon: ImageIcon, run: () => fileInputRef.current?.click() },
+        { label: 'Line', description: 'Between two parts', Icon: Minus, run: () => editor.chain().focus().setHorizontalRule().run() },
+        { label: 'Quote', description: 'Somebody’s words', Icon: Quote, run: () => editor.chain().focus().toggleBlockquote().run() },
+        { label: 'Table', description: 'Three rows and columns', Icon: TableIcon, run: () => insertTable() },
       ]
     : []
 
@@ -708,26 +643,6 @@ export default function RichTextEditor({
   slashExecRef.current = () => {
     const item = filteredItemsRef.current[slashRef.current.index]
     if (item) executeSlashItem(item)
-  }
-
-  // ── Draft restore (Phase 4a) ──────────────────────────────────────────
-  const restoreDraft = () => {
-    if (!editor || !draftBar) return
-    // emitUpdate=true so the parent form's onChange picks up the restored HTML.
-    editor.commands.setContent(draftBar.html, { emitUpdate: true })
-    toast.success('Draft restored')
-    setDraftBar(null)
-  }
-
-  const discardDraft = () => {
-    if (autosaveKey && typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem(autosaveKey)
-      } catch {
-        /* ignore */
-      }
-    }
-    setDraftBar(null)
   }
 
   // ULTIMATE FIX: Direct DOM manipulation + force update
@@ -771,18 +686,19 @@ export default function RichTextEditor({
   ]
 
   const fontSizes = [
+    { label: 'Size', value: '' },
     { label: 'Tiny', value: '10px' },
     { label: 'Small', value: '12px' },
     { label: 'Normal', value: '16px' },
     { label: 'Medium', value: '20px' },
     { label: 'Large', value: '24px' },
-    { label: 'Extra Large', value: '32px' },
+    { label: 'Extra large', value: '32px' },
     { label: 'Huge', value: '48px' },
     { label: 'Massive', value: '64px' }
   ]
 
   const fontFamilies = [
-    { label: 'Default', value: 'inherit' },
+    { label: 'Font', value: '' },
     { label: 'Arial', value: 'Arial, sans-serif' },
     { label: 'Times New Roman', value: '"Times New Roman", serif' },
     { label: 'Georgia', value: 'Georgia, serif' },
@@ -798,583 +714,188 @@ export default function RichTextEditor({
     return null
   }
 
+  const style = ([1, 2, 3] as const).find((level) => editor.isActive('heading', { level }))
+  const setStyle = (value: string) => {
+    if (value === '') editor.chain().focus().setParagraph().run()
+    else editor.chain().focus().setHeading({ level: Number(value) as 1 | 2 | 3 }).run()
+  }
+  const { fontFamily = '', fontSize = '' } = editor.getAttributes('textStyle')
+  /** A font or size somebody pasted is shown as it is, and not as the first of the list. */
+  const among = (options: { label: string; value: string }[], value: string) =>
+    !value || options.some((option) => option.value === value) ? options : [...options, { label: value.split(',')[0].replace(/"/g, ''), value }]
+  const words = editor.storage.characterCount.words()
+  const characters = editor.storage.characterCount.characters()
+  const toggle = (which: NonNullable<typeof menu>) => setMenu((open) => (open === which ? null : which))
+  const closeMenu = () => setMenu(null)
+  const openLink = () => {
+    setLinkUrl(editor.getAttributes('link').href ?? '')
+    toggle('link')
+  }
+  const choosePicture = () => fileInputRef.current?.click()
+
+  const line = <span aria-hidden="true" className="mx-1 hidden h-6 w-px shrink-0 bg-gray-200 sm:block" />
+  const small = 'h-12 min-w-0 rounded-lg border border-gray-300 bg-white px-3 text-base text-gray-900 placeholder:text-gray-500 focus:border-red-600 focus:outline-none focus:ring-1 focus:ring-red-600'
+  const apply = 'inline-flex h-12 items-center rounded-full border border-gray-300 bg-white px-5 text-base font-medium text-gray-900 hover:border-gray-400 cursor-pointer'
+  const swatches = (list: string[], name: string, onChoose: (color: string) => void, none: string, onNone: () => void) => (
+    <>
+      <div className="grid w-56 grid-cols-5 gap-1">
+        {list.map((color) => (
+          <button key={color} type="button" aria-label={`${name} ${color}`} title={color} onMouseDown={(e) => e.preventDefault()} onClick={() => { onChoose(color); closeMenu() }} className="h-10 w-10 cursor-pointer rounded-lg border border-gray-300" style={{ backgroundColor: color }} />
+        ))}
+      </div>
+      <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { onNone(); closeMenu() }} className="mt-1 min-h-11 w-full cursor-pointer rounded-lg px-2 text-left text-base text-gray-700 hover:bg-gray-100">{none}</button>
+    </>
+  )
+
   return (
-    <div className="border rounded-lg overflow-hidden bg-white">
-      {/* Draft-restore bar (Phase 4a) */}
-      {editable && draftBar && (
-        <div className="bg-amber-50/80 border border-amber-100 rounded-xl px-3 py-2 text-xs flex items-center gap-2 m-2">
-          <History className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-          <span className="text-gray-600">
-            Unsaved draft from {relativeTime(draftBar.ts)} found
-          </span>
-          <button
-            type="button"
-            onClick={restoreDraft}
-            className="font-medium text-red-600 cursor-pointer hover:text-red-700 ml-auto"
-          >
-            Restore
-          </button>
-          <button
-            type="button"
-            onClick={discardDraft}
-            className="text-gray-500 cursor-pointer hover:text-gray-700"
-          >
-            Discard
-          </button>
-        </div>
-      )}
+    <div className="border-y border-gray-200 bg-white max-sm:-mx-4 sm:rounded-xl sm:border sm:focus-within:border-gray-400">
       {editable && (
-        <div className="border-b bg-gray-50 p-2">
-          {/* First Row - Text Formatting */}
-          <div className="flex flex-wrap items-center gap-1 mb-2">
-            {/* Undo/Redo */}
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => editor.chain().focus().undo().run()}
-                disabled={!editor.can().undo()}
-                className="p-2"
-                title="Undo (Ctrl+Z)"
-              >
-                <Undo className="h-4 w-4" />
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => editor.chain().focus().redo().run()}
-                disabled={!editor.can().redo()}
-                className="p-2"
-                title="Redo (Ctrl+Y)"
-              >
-                <Redo className="h-4 w-4" />
-              </Button>
-            </div>
-
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-
-            {/* Font Family Picker */}
+        <div role="toolbar" aria-label="Text tools" className="sticky top-16 z-20 border-b sm:rounded-t-xl border-gray-200 bg-white p-1">
+          <input ref={fileInputRef} type="file" accept="image/*" onChange={uploadImage} disabled={uploadingImage} className="hidden" id="image-upload-input" />
+          <div className="flex flex-wrap items-center">
+            <Tool label="Undo" icon={Undo} disabled={!editor.can().undo()} onPress={() => editor.chain().focus().undo().run()} className="hidden sm:inline-flex" />
+            <Tool label="Redo" icon={Redo} disabled={!editor.can().redo()} onPress={() => editor.chain().focus().redo().run()} className="hidden sm:inline-flex" />
+            {line}
+            <Choice label="Style" value={style ? String(style) : ''} onChoose={setStyle} options={[{ label: 'Normal', value: '' }, { label: 'Title', value: '1' }, { label: 'Heading', value: '2' }, { label: 'Small heading', value: '3' }]} className="w-[6.5rem] sm:w-40" />
+            {line}
+            <Tool label="Bold" icon={Bold} active={editor.isActive('bold')} onPress={() => editor.chain().focus().toggleBold().run()} />
+            <Tool label="Italic" icon={Italic} active={editor.isActive('italic')} onPress={() => editor.chain().focus().toggleItalic().run()} className="hidden sm:inline-flex" />
+            <Tool label="Underline" icon={UnderlineIcon} active={editor.isActive('underline')} onPress={() => editor.chain().focus().toggleUnderline().run()} className="hidden sm:inline-flex" />
+            {line}
+            <Tool label="Bullets" icon={List} active={editor.isActive('bulletList')} onPress={() => editor.chain().focus().toggleBulletList().run()} />
+            <Tool label="Numbers" icon={ListOrdered} active={editor.isActive('orderedList')} onPress={() => editor.chain().focus().toggleOrderedList().run()} className="hidden sm:inline-flex" />
+            {line}
+            <Tool label="Link" icon={LinkIcon} active={editor.isActive('link')} expanded={menu === 'link'} onPress={openLink} className="hidden sm:inline-flex" />
+            <Tool label={uploadingImage ? 'Adding the picture' : 'Add a picture'} icon={ImageIcon} disabled={uploadingImage} onPress={choosePicture} className="hidden sm:inline-flex" />
             <div className="relative">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setShowFontFamilyPicker(!showFontFamilyPicker)}
-                className="px-3"
-                title="Font Family"
-              >
-                <span className="text-xs font-medium">Font</span>
-              </Button>
-              {showFontFamilyPicker && (
-                <div className="absolute top-10 left-0 z-20 bg-white border rounded-lg p-2 shadow-sm min-w-[180px] max-h-[300px] overflow-y-auto">
-                  {fontFamilies.map((font) => (
-                    <button
-                      key={font.value}
-                      type="button"
-                      className="w-full text-left px-3 py-2 hover:bg-gray-100 rounded text-sm"
-                      style={{ fontFamily: font.value }}
-                      onClick={() => handleSetFontFamily(font.value)}
-                    >
-                      {font.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <Tool label="Insert" text={uploadingImage ? 'Adding...' : 'Insert'} opens expanded={menu === 'insert'} onPress={() => toggle('insert')} />
+              <Menu open={menu === 'insert'} onClose={closeMenu} className="right-0 max-h-96 w-72 overflow-y-auto sm:left-0 sm:right-auto">
+                {slashItems.filter((item) => !item.label.startsWith('Heading')).map((item) => (
+                  <button key={item.label} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { closeMenu(); item.run() }} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-1 text-left hover:bg-gray-100">
+                    <item.Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-gray-600" />
+                    <span><span className="block text-base text-gray-900">{item.label}</span><span className="block text-sm text-gray-600">{item.description}</span></span>
+                  </button>
+                ))}
+              </Menu>
             </div>
-
-            {/* Font Size Picker */}
-            <div className="relative">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setShowFontSizePicker(!showFontSizePicker)}
-                className="p-2"
-                title="Font Size"
-              >
-                <Type className="h-4 w-4" />
-              </Button>
-              {showFontSizePicker && (
-                <div className="absolute top-10 left-0 z-20 bg-white border rounded-lg p-2 shadow-sm min-w-[140px]">
-                  {fontSizes.map((size) => (
-                    <button
-                      key={size.value}
-                      type="button"
-                      className="w-full text-left px-3 py-2 hover:bg-gray-100 rounded text-sm"
-                      onClick={() => handleSetFontSize(size.value)}
-                    >
-                      {size.label} ({size.value})
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-            
-            {/* Basic Formatting */}
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('bold') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleBold().run()}
-              className="p-2"
-              title="Bold (Ctrl+B)"
-            >
-              <Bold className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('italic') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleItalic().run()}
-              className="p-2"
-              title="Italic (Ctrl+I)"
-            >
-              <Italic className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('underline') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleUnderline().run()}
-              className="p-2"
-              title="Underline (Ctrl+U)"
-            >
-              <UnderlineIcon className="h-4 w-4" />
-            </Button>
-            
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-
-            {/* Color Pickers */}
-            <div className="relative">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setShowColorPicker(!showColorPicker)}
-                className="p-2"
-                title="Text Color"
-              >
-                <Palette className="h-4 w-4" />
-              </Button>
-              {showColorPicker && (
-                <div className="absolute top-10 left-0 z-20 bg-white border rounded-lg p-2 shadow-sm">
-                  <div className="grid grid-cols-5 gap-1">
-                    {colors.map((color) => (
-                      <button
-                        key={color}
-                        type="button"
-                        className="w-6 h-6 rounded border border-gray-300 transition-transform"
-                        style={{ backgroundColor: color }}
-                        onClick={() => {
-                          editor.chain().focus().setColor(color).run()
-                          setShowColorPicker(false)
-                        }}
-                        title={color}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="relative">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setShowBgColorPicker(!showBgColorPicker)}
-                className="p-2"
-                title="Highlight Color"
-              >
-                <Highlighter className="h-4 w-4" />
-              </Button>
-              {showBgColorPicker && (
-                <div className="absolute top-10 left-0 z-20 bg-white border rounded-lg p-2 shadow-sm">
-                  <div className="grid grid-cols-5 gap-1">
-                    <button
-                      type="button"
-                      className="w-6 h-6 rounded border border-gray-300 transition-transform bg-white flex items-center justify-center text-xs"
-                      onClick={() => {
-                        editor.chain().focus().unsetHighlight().run()
-                        setShowBgColorPicker(false)
-                      }}
-                      title="Remove highlight"
-                    >
-                      ✕
-                    </button>
-                    {backgroundColors.map((color) => (
-                      <button
-                        key={color}
-                        type="button"
-                        className="w-6 h-6 rounded border border-gray-300 transition-transform"
-                        style={{ backgroundColor: color }}
-                        onClick={() => {
-                          editor.chain().focus().toggleHighlight({ color }).run()
-                          setShowBgColorPicker(false)
-                        }}
-                        title={color}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            <Tool label="More text tools" text="More" opens expanded={more} onPress={() => { setMenu(null); setMore(!more) }} className="sm:ml-auto" />
           </div>
 
-          {/* Second Row - Lists, Alignment, Blocks */}
-          <div className="flex flex-wrap items-center gap-1 mb-2">
-            {/* Lists */}
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('bulletList') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleBulletList().run()}
-              className="p-2"
-              title="Bullet List"
-            >
-              <List className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('orderedList') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleOrderedList().run()}
-              className="p-2"
-              title="Numbered List"
-            >
-              <ListOrdered className="h-4 w-4" />
-            </Button>
-            
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-            
-            {/* Alignment */}
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive({ textAlign: 'left' }) ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().setTextAlign('left').run()}
-              className="p-2"
-              title="Align Left"
-            >
-              <AlignLeft className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive({ textAlign: 'center' }) ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().setTextAlign('center').run()}
-              className="p-2"
-              title="Align Center"
-            >
-              <AlignCenter className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive({ textAlign: 'right' }) ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().setTextAlign('right').run()}
-              className="p-2"
-              title="Align Right"
-            >
-              <AlignRight className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive({ textAlign: 'justify' }) ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().setTextAlign('justify').run()}
-              className="p-2"
-              title="Justify"
-            >
-              <AlignJustify className="h-4 w-4" />
-            </Button>
+          {more && (
+            <div className="mt-1 flex flex-wrap items-center border-t border-gray-200 pt-1">
+              <Tool label="Undo" icon={Undo} disabled={!editor.can().undo()} onPress={() => editor.chain().focus().undo().run()} className="sm:hidden" />
+              <Tool label="Redo" icon={Redo} disabled={!editor.can().redo()} onPress={() => editor.chain().focus().redo().run()} className="sm:hidden" />
+              <Tool label="Italic" icon={Italic} active={editor.isActive('italic')} onPress={() => editor.chain().focus().toggleItalic().run()} className="sm:hidden" />
+              <Tool label="Underline" icon={UnderlineIcon} active={editor.isActive('underline')} onPress={() => editor.chain().focus().toggleUnderline().run()} className="sm:hidden" />
+              <Tool label="Numbers" icon={ListOrdered} active={editor.isActive('orderedList')} onPress={() => editor.chain().focus().toggleOrderedList().run()} className="sm:hidden" />
+              <Tool label="Link" icon={LinkIcon} active={editor.isActive('link')} expanded={menu === 'link'} onPress={openLink} className="sm:hidden" />
+              <Choice label="Font" value={fontFamily ?? ''} options={among(fontFamilies, fontFamily ?? '')} onChoose={(font) => (font ? handleSetFontFamily(font) : editor.chain().focus().unsetFontFamily().run())} className="w-32" />
+              <Choice label="Text size" value={fontSize ?? ''} options={among(fontSizes, fontSize ?? '')} onChoose={(size) => (size ? handleSetFontSize(size) : chain().unsetFontSize().run())} className="w-28" />
+              <div className="relative">
+                <Tool label="Text colour" text="Colour" expanded={menu === 'colour'} onPress={() => toggle('colour')} />
+                <Menu open={menu === 'colour'} onClose={closeMenu} className="left-0">
+                  {swatches(colors, 'Text colour', (color) => editor.chain().focus().setColor(color).run(), 'Usual colour', () => editor.chain().focus().unsetColor().run())}
+                </Menu>
+              </div>
+              <div className="relative">
+                <Tool label="Highlight colour" text="Highlight" active={editor.isActive('highlight')} expanded={menu === 'highlight'} onPress={() => toggle('highlight')} />
+                <Menu open={menu === 'highlight'} onClose={closeMenu} className="right-0 sm:left-0 sm:right-auto">
+                  {swatches(backgroundColors, 'Highlight', (color) => editor.chain().focus().toggleHighlight({ color }).run(), 'No highlight', () => editor.chain().focus().unsetHighlight().run())}
+                </Menu>
+              </div>
+              {line}
+              {([['left', 'Align left', AlignLeft], ['center', 'Centre', AlignCenter], ['right', 'Align right', AlignRight], ['justify', 'Justify', AlignJustify]] as const).map(([align, label, icon]) => (
+                <Tool key={align} label={label} icon={icon} active={editor.isActive({ textAlign: align })} onPress={() => editor.chain().focus().setTextAlign(align).run()} />
+              ))}
+              {line}
+              <Tool label="Computer code" icon={Code} active={editor.isActive('codeBlock')} onPress={() => editor.chain().focus().toggleCodeBlock().run()} />
+              <Tool label={showPreview ? 'Hide the preview' : 'Show how learners see it, beside the text'} text={showPreview ? 'Hide preview' : 'Preview'} active={showPreview} onPress={() => setShowPreview(!showPreview)} />
+            </div>
+          )}
 
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-
-            {/* Block Elements */}
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('blockquote') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleBlockquote().run()}
-              className="p-2"
-              title="Quote"
-            >
-              <Quote className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={editor.isActive('codeBlock') ? 'default' : 'outline'}
-              onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-              className="p-2"
-              title="Code Block"
-            >
-              <Code className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => editor.chain().focus().setHorizontalRule().run()}
-              className="p-2"
-              title="Horizontal Line"
-            >
-              <Minus className="h-4 w-4" />
-            </Button>
-            
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-            
-            {/* Image Upload */}
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={uploadImage}
-                disabled={uploadingImage}
-                className="hidden"
-                id="image-upload-input"
+          {menu === 'link' && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-gray-200 px-2 py-2">
+              <input type="url" aria-label="Address of the link" placeholder="https://example.com" value={linkUrl} autoFocus onChange={(e) => setLinkUrl(e.target.value)} className={`${small} w-full sm:w-80`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    closeMenu()
+                    editor.commands.focus()
+                  }
+                  if (e.key !== 'Enter') return
+                  e.preventDefault()
+                  setLink()
+                }}
               />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploadingImage}
-                className="p-2"
-                title="Upload Image"
-              >
-                <ImageIcon className="h-4 w-4" />
-              </Button>
-            </div>
-            
-            {/* Link */}
-            <div className="relative">
-              <Button
-                type="button"
-                size="sm"
-                variant={editor.isActive('link') ? 'default' : 'outline'}
-                onClick={() => setShowLinkDialog(!showLinkDialog)}
-                className="p-2"
-                title="Add Link"
-              >
-                <LinkIcon className="h-4 w-4" />
-              </Button>
-              {showLinkDialog && (
-                <div className="absolute top-10 left-0 z-20 bg-white border rounded-lg p-3 shadow-sm">
-                  <input
-                    type="text"
-                    placeholder="https://example.com"
-                    value={linkUrl}
-                    onChange={(e) => setLinkUrl(e.target.value)}
-                    className="border rounded px-2 py-1 text-sm w-56"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        setLink()
-                      }
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={setLink}
-                    className="ml-2"
-                  >
-                    Add
-                  </Button>
-                </div>
+              <button type="button" onClick={setLink} className={apply}>Link the chosen words</button>
+              {editor.isActive('link') && (
+                <button type="button" onClick={() => { editor.chain().focus().extendMarkRange('link').unsetLink().run(); closeMenu() }} className="min-h-12 cursor-pointer px-2 text-base text-gray-600 underline-offset-4 hover:underline">Remove the link</button>
               )}
             </div>
+          )}
 
-            <div className="w-px h-6 bg-gray-300 mx-1" />
-
-            {/* Table */}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={insertTable}
-              className="p-2"
-              title="Insert Table (3x3)"
-            >
-              <TableIcon className="h-4 w-4" />
-            </Button>
-
-            {editor.isActive('table') && (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => editor.chain().focus().addColumnAfter().run()}
-                  className="p-2"
-                  title="Add Column"
-                >
-                  <Plus className="h-4 w-4" />
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => editor.chain().focus().addRowAfter().run()}
-                  className="p-2"
-                  title="Add Row"
-                >
-                  <TableCellsMerge className="h-4 w-4" />
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => editor.chain().focus().deleteTable().run()}
-                  className="p-2 text-red-500 hover:bg-red-50"
-                  title="Delete Table"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </>
-            )}
-
-            {/* Preview Toggle */}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setShowPreview(!showPreview)}
-              className="p-2 ml-auto"
-              title={showPreview ? "Hide Preview" : "Show Preview"}
-            >
-              {showPreview ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </Button>
-          </div>
+          {editor.isActive('table') && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-1 border-t border-gray-200 pt-1">
+              <span className="px-3 text-base text-gray-600">Table</span>
+              <Tool label="Add a column" text="Add a column" onPress={() => editor.chain().focus().addColumnAfter().run()} />
+              <Tool label="Add a row" text="Add a row" onPress={() => editor.chain().focus().addRowAfter().run()} />
+              <Tool label="Delete the table" text="Delete the table" onPress={() => editor.chain().focus().deleteTable().run()} />
+            </div>
+          )}
 
           {/* Image controls (persistent attributes; only when image selected) */}
           {selectedImage && (
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-200 bg-gray-50 px-2 py-2 rounded-b-lg">
-              <span className="text-xs font-medium uppercase tracking-wider text-red-600">Image</span>
-              <div className="w-px h-4 bg-red-200 mx-1" />
-              <span className="text-xs text-gray-500">Size:</span>
-              {([['small', '25%'], ['medium', '50%'], ['large', '75%'], ['full', '100%']] as const).map(([key, label]) => (
-                <Button
-                  key={key}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setImageSize(key)}
-                  className="text-xs px-3 py-1 h-7 bg-white/70 border-gray-200 hover:border-gray-200 hover:bg-white hover:text-red-600 rounded-full"
-                >
-                  {label}
-                </Button>
-              ))}
-              <div className="w-px h-4 bg-red-200 mx-1" />
-              <span className="text-xs text-gray-500">Align:</span>
-              {([['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['full', 'Full-bleed']] as const).map(([key, label]) => (
-                <Button
-                  key={key}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setImageAlignment(key)}
-                  className="text-xs px-3 py-1 h-7 bg-white/70 border-gray-200 hover:border-gray-200 hover:bg-white hover:text-red-600 rounded-full"
-                >
-                  {label}
-                </Button>
-              ))}
-              <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 sm:ml-1">
-                <input
-                  type="text"
-                  value={imageCaption}
-                  onChange={(e) => setImageCaption(e.target.value)}
-                  placeholder="Caption (shown under image)"
-                  className="h-7 px-3 text-xs rounded-full bg-white/70 border border-gray-200 focus:border-red-400 focus:ring-1 focus:ring-red-400 focus:outline-none w-52"
-                />
-                <input
-                  type="text"
-                  value={imageAlt}
-                  onChange={(e) => setImageAlt(e.target.value)}
-                  placeholder="Alt text (accessibility)"
-                  className="h-7 px-3 text-xs rounded-full bg-white/70 border border-gray-200 focus:border-red-400 focus:ring-1 focus:ring-red-400 focus:outline-none w-44"
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => setImageMeta(imageCaption, imageAlt)}
-                  className="text-xs px-3 py-1 h-7 bg-red-600 hover:bg-red-700 text-white font-medium rounded-full"
-                >
-                  Apply
-                </Button>
+            <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-gray-200 px-2 py-2">
+              <span className="text-base text-gray-600">Picture</span>
+              <div className="flex">
+                {([['small', 'Small'], ['medium', 'Medium'], ['large', 'Large'], ['full', 'Full width']] as const).map(([key, label]) => (
+                  <Tool key={key} label={`${label} picture`} text={label} onPress={() => setImageSize(key)} />
+                ))}
               </div>
+              <div className="flex">
+                {([['left', 'Left', AlignLeft], ['center', 'Middle', AlignCenter], ['right', 'Right', AlignRight], ['full', 'Edge to edge', AlignJustify]] as const).map(([key, label, icon]) => (
+                  <Tool key={key} label={`Picture: ${label.toLowerCase()}`} icon={icon} active={editor.isActive('image', { align: key })} onPress={() => setImageAlignment(key)} />
+                ))}
+              </div>
+              <input type="text" aria-label="Words under the picture" value={imageCaption} onChange={(e) => setImageCaption(e.target.value)} placeholder="Words under the picture" className={`${small} w-full sm:w-56`} />
+              <input type="text" aria-label="What the picture shows, for people who cannot see it" value={imageAlt} onChange={(e) => setImageAlt(e.target.value)} placeholder="What it shows, for people who cannot see it" className={`${small} w-full sm:w-80`} />
+              <button type="button" onClick={() => setImageMeta(imageCaption, imageAlt)} className={apply}>Use these words</button>
             </div>
           )}
 
           {/* CTA button controls (mirrors the image strip; only when a CTA node is selected) */}
           {selectedCta && (
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-200 bg-gray-50 px-2 py-2 rounded-b-lg">
-              <span className="text-xs font-medium uppercase tracking-wider text-red-600">Button</span>
-              <div className="w-px h-4 bg-red-200 mx-1" />
-              <input
-                type="text"
-                value={ctaText}
-                onChange={(e) => setCtaText(e.target.value)}
-                placeholder="Button text"
-                className="h-7 px-3 text-xs rounded-full bg-white/70 border border-gray-200 focus:border-red-400 focus:ring-1 focus:ring-red-400 focus:outline-none w-40"
-              />
-              <input
-                type="text"
-                value={ctaHref}
-                onChange={(e) => setCtaHref(e.target.value)}
-                placeholder="Link URL (https://…)"
-                className="h-7 px-3 text-xs rounded-full bg-white/70 border border-gray-200 focus:border-red-400 focus:ring-1 focus:ring-red-400 focus:outline-none w-52"
-              />
-              <Button
-                type="button"
-                size="sm"
-                onClick={applyCta}
-                className="text-xs px-3 py-1 h-7 bg-red-600 hover:bg-red-700 text-white font-medium rounded-full"
-              >
-                Apply
-              </Button>
+            <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-gray-200 px-2 py-2">
+              <span className="text-base text-gray-600">Button</span>
+              <input type="text" aria-label="Words on the button" value={ctaText} onChange={(e) => setCtaText(e.target.value)} placeholder="Words on the button" className={`${small} w-full sm:w-48`} />
+              <input type="url" aria-label="Where the button goes" value={ctaHref} onChange={(e) => setCtaHref(e.target.value)} placeholder="https://example.com" className={`${small} w-full sm:w-72`} />
+              <button type="button" onClick={applyCta} className={apply}>Use these</button>
             </div>
           )}
-
-          {/* Status Bar */}
-          <div className="flex justify-between items-center pt-2 mt-2 border-t text-xs text-gray-600">
-            <div className="flex items-center gap-4">
-              <span className="font-medium">Words: {wordCount}</span>
-              <span className="font-medium">Characters: {charCount}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <ClipboardPaste className="h-3 w-3" />
-              <span>HTML paste enabled - Paste from Word, Google Docs, or webpages</span>
-            </div>
-          </div>
         </div>
       )}
 
       {/* Editor/Preview Area */}
-      <div className={showPreview ? 'grid grid-cols-2 divide-x' : ''}>
+      <div className={showPreview ? 'grid divide-gray-200 max-lg:divide-y lg:grid-cols-2 lg:divide-x' : ''}>
         <EditorContent
           editor={editor}
-          className="p-4 sm:p-6 min-h-[400px] focus:outline-none"
+          className="min-w-0 px-4 py-5 focus:outline-none sm:px-8 sm:py-7 [&_.ProseMirror]:mx-auto [&_.ProseMirror]:min-h-96 [&_.ProseMirror]:max-w-[44rem] [&_.ProseMirror]:outline-none"
         />
-        
+
         {showPreview && (
-          <div className="p-4 bg-gray-50 min-h-[400px] overflow-auto">
-            <h3 className="text-sm font-medium text-gray-700 mb-2">Live Preview:</h3>
+          <div className="min-w-0 overflow-auto bg-gray-50 px-4 py-5 sm:px-8">
+            <h3 className="mb-3 text-base text-gray-600">As learners see it</h3>
             <div className="lesson-content" dangerouslySetInnerHTML={{ __html: cleanLessonHtml(content) }} />
           </div>
         )}
       </div>
+      <p className="px-4 pb-3 text-right text-sm text-gray-600 sm:px-8" title={`${characters.toLocaleString('en')} characters`}>
+        {words.toLocaleString('en')} {words === 1 ? 'word' : 'words'}
+      </p>
 
       {/* Slash command menu (hand-rolled, no @tiptap/suggestion / tippy) */}
       {editable && slashMenu.open && filteredSlashItems.length > 0 && (
         <div
-          className="fixed bg-white rounded-xl border border-gray-200 py-2 w-64 z-50 max-h-72 overflow-y-auto"
+          className="fixed z-50 max-h-72 w-72 overflow-y-auto rounded-xl border border-gray-200 bg-white p-2 shadow-sm"
           style={{ left: slashMenu.left, top: slashMenu.top }}
         >
           {filteredSlashItems.map((item, i) => {
@@ -1387,20 +908,14 @@ export default function RichTextEditor({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => executeSlashItem(item)}
                 onMouseEnter={() => setSlashMenu((p) => ({ ...p, index: i }))}
-                className={`w-full flex items-center gap-3 px-3 py-2 text-left transition-colors ${
-                  i === slashMenu.index ? 'bg-gray-50' : 'hover:bg-gray-50'
+                className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-1 text-left ${
+                  i === slashMenu.index ? 'bg-gray-100' : ''
                 }`}
               >
-                <span className="w-7 h-7 rounded-lg bg-red-50 border border-gray-200 flex items-center justify-center shrink-0">
-                  <Icon className="w-3.5 h-3.5 text-red-500" />
-                </span>
+                <Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-gray-600" />
                 <span className="min-w-0">
-                  <span className="block text-sm font-medium text-gray-800 truncate">
-                    {item.label}
-                  </span>
-                  <span className="block text-xs text-gray-400 truncate">
-                    {item.description}
-                  </span>
+                  <span className="block truncate text-base text-gray-900">{item.label}</span>
+                  <span className="block truncate text-sm text-gray-600">{item.description}</span>
                 </span>
               </button>
             )

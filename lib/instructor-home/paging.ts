@@ -65,7 +65,7 @@ export async function readAll<Row extends { id: string }>(
 
   if (size > 0) {
     const starts: number[] = []
-    for (let from = size; from <= total; from += size) starts.push(from)
+    for (let from = size; from < total; from += size) starts.push(from)
     const found = new Map(rows.map((row) => [row.id, row]))
     let steady = true
     for (let i = 0; steady && i < starts.length; i += AT_ONCE) {

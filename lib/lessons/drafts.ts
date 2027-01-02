@@ -55,6 +55,14 @@ export function keepQuizDraft(userId: string, lessonId: string, draft: QuizDraft
   write(keyOf('quiz', userId, lessonId), draft && Object.keys(draft.answers).length > 0 ? draft : null)
 }
 
+/**
+ * The answers sent under this id have been dealt with. What was chosen since, in
+ * another tab or after the lesson was opened again, is newer and stays.
+ */
+export function dropSentQuizDraft(userId: string, lessonId: string, sent: string): void {
+  if (quizDraft(userId, lessonId)?.sent === sent) keepQuizDraft(userId, lessonId, null)
+}
+
 /*
  * Notes are kept for each tab, because two tabs can have the same lesson open.
  * A tab remembers its name through a reload, and holds a lock with that name for

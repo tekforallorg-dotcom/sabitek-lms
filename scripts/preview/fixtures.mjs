@@ -264,6 +264,99 @@ export function buildWorld() {
     }
   }
 
+  // ── Learners on the new home page (adaptive/README.md): each in another situation ──
+  db.platform_settings.push({ key: 'adaptive_home_learners', value: true, is_public: false })
+  {
+    const AI = [
+      ['First steps', ['What Is Artificial Intelligence?', 'A Short History of AI', 'AI in Our Daily Lives - Everyday Examples of AI', 'What AI Can and Cannot Do']],
+      ['How it works', ['Understanding Data - The Fuel of AI', 'How Machines Learn from Examples', 'Training and Testing', 'When a Model Gets It Wrong', 'Talking to AI: Writing a Good Prompt']],
+      ['Using it well', ['AI at Work', 'Checking What AI Tells You', 'Privacy and Your Data', 'Where to Go from Here']],
+    ]
+    const MARKETING = [['Start', ['What Marketing Is For', 'Writing Posts with AI', 'Planning a Week of Posts']]]
+    const ESSENTIALS = [['Start', ['Meet the Tools', 'Everyday Tasks', 'Working Safely', 'Ideas to Try', 'Your Own Plan']]]
+    const teacher = people_by_key.trainer.id
+    // Of the same name as the one above, and another: that one's own home stays as it is drawn.
+    const theirs = uuid(5, 10)
+    db.institutions.push({ id: theirs, type: 'training_center', terminology_pack: null, name: 'Lagos Digital Skills Centre', slug: 'lagos-skills-2', status: 'approved' })
+    const set = ({ row, lessons }, more) => {
+      Object.assign(row, { cover_image_url: '/made-up-cover.jpg', ...more })
+      lessons.forEach((lesson, i) => Object.assign(lesson, { duration_minutes: [5, 9, 18, 6, 7][i % 5] }))
+      return { row, lessons }
+    }
+    // Free, for anybody; and the centre's own, which only its cohorts open and in its order.
+    const open = [['AI for Beginners: Understanding Artificial Intelligence', AI], ['Digital Marketing with AI', MARKETING], ['Google AI Essentials', ESSENTIALS]]
+      .map(([title, modules]) => set(course({ instructor: teacher, title, modules, quizEvery: 99 }), {}))
+    const owned = [['AI for Beginners', AI], ['Digital Marketing with AI', MARKETING], ['Google AI Essentials', ESSENTIALS]]
+      .map(([title, modules], i) => set(course({ instructor: teacher, title, modules, quizEvery: i === 0 ? 2 : 99 }), { institution_id: theirs, is_free: false, price: 5000 }))
+    const programs = [['Digital Skills programme', owned], ['Evening programme', [owned[2]]], ['Spring programme', []]].map(([name, courses], n) => {
+      const program = uuid(13, 50 + n)
+      db.programs.push({ id: program, name, institution_id: theirs, status: 'active', visibility: 'private', created_at: ago(40) })
+      courses.forEach(({ row }, position) => db.program_courses.push({ id: uuid(16, 500 + n * 10 + position), program_id: program, course_id: row.id, position, is_required: true, unlock_rules: null }))
+      return program
+    })
+    const cohort = (n, name, program) => {
+      db.cohorts.push({ id: uuid(14, n), name, slug: `learners-${n}`, program_id: program, status: 'active', enrollment_mode: 'open', created_at: ago(40), start_date: ago(30).slice(0, 10), end_date: null })
+      return uuid(14, n)
+    }
+    const morning = cohort(50, 'Morning group', programs[0]), later = cohort(51, 'Afternoon group', programs[0]), evening = cohort(52, 'Evening group', programs[1]), spring = cohort(53, 'Spring group', programs[2])
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date(now))
+    for (const [where, lesson] of [[morning, owned[0].lessons[2]], [evening, owned[2].lessons[0]]])
+      db.cohort_today.push({ id: id(17), cohort_id: where, day: today, lesson_id: lesson.id, course_id: lesson.course_id })
+
+    const person = (key, full_name, more = {}) => instructor(key, { role: 'learner', full_name, created_at: ago(90), ...more })
+    const joins = (user, where, status = 'active') =>
+      db.cohort_members.push({ id: id(15), cohort_id: where, user_id: user, status, created_at: ago(20), joined_at: status === 'active' ? ago(20) : null, applied_at: ago(21) })
+    /** `done` lessons, one a day up to today; the quiz of each passed, but for the last when it is left. */
+    const learns = (user, { row, lessons }, done, { quizLeft = false, upTo = 0.01 } = {}) => {
+      db.course_enrollments.push({ id: id(7), course_id: row.id, user_id: user, enrolled_at: ago(20), progress_percentage: 0 })
+      lessons.slice(0, done).forEach((lesson, i) => {
+        const at = ago(upTo + done - 1 - i)
+        db.user_progress.push({ id: id(8), user_id: user, lesson_id: lesson.id, course_id: row.id, completed_at: at })
+        const quiz = db.quizzes.find((one) => one.lesson_id === lesson.id)
+        if (quiz && !(quizLeft && i === done - 1)) db.quiz_attempts.push({ id: id(6), user_id: user, lesson_id: lesson.id, course_id: row.id, passed: true, score_percentage: 100, created_at: at, answers: quiz.questions.map((q) => ({ question_id: q.id, is_correct: true })) })
+      })
+    }
+    const certificate = (user, { row }, number) =>
+      db.certificates.push({ id: id(21), user_id: user, course_id: row.id, kind: 'course', program_id: null, certificate_number: number, grade_percentage: 90, issued_at: '2026-12-12T09:00:00Z', completion_date: '2026-12-12', revoked_at: null, instructor_name: 'Trainer Obi', verify_token: uuid(25, nextId) })
+
+    // On their own: part way, nothing yet, and one who came after the library was closed to newcomers.
+    const amina = person('amina', 'Amina Yusuf')
+    learns(amina, open[0], 4)
+    learns(amina, open[1], 0)
+    certificate(amina, open[2], 'SABITEK-MADE-UP-1')
+    person('tunde', 'Tunde Ajayi')
+    person('zara', 'Zara Idris', { created_at: '2027-02-01T00:00:00Z' })
+    const bisi = person('bisi', 'Bisi Alade')
+    learns(bisi, open[1], 3)
+    learns(bisi, open[2], 5)
+    certificate(bisi, open[1], 'SABITEK-MADE-UP-2')
+    // In a cohort with a lesson for today: open, done, and behind an earlier lesson or its quiz.
+    const musa = person('musa', 'Musa Bello', { email: 'musa.bello@lagos-skills.class.sabitek.app' })
+    joins(musa, morning)
+    db.cohort_members.at(-1).sponsorship = 'institution_sponsored'
+    learns(musa, owned[0], 2)
+    const femi = person('femi', 'Femi Okoro')
+    joins(femi, morning)
+    learns(femi, owned[0], 3)
+    joins(person('kola', 'Kola Eze'), morning)
+    const gozi = person('gozi', 'Gozi Umeh')
+    joins(gozi, morning)
+    learns(gozi, owned[0], 2, { quizLeft: true })
+    const both = person('both', 'Lola Danjuma')
+    joins(both, morning)
+    joins(both, evening)
+    learns(both, owned[0], 2)
+    // In a cohort without one: nobody has chosen a lesson, no course yet, and not let in yet.
+    joins(person('sade', 'Sade Balogun'), later)
+    joins(person('ife', 'Ife Nnamdi'), spring)
+    joins(person('hauwa', 'Hauwa Sani'), later, 'pending_approval')
+    const dayo = person('dayo', 'Dayo Martins')
+    joins(dayo, later)
+    learns(dayo, owned[0], 5)
+    db.lesson_questions.push({ id: id(11), course_id: owned[0].row.id, lesson_id: owned[0].lessons[4].id, user_id: dayo, question: 'Is a photo also data?', answer: 'Yes. A computer keeps a photo as many small numbers, one for the colour of each point.', answered_at: ago(0.5), answered_by: teacher, created_at: ago(1) })
+    db.notifications.push({ id: id(10), user_id: dayo, type: 'system', title: 'Your instructor answered your question', body: null, href: `/courses/${owned[0].row.slug}/lessons/${owned[0].lessons[4].slug}`, read_at: null, created_at: ago(0.5) })
+  }
+
   // Platform admins: one as it should be, one whose account was suspended, and
   // one whose own record the browser can read only once (see fake-supabase.mjs).
   instructor('boss', { role: 'learner', is_super_admin: true })
@@ -289,6 +382,140 @@ export function buildWorld() {
       db.quiz_attempts.push({ id: id(6), user_id: user, lesson_id: lesson.id, course_id: fractions.id, passed: false, score_percentage: 0, created_at: ago(0.01), answers: [{ question_id: 'q0', is_correct: false }] })
       db.user_progress.push({ id: id(8), user_id: user, lesson_id: lesson.id, course_id: fractions.id, completed_at: ago(0.01) })
     }
+  }
+
+  {
+  // --- Instructor home, questions and course results (redesign/instructor) ---
+  // Nothing waiting; somebody with two courses in use; a course of three people;
+  // and one whose quizzes were saved again yesterday, after most tries.
+  const going = (i) => ({ done: 1 + (i % 4) })
+  course({ instructor: instructor('steady', { full_name: 'Tunde Bello' }), title: 'Digital Marketing Basics', modules: modulesOf(2, 6, 'Part'), learners: 24, stops: going, seed: 31 })
+  course({ instructor: instructor('pair', { full_name: 'Tunde Bello' }), title: 'Digital Marketing Basics', modules: modulesOf(2, 6, 'Part'), learners: 24, stops: going, seed: 31 })
+  course({ instructor: people_by_key.pair.id, title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 9, stops: going, seed: 32 })
+  course({ instructor: instructor('few', { full_name: 'Tunde Bello' }), title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 3, stops: going, seed: 33 })
+  const edited = course({ instructor: instructor('edited', { full_name: 'Tunde Bello' }), title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), learners: 30, stops: going, seed: 34 })
+  for (const quiz of db.quizzes) if (edited.lessons.some((lesson) => lesson.id === quiz.lesson_id)) quiz.updated_at = ago(1)
+  // An instructor of a training organisation, for the pictures: once with learners who
+  // need help ("academy"), and once with questions waiting ("academyasked").
+  const academy = uuid(5, 20)
+  // A learner without an email address, whose messages are in the bell only.
+  const reader = instructor('academylearner', { role: 'learner', full_name: 'Bola Adewale', email: 'bola.adewale@abuja-academy.class.sabitek.app' })
+  const told = (hours, type, title, body, href, read) => db.notifications.push({ id: id(10), user_id: reader, type, title, body, href, read_at: read ? ago(hours / 24) : null, created_at: ago(hours / 24) })
+  told(1, 'announcement', 'Announcement: AI for Beginners', 'Dear all,\n\nWe meet online on Monday at 10 in the morning, not at 9.\n\nBefore we meet:\n1. Finish lesson 3, “Asking a good question”.\n2. Write down one thing at work that you would like to do faster.\n3. Bring an email you had to write this week. Take out any names and figures first.\n\nIf the quiz in lesson 3 gives you trouble, look at question 4 again. Most of us missed it the first time.\n\nSee you on Monday.\nAmara', '/dashboard', false)
+  told(20, 'system', 'Your instructor answered your question', 'On "Checking what it tells you"', '/courses', false)
+  told(50, 'announcement', 'Announcement: Digital Marketing with AI', 'The recording of Thursday is in lesson 2.', '/dashboard', true)
+  for (let n = 0; n < 16; n++) told(80 + n * 30, 'completion', `You finished lesson ${16 - n}`, null, '/dashboard', true)
+  db.institutions.push({ id: academy, type: 'training_center', terminology_pack: null, name: 'Abuja Digital Academy', slug: 'abuja-academy', status: 'approved' })
+  const AI = [
+    ['Getting to know AI', ['What AI is, and what it is not', 'Where you already use it', 'Asking a good question']],
+    ['Using AI at work', ['Writing emails and reports', 'Checking what it tells you', 'Keeping customer details private']],
+  ]
+  const MARKETING = [['Your customers', ['Who you are selling to', 'What they search for']], ['Content with AI', ['Posts for a week in an hour', 'Pictures and captions', 'What worked last month']]]
+  const asks = ['What should you do with a figure an AI tool gives you?', 'Which of these tasks suits an AI tool best?', 'What makes a question to an AI tool clear?', 'Which of these should you never paste into an AI tool?', 'Why can two answers to one question differ?']
+  for (const who of ['academy', 'academyasked']) {
+    const id_ = instructor(who, { full_name: 'Amara Nwosu' })
+    db.institution_members.push({ id: id(12), user_id: id_, institution_id: academy, role: 'instructor', status: 'active', created_at: ago(40) })
+    const stop = (i) => (i < 11 ? { done: 6 } : i < 24 ? { done: 3 + (i % 3) } : i < 31 ? { done: 2, retry: true } : i < 33 ? { done: 4, retry: true } : { done: i % 3 })
+    const made = [
+      course({ instructor: id_, title: 'AI for Beginners', modules: AI, learners: 42, stops: stop, seed: 41 }),
+      course({ instructor: id_, title: 'Digital Marketing with AI', modules: MARKETING, learners: 28, stops: going, seed: 42, createdDaysAgo: 80 }),
+      course({ instructor: id_, title: 'Data Basics', modules: modulesOf(1, 4, 'Part'), status: 'draft', createdDaysAgo: 6 }),
+    ]
+    for (const { row, lessons } of made) {
+      row.institution_id = academy
+      for (const quiz of db.quizzes) if (lessons.some((lesson) => lesson.id === quiz.lesson_id)) quiz.questions.forEach((question, i) => { question.question = asks[i] })
+      // They joined over the last two months, and not all on two days.
+      db.course_enrollments.filter((one) => one.course_id === row.id).forEach((one, i) => { one.enrolled_at = ago(3 + ((i * i) % 62)) })
+    }
+    if (who === 'academyasked') {
+      ;[['Can I use these tools on my phone?', 1], ['My manager asks where a figure came from. What do I say?', 4], ['Is it safe to paste a customer’s message into it?', 5]].forEach(([question, at], i) =>
+        db.lesson_questions.push({ id: id(11), course_id: made[0].row.id, lesson_id: made[0].lessons[at].id, user_id: people[i + 3].id, question, answer: null, answered_at: null, created_at: ago(i + 0.2) }))
+    }
+  }
+  }
+  {
+  // The course and lesson pages in each of their states (redesign/lessons-and-quizzes).
+  // "at3" has done three of its thirteen lessons, "at13" all of them, and "guide"
+  // teaches it. "behind" is enrolled in a course after one that is not finished.
+  const guide = instructor('guide', { full_name: 'Ọlámidé Adéyẹmí' })
+  const guided = course({ instructor: guide, title: 'Working with language AI', modules: NLP, quizEvery: 99 })
+  Object.assign(guided.row, { is_free: true, description: 'How a computer reads a sentence, what it makes of the words, and where it goes wrong. For people who use these tools at work and want to know what they can trust.' })
+  const files = `http://127.0.0.1:${process.env.PREVIEW_DB_PORT || 54399}/storage/v1/object/public/course-materials`
+  const READING = '<h2>Words become numbers</h2><p>A computer does not read. It counts. Before it can do anything with a sentence, the sentence has to be cut into pieces, and each piece has to be given a number.</p><p>Take <strong>“The market opens at seven.”</strong> You see a place, a time and a habit. The computer sees five pieces and a full stop.</p><h2>Why the order matters</h2><p>“The dog chased the goat” and “The goat chased the dog” have the same pieces. Only the order tells them apart, so the order is kept too.</p><ul><li>Each piece has its number.</li><li>Each number has its place.</li><li>Meaning comes from both.</li></ul><blockquote><p>A model that loses the order loses the story.</p></blockquote><h2>Try it yourself</h2><p>Write a sentence of six words. Move one word. Does it still say the same thing?</p><table><tbody><tr><th>Sentence</th><th>Pieces</th></tr><tr><td>Good morning</td><td>2</td></tr><tr><td>Where is the bus stop?</td><td>6</td></tr></tbody></table>'
+  const FIVE = [
+    ['What does a computer do first with a sentence?', ['It looks the sentence up in a dictionary', 'It cuts the sentence into pieces', 'It translates the sentence into English'], 1],
+    ['Why is the order of the pieces kept?', ['To save space', 'Because the same pieces in another order can mean something else, as in “The dog chased the goat” and “The goat chased the dog”', 'It is not kept'], 1],
+    ['What does each piece get?', ['A number', 'A colour', 'A picture'], 0],
+    ['Which of these has two pieces?', ['Good morning', 'Where is the bus stop?'], 0],
+    ['What happens when the order is lost?', ['Nothing', 'The story is lost'], 1],
+  ].map(([question, options, correct_answer], q) => ({ id: `q${q}`, question, options, correct_answer, explanation: q === 1 ? 'The order is what tells the two sentences apart.' : null }))
+  const asks = (lesson) => db.quizzes.push({ id: id(4), lesson_id: lesson.id, title: 'Check what you remember', pass_percentage: 70, time_limit_minutes: 10, created_at: ago(50), updated_at: ago(50), questions: FIVE })
+  guided.lessons.forEach((lesson, i) => Object.assign(lesson, { content_type: 'text', content: READING, duration_minutes: 5 + i }))
+  // One long lesson, and one that nobody has written yet.
+  guided.lessons[7].content = ['How a message is sorted', 'What the machine looks for', 'When it is unsure', 'Checking its work', 'Words it has never seen'].map((heading) => `<h2>${heading}</h2>${'<p>A message comes in and the machine has to choose a box for it. It looks at each piece, asks how often that piece was in each box before, and adds the answers up. The box with the most behind it is chosen. Most of the time that is right, and some of the time it is not.</p>'.repeat(4)}`).join('')
+  guided.lessons[8].content = '<p></p>'
+  Object.assign(guided.lessons[1], { content_type: 'youtube', youtube_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+  Object.assign(guided.lessons[2], { content_type: 'pdf', pdf_url: `${files}/a.pdf` })
+  Object.assign(guided.lessons[3], { title: NLP_TITLE })
+  Object.assign(guided.lessons[4], { content_type: 'quiz', title: 'Foundations: quiz', content: '' })
+  Object.assign(guided.lessons[5], { content_type: 'powerpoint', powerpoint_url: `${files}/a.pptx` })
+  Object.assign(guided.lessons[6], { content_type: 'video', video_url: `${files}/a.mp4` })
+  for (const at of [3, 4, 12]) asks(guided.lessons[at])
+  const tries = (user, lesson, passed, days) => db.quiz_attempts.push({ id: id(6), user_id: user, lesson_id: lesson.id, course_id: guided.row.id, passed, score_percentage: passed ? 80 : 60, created_at: ago(days), answers: [] })
+  for (const done of [0, 1, 2, 3, 4, 5, 6, 12, 13]) {
+    const user = instructor(`at${done}`, { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+    db.course_enrollments.push({ id: id(7), course_id: guided.row.id, user_id: user, enrolled_at: ago(20) })
+    guided.lessons.slice(0, done).forEach((lesson, i) => {
+      db.user_progress.push({ id: id(8), user_id: user, lesson_id: lesson.id, course_id: guided.row.id, completed_at: ago(15 - i) })
+      if ([3, 4, 12].includes(i)) tries(user, lesson, true, 15 - i)
+    })
+    if (done === 4) tries(user, guided.lessons[4], false, 1)
+  }
+  // "lateQuiz" had done everything and has the certificate, and then a quiz was added.
+  const lateQuiz = instructor('lateQuiz', { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+  db.course_enrollments.push({ id: id(7), course_id: guided.row.id, user_id: lateQuiz, enrolled_at: ago(20) })
+  guided.lessons.forEach((lesson, i) => {
+    db.user_progress.push({ id: id(8), user_id: lateQuiz, lesson_id: lesson.id, course_id: guided.row.id, completed_at: ago(15 - i) })
+    if (i === 4 || i === 12) tries(lateQuiz, lesson, true, 15 - i)
+  })
+  // A paid course: "ended" was taken off the cohort that gave it, and "graduate"
+  // finished with a cohort that is over, and may still go on.
+  db.cohorts.push({ id: uuid(14, 9), name: 'JSS 1A, last year', program_id: uuid(13, 1), status: 'completed' })
+  for (const [key, cohort, status] of [['ended', uuid(14, 1), 'removed'], ['graduate', uuid(14, 9), 'completed']]) {
+    const user = instructor(key, { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+    db.cohort_members.push({ id: id(15), cohort_id: cohort, user_id: user, status, created_at: ago(50), joined_at: ago(50) })
+    db.course_enrollments.push({ id: id(7), course_id: second.row.id, user_id: user, enrolled_at: ago(50) })
+  }
+  const behind = instructor('behind', { role: 'learner', full_name: 'Amina Yusuf', created_at: ago(90) })
+  db.cohort_members.push({ id: id(15), cohort_id: uuid(14, 1), user_id: behind, status: 'active', created_at: ago(5), joined_at: ago(5) })
+  db.course_enrollments.push({ id: id(7), course_id: second.row.id, user_id: behind, enrolled_at: ago(5) })
+  }
+  {
+  // The course builder: a course being written, one that is ready, one that
+  // learners have already, and a second person to edit with in two tabs.
+  const TEXT = '<h2>What is data?</h2><p>Data is what you write down about something, so that you can look at it later. The price of rice each Saturday is data. So is the number of people who came to a meeting.</p><p>One number on its own says little. A row of them, kept the same way each time, can answer a question.</p><ul><li><p>What do we want to know?</p></li><li><p>What can we count or measure?</p></li><li><p>Who will write it down, and when?</p></li></ul><p>In this lesson you choose one question from your own work and write down the first five numbers.</p>'
+  const written = (key, title, status) => {
+    const { row, lessons } = course({
+      instructor: instructor(key, { full_name: 'Amaka Obi' }), title, status, quizEvery: 99,
+      modules: [['Getting started', ['Understanding data', 'Asking a good question', 'Writing it down']], ['Looking at what you have', ['Putting numbers in order', 'A chart on paper', 'What the chart does not say']]],
+    })
+    Object.assign(row, { slug: `using-data-${key}`, description: 'Use the numbers you already have at work: collect them, put them in order, and show somebody else what they say.', category: 'Data Science & Analytics', difficulty_level: 'beginner', is_free: true, price: 0 })
+    lessons.forEach((lesson, i) => Object.assign(lesson, { content: TEXT, content_type: 'text', lesson_order: (i + 1) * 10, duration_minutes: 10, updated_at: '2026-12-20T09:00:00.000Z' }))
+    Object.assign(lessons[4], { content: '', content_type: 'youtube', youtube_url: 'https://www.youtube.com/watch?v=made-up' })
+    const questions = [
+      ['Which of these is data?', ['The price of rice each Saturday', 'A good idea', 'A promise', 'A song'], 0, 'It is written down the same way each time, so it can be compared.'],
+      ['What makes a row of numbers useful?', ['They are large', 'They are kept the same way each time', 'They are in red', 'There is only one'], 1, ''],
+      ['What comes first?', ['The chart', 'The report', 'The question', 'The meeting'], 2, 'Without a question you do not know what to count.'],
+    ].map(([question, options, correct_answer, explanation], n) => ({ id: `w${n}`, question, options, correct_answer, explanation }))
+    const quiz = (lesson, of) => db.quizzes.push({ id: id(4), lesson_id: lesson.id, title: `${lesson.title}: quiz`, pass_percentage: 70, time_limit_minutes: null, questions: of, created_at: row.created_at, updated_at: '2026-12-20T09:00:00.000Z' })
+    quiz(lessons[0], questions)
+    const last = { id: id(3), course_id: row.id, title: 'Looking at what you have: quiz', slug: `lesson-${nextId}`, lesson_order: 70, module_id: lessons[3].module_id, content: '', content_type: 'quiz', updated_at: '2026-12-20T09:00:00.000Z' }
+    db.lessons.push(last)
+    return { row, lessons, last, fill: () => quiz(last, questions) }
+  }
+  written('builder', 'Using data at work', 'draft')
+  written('builderready', 'Using data at work', 'draft').fill()
+  written('builderlive', 'Using data at work', 'published').fill()
   }
 
   return { db, people: people_by_key }
