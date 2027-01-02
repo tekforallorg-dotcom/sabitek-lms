@@ -325,7 +325,7 @@ export default function Header() {
 
         {/* Mobile Menu */}
         {isMenuOpen && (
-          <div className="md:hidden pb-4">
+          <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain pb-4 md:hidden">
             <div className="flex flex-col space-y-1 bg-white rounded-xl border border-gray-200 p-2 mb-2">
               {user && (
                 <div className="px-3 py-3 bg-gray-50 rounded-xl mb-1">

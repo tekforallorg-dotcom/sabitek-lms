@@ -46,6 +46,9 @@ const SHOTS = [
   ['new-questions-1536', 'blank', [1536, 674], { path: '/instructor/questions', settle: 1500, steps: [`(() => { const d = document.documentElement; if (d.scrollHeight > d.clientHeight) throw new Error('scrolls: ' + d.scrollHeight + ' of ' + d.clientHeight) })()`] }],
   ['new-account-1440', 'starter', LAPTOP, { path: '/institution/dashboard', steps: [press('Account menu')] }],
   ['new-menu-390', 'starter', PHONE, { path: '/institution/dashboard', steps: [press('Open menu')] }],
+  // A short phone: the last thing in the menu can be reached.
+  ['new-menu-360', 'starter', [360, 560], { path: '/institution/dashboard', steps: [press('Open menu'), `new Promise((r) => setTimeout(r, 300))`, `(() => { const out = [...document.querySelectorAll('header button')].filter((b) => b.offsetParent && b.textContent.includes('Sign out')).pop(); out.scrollIntoView({ block: 'nearest' }); if (out.getBoundingClientRect().bottom > innerHeight) throw new Error('Sign out cannot be reached') })()`] }],
+  ['new-panel-1440', 'starter', LAPTOP, { path: '/institution/dashboard', steps: [press('Change this page')] }],
   ['fits-manager-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true }],
   ['fits-menu-390', 'organiser', PHONE, { path: '/institution/dashboard', steps: [press('Open menu')] }],
   ['fits-wish-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true, steps: [

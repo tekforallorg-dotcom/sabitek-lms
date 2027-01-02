@@ -99,9 +99,7 @@ export default function HomePage({ userId, at, first, name, beside, onOther }: P
   const lead = plan.blocks.length === 1 && plan.blocks[0].id === 'next_step' ? home.figures.next_step : undefined
   // One step and nothing else: the page is that sentence.
   const only = lead && !('for' in lead) ? lead : null
-  // Before the first programme there is nothing to arrange.
-  const canChange = only?.kind !== 'programme' || plan.text === 'large'
-  const change = canChange && (
+  const change = (
     <button
       ref={opener}
       type="button"
@@ -116,7 +114,7 @@ export default function HomePage({ userId, at, first, name, beside, onOther }: P
   return (
     <div className="flex min-h-screen flex-col bg-gray-50">
       {only ? (
-        <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-8 sm:px-6 sm:py-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
+        <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6 sm:py-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <div className="min-w-0 break-words text-lg">
               <h1 className="font-medium text-gray-900">{name ? `${hello}, ${name}` : hello}</h1>
@@ -125,10 +123,10 @@ export default function HomePage({ userId, at, first, name, beside, onOther }: P
             {beside}
             {change}
           </div>
-          <div className="my-auto py-12"><OnlyStep step={only} words={words} /></div>
-        </main>
+          <div className="my-auto py-6 sm:py-12"><OnlyStep step={only} words={words} /></div>
+        </div>
       ) : (
-      <main className="mx-auto w-full max-w-7xl px-4 pb-16 pt-8 sm:px-6 sm:pt-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
+      <div className="mx-auto w-full max-w-7xl px-4 pb-16 pt-8 sm:px-6 sm:pt-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
         {organisation && <p className="mb-2 break-words text-lg text-gray-600">{organisation.name}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           {name ? (
@@ -156,7 +154,7 @@ export default function HomePage({ userId, at, first, name, beside, onOther }: P
           })}
         </div>
 
-      </main>
+      </div>
       )}
 
       {open && (
