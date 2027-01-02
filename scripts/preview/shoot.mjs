@@ -41,6 +41,11 @@ const SHOTS = [
     [`fits-team-${size[0]}`, 'organiser', size, { path: '/institution/team', full: true }],
     [`fits-panel-${size[0]}`, 'organiser', size, { path: '/institution/dashboard', steps: [press('Change this page')] }],
   ]),
+  // Nothing made yet: one sentence, and nothing to scroll.
+  ...[LAPTOP, [1536, 674], [1920, 1080], [768, 1024], PHONE, [360, 640]].map((size) => [`new-home-${size[0]}`, 'starter', size, { path: '/institution/dashboard', settle: 1500, steps: [`(() => { const d = document.documentElement; if (d.scrollHeight > d.clientHeight) throw new Error('scrolls: ' + d.scrollHeight + ' of ' + d.clientHeight) })()`] }]),
+  ['new-questions-1536', 'blank', [1536, 674], { path: '/instructor/questions', settle: 1500, steps: [`(() => { const d = document.documentElement; if (d.scrollHeight > d.clientHeight) throw new Error('scrolls: ' + d.scrollHeight + ' of ' + d.clientHeight) })()`] }],
+  ['new-account-1440', 'starter', LAPTOP, { path: '/institution/dashboard', steps: [press('Account menu')] }],
+  ['new-menu-390', 'starter', PHONE, { path: '/institution/dashboard', steps: [press('Open menu')] }],
   ['fits-manager-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true }],
   ['fits-menu-390', 'organiser', PHONE, { path: '/institution/dashboard', steps: [press('Open menu')] }],
   ['fits-wish-1440', 'coordinator', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
@@ -50,7 +55,7 @@ const SHOTS = [
     press('Change this page'), press('Hide: '), `new Promise((r) => setTimeout(r, 1500))`, press('Close'), press('Undo'), `new Promise((r) => setTimeout(r, 1500))`,
     `(() => { if (!document.body.innerText.includes('Undone.')) throw new Error('not undone') })()`] }],
   ['fits-old-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
-    press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!document.body.innerText.includes('Training Center Dashboard') && !document.body.innerText.includes('TRAINING CENTER DASHBOARD')) throw new Error('not the old page') })()`,
+    press('Account menu'), `new Promise((r) => setTimeout(r, 300))`, press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!document.body.innerText.includes('Training Center Dashboard') && !document.body.innerText.includes('TRAINING CENTER DASHBOARD')) throw new Error('not the old page') })()`,
     `(() => { location.reload() })()`, `new Promise((r) => setTimeout(r, 5000))`, `(() => { if (!document.body.innerText.includes('You are on the old page.')) throw new Error('forgot the old page') })()`] }],
   ['fits-back-1440', 'organiser', LAPTOP, { path: '/institution/dashboard', full: true, steps: [
     press('Use the new page'), `new Promise((r) => setTimeout(r, 3000))`, `(() => { if (!document.body.innerText.includes('people are waiting to join Cohort 4')) throw new Error('not back') })()`] }],
@@ -65,7 +70,7 @@ const SHOTS = [
     [`learner-go-${who}-1440`, who, LAPTOP, { path: '/dashboard', steps: [press(label), `new Promise((r) => setTimeout(r, 6000))`, `(() => { if (location.pathname === '/dashboard') throw new Error('still at home') ; if (/locked|Enrollment Required/i.test(document.querySelector('h1')?.textContent ?? '')) throw new Error('sent to a closed door') })()`] }]),
   ['learner-check-1440', 'ife', LAPTOP, { path: '/dashboard', steps: [press('Check for courses'), `new Promise((r) => setTimeout(r, 2500))`, `(() => { if (!document.body.innerText.includes('Nothing new yet.')) throw new Error('not told') })()`] }],
   ['learner-review-1440', 'bisi', LAPTOP, { path: '/dashboard', steps: [press('Review courses'), `new Promise((r) => setTimeout(r, 1000))`, `(() => { if (document.activeElement.id !== 'my-courses') throw new Error('the list is not reached') })()`] }],
-  ['learner-old-1440', 'amina', LAPTOP, { path: '/dashboard', full: true, steps: [press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!/learner dashboard/i.test(document.body.innerText) || document.querySelector('header nav').innerText.includes('Certificates')) throw new Error('not the old page and menu') })()`] }],
+  ['learner-old-1440', 'amina', LAPTOP, { path: '/dashboard', full: true, steps: [press('Account menu'), `new Promise((r) => setTimeout(r, 300))`, press('Use the old page'), `new Promise((r) => setTimeout(r, 4000))`, `(() => { if (!/learner dashboard/i.test(document.body.innerText) || document.querySelector('header nav').innerText.includes('Certificates')) throw new Error('not the old page and menu') })()`] }],
   ['learner-lost-390', 'dayo', PHONE, { path: '/dashboard', steps: [`(() => { const real = window.fetch; window.fetch = async (...a) => { if (String(a[0]).includes('/api/home')) throw new TypeError('Failed to fetch'); return real(...a) } })()`, press('Use the old page'), `new Promise((r) => setTimeout(r, 1500))`, press('Use the new page'), `new Promise((r) => setTimeout(r, 1500))`, `(() => { if (!document.body.innerText.includes('We could not open your page.')) throw new Error('not told') })()`] }],
   ['fits-settings-1440', 'organiser', LAPTOP, { path: '/institution/settings', full: true, settle: 2500 }],
   ['home-1440', 'class45', LAPTOP, { full: true }], ['home-1024', 'class45', [1024, 768]], ['home-768', 'class45', [768, 1024], { full: true }],

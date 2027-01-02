@@ -244,10 +244,14 @@ export function buildWorld() {
   const centre = uuid(5, 9)
   instructor('trainer', { full_name: 'Trainer Obi' })
   db.institutions.push({ id: centre, type: 'training_center', terminology_pack: null, name: 'Lagos Digital Skills Centre', slug: 'lagos-skills', status: 'approved' })
-  db.platform_settings = [{ key: 'adaptive_home', value: [centre], is_public: false }]
+  // And one that has just been approved: nothing made yet.
+  const newCentre = uuid(5, 77)
+  db.institutions.push({ id: newCentre, type: 'training_center', terminology_pack: null, name: 'Kaduna Skills Hub', slug: 'kaduna-skills', status: 'approved' })
+  db.platform_settings = [{ key: 'adaptive_home', value: [centre, newCentre], is_public: false }]
   Object.assign(db, { class_accounts: [], adaptive_preferences: [], adaptive_defaults: [], adaptive_answers: [], institution_invites: [] })
   for (const [key, role, full_name] of [['organiser', 'institution_admin', 'Ngozi Okafor'], ['coordinator', 'program_manager', 'Tunde Bello'], ['runner', 'facilitator', 'Amina Sule']])
     db.institution_members.push({ id: id(12), user_id: instructor(key, { role: 'learner', full_name }), institution_id: centre, role, status: 'active', created_at: ago(40) })
+  db.institution_members.push({ id: id(12), user_id: instructor('starter', { role: 'learner', full_name: 'Halima Yusuf' }), institution_id: newCentre, role: 'institution_admin', status: 'active', created_at: ago(1) })
   db.institution_invites.push({ id: id(24), institution_id: centre, role: 'facilitator', email: 'new@preview.test', token: 'made-up', status: 'ACTIVE', expires_at: null, use_count: 0, max_uses: 1, created_at: ago(1) })
   for (const [n, name, programme, places, learned, asked] of [[3, 'Cohort 3', 'AI for Work', 40, 30, 0], [4, 'Cohort 4', 'Digital Marketing Basics', 40, 22, 6], [5, 'Cohort 5', 'Data Basics', 40, 0, 0]]) {
     const { row, lessons } = course({ instructor: people_by_key.trainer.id, title: programme, modules: modulesOf(2, 6, 'Part') })

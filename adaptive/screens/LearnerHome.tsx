@@ -49,16 +49,16 @@ export default function LearnerHome() {
     return () => { gone = true }
   }, [userId, wentBack, which, home, stale, accept])
 
-  const choose = (old: boolean) => {
+  const backToNew = () => {
     setState(null)
-    chooseOldPage(userId!, old)
+    chooseOldPage(userId!, false)
     window.scrollTo(0, 0)
   }
 
   if (wentBack) {
     return (
       <>
-        {menu && <OldPageNote onNew={() => choose(false)} />}
+        {menu && <OldPageNote onNew={backToNew} />}
         <OldDashboard />
       </>
     )
@@ -94,7 +94,6 @@ export default function LearnerHome() {
           </button>
         </p>
       )}
-      onOld={() => choose(true)}
       onOther={accept}
     />
   )

@@ -121,3 +121,17 @@ export default function Footer() {
     </footer>
   )
 }
+
+/** One line, for the pages people work on. On the left: SabiBot has the corner on the right. */
+export function SlimFooter() {
+  return (
+    <footer className="border-t border-gray-200">
+      <nav aria-label="About Sabitek" className="mx-auto flex h-14 max-w-7xl items-center gap-6 px-4 text-sm sm:px-6 lg:px-8">
+        <span className="hidden text-gray-500 sm:inline">Sabitek by TEK4ALL</span>
+        {[['Help', '/support'], ['Privacy', '/privacy'], ['Terms', '/terms']].map(([label, href]) => (
+          <Link key={href} href={href} className="inline-flex min-h-11 items-center text-gray-600 hover:text-gray-900">{label}</Link>
+        ))}
+      </nav>
+    </footer>
+  )
+}
