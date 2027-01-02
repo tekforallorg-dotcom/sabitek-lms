@@ -1,7 +1,9 @@
 'use client'
+import { SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAs, here, postAs, type Ask } from '@/adaptive/ask'
 import { onlyTheirs, placeOf, samePlace, type Heard, type HomePath } from '@/adaptive/belongs'
+import { OnlyStep } from '@/adaptive/blocks/next_step/view'
 import { viewOf, type PageTools } from '@/adaptive/blocks/views'
 import type { Preference } from '@/adaptive/contract/types'
 import type { Changed, Home, HomeBlock, NewHome } from '@/adaptive/home'
@@ -19,15 +21,12 @@ interface Props {
   name: string | null
   /** Beside the greeting. */
   beside?: ReactNode
-  /** Further links, between "Change this page" and the way back. */
-  links?: ReactNode
-  onOld: () => void
   /** Their page is another one now: another role or organisation, the old page, or somewhere else. */
   onOther: (heard: Heard) => void
 }
 
 /** The page put together for somebody, whoever they are: a greeting, its blocks, and what can be changed about it. */
-export default function HomePage({ userId, at, first, name, beside, links, onOld, onOther }: Props) {
+export default function HomePage({ userId, at, first, name, beside, onOther }: Props) {
   const [home, setHome] = useState(first)
   const [done, setDone] = useState<{ told: string; before: Preference | null; undoable: boolean } | null>(null)
   const [open, setOpen] = useState(false)
@@ -97,10 +96,37 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
   const { plan, words, organisation, choices } = home
   const titleOf = (id: string) => choices.find((choice) => choice.id === id)?.title ?? ''
   const hello = greeting(new Date().getHours())
+  const lead = plan.blocks.length === 1 && plan.blocks[0].id === 'next_step' ? home.figures.next_step : undefined
+  // One step and nothing else: the page is that sentence.
+  const only = lead && !('for' in lead) ? lead : null
+  const change = (
+    <button
+      ref={opener}
+      type="button"
+      className="inline-flex min-h-11 items-center gap-2 text-base text-gray-600 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 cursor-pointer"
+      onClick={() => { setDone(null); changed.current = false; setOpen(true) }}
+    >
+      <SlidersHorizontal aria-hidden="true" className="h-4 w-4" />
+      Change this page
+    </button>
+  )
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <main className="mx-auto max-w-7xl px-4 pb-24 pt-8 sm:px-6 sm:pt-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
+    <div className="flex min-h-screen flex-col bg-gray-50">
+      {only ? (
+        <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6 sm:py-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <div className="min-w-0 break-words text-lg">
+              <h1 className="font-medium text-gray-900">{name ? `${hello}, ${name}` : hello}</h1>
+              {organisation && <p className="text-gray-600">{organisation.name}</p>}
+            </div>
+            {beside}
+            {change}
+          </div>
+          <div className="my-auto py-6 sm:py-12"><OnlyStep step={only} words={words} /></div>
+        </div>
+      ) : (
+      <div className="mx-auto w-full max-w-7xl px-4 pb-16 pt-8 sm:px-6 sm:pt-10 lg:px-8" style={plan.text === 'large' ? { zoom: 1.15 } : undefined}>
         {organisation && <p className="mb-2 break-words text-lg text-gray-600">{organisation.name}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           {name ? (
@@ -109,6 +135,7 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
             <h1 className="text-4xl font-medium tracking-tight text-gray-900 sm:text-5xl">{hello}</h1>
           )}
           {beside}
+          {change}
         </div>
 
         <div className="mt-8 grid grid-cols-1 gap-x-6 gap-y-10 md:grid-cols-2">
@@ -127,12 +154,8 @@ export default function HomePage({ userId, at, first, name, beside, links, onOld
           })}
         </div>
 
-        <nav aria-label="More" className="mt-10 flex flex-wrap items-center gap-x-8 border-t border-gray-200 pt-4">
-          <button ref={opener} type="button" className={plainLink} onClick={() => { setDone(null); changed.current = false; setOpen(true) }}>Change this page</button>
-          {links}
-          <button type="button" className={plainLink} onClick={onOld}>Use the old page</button>
-        </nav>
-      </main>
+      </div>
+      )}
 
       {open && (
         <ChangePage

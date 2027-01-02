@@ -6,11 +6,11 @@ import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { isPlatformAdmin } from '@/lib/route-access'
-import { useOldPage } from '@/adaptive/old-page'
+import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
 import NotificationBell from '@/components/layout/NotificationBell'
 // Wallet feature hidden (routes remain; nav entry removed)
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { BookOpen, User, Settings, LogOut, ChevronDown, Sparkles, MonitorCheck } from 'lucide-react'
+import { BookOpen, User, Settings, LogOut, ChevronDown, Sparkles, MonitorCheck, Undo2 } from 'lucide-react'
 
 /* Nav link with animated gradient underline */
 function NavLink({
@@ -71,6 +71,20 @@ export default function Header() {
   const isPupil = homeRoute === '/dashboard' && !isInstructor
 
   const name = userProfile?.full_name || displaySignInName(user?.email ?? '')
+
+  // What an organisation's people need now and then. The new home has no links of its own for these.
+  const runs = !!menu && homeRoute === '/institution/dashboard'
+  const nowAndThen = runs
+    ? [
+        { href: '/institution/courses', label: 'Our own courses', Icon: BookOpen },
+        ...(displayRole === 'Institution Admin' ? [{ href: '/institution/settings', label: 'Settings', Icon: Settings }] : []),
+      ]
+    : []
+  const toOldPage = () => {
+    setIsMenuOpen(false)
+    setIsUserMenuOpen(false)
+    if (user) chooseOldPage(user.id, true)
+  }
 
   const handleLogout = async (next?: string) => {
     if (leaving) return
@@ -205,14 +219,21 @@ export default function Header() {
                             <span>My Profile</span>
                           </Link>
 
-                          <Link
+                          {nowAndThen.map(({ href, label, Icon }) => (
+                            <Link key={href} href={href} onClick={() => setIsUserMenuOpen(false)} className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-gray-50 hover:text-red-600 transition-colors">
+                              <Icon className="w-4 h-4" />
+                              <span>{label}</span>
+                            </Link>
+                          ))}
+
+                          {!menu && <Link
                             href={getDashboardLink()}
                             onClick={() => setIsUserMenuOpen(false)}
                             className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-gray-50 hover:text-red-600 transition-colors"
                           >
                             <Settings className="w-4 h-4" />
                             <span>{teaches ? 'Home' : 'Dashboard'}</span>
-                          </Link>
+                          </Link>}
 
                           {menu && isInstructor && (
                             <Link
@@ -222,6 +243,13 @@ export default function Header() {
                             >
                               <BookOpen className="w-4 h-4" />
                               <span>My teaching</span>
+                            </Link>
+                          )}
+
+                          {menu && (
+                            <Link href={getDashboardLink()} onClick={toOldPage} className="flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-gray-50 hover:text-red-600 transition-colors">
+                              <Undo2 className="w-4 h-4" />
+                              <span>Use the old page</span>
                             </Link>
                           )}
 
@@ -297,7 +325,7 @@ export default function Header() {
 
         {/* Mobile Menu */}
         {isMenuOpen && (
-          <div className="md:hidden pb-4">
+          <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain pb-4 md:hidden">
             <div className="flex flex-col space-y-1 bg-white rounded-xl border border-gray-200 p-2 mb-2">
               {user && (
                 <div className="px-3 py-3 bg-gray-50 rounded-xl mb-1">
@@ -331,7 +359,7 @@ export default function Header() {
 
               {user && menu && (
                 <>
-                  {[...menu, { href: '/profile', label: 'My profile' }].map(({ href, label }) => (
+                  {[...menu, ...nowAndThen, { href: '/profile', label: 'My profile' }].map(({ href, label }) => (
                     <Link
                       key={href}
                       href={href}
@@ -342,6 +370,9 @@ export default function Header() {
                       {label}
                     </Link>
                   ))}
+                  <Link href={getDashboardLink()} className="rounded-xl px-3 py-3 text-base font-medium text-gray-700 transition-colors hover:bg-gray-50" onClick={toOldPage}>
+                    Use the old page
+                  </Link>
                 </>
               )}
               {user && !menu && (

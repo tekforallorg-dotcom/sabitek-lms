@@ -118,7 +118,7 @@ describe('which page', () => {
     here.reply = () => ok(page({ kind: 'browse' }))
     const drawn = await open(person('ada', 'Ada Obi'))
     expect(here.asked).toEqual(['/api/home?device=computer as ada'])
-    expect(drawn.text()).toMatch(/Good \w+, AdaFind your first course/)
+    expect(drawn.text()).toMatch(/Good \w+, AdaChange this pageFind your first course/)
     expect(drawn.text()).not.toContain('Not you?')
   })
   it('an error opens the old page; no connection says so, and can be tried again', async () => {
@@ -318,7 +318,7 @@ describe('an answer belongs to one person, one role and one organisation', () =>
     here.confirmed = at('program_manager')
     here.reply = () => ok(staff('program_manager'))
     const { drawn, seen } = await watch(person('ada', 'Ada Obi'), OrganisationHome)
-    expect(seen).not.toMatch(/Secret Colleague|Settings|Your team/)
+    expect(seen).not.toMatch(/Secret Colleague|Your team/)
     expect(drawn.text()).toContain('Nothing needs you right now.')
     expect(here.asked.map((one) => one.split('?')[0])).toEqual(['/api/home', 'who', '/api/home'])
   })
@@ -327,7 +327,7 @@ describe('an answer belongs to one person, one role and one organisation', () =>
     here.confirmed = at('institution_admin')
     here.reply = () => ok(staff('institution_admin'))
     const drawn = await open(person('ada', 'Ada Obi'), OrganisationHome)
-    expect(drawn.text()).toMatch(/Secret Colleague.*Settings/)
+    expect(drawn.text()).toContain('Secret Colleague')
     here.next = at('program_manager')
     drawn.press('Change this page')
     await settle()
@@ -336,7 +336,7 @@ describe('an answer belongs to one person, one role and one organisation', () =>
     drawn.press('Show less')
     await settle()
     expect(here.sent).toHaveLength(1)
-    expect(drawn.text()).not.toMatch(/Secret Colleague|Settings/)
+    expect(drawn.text()).not.toContain('Secret Colleague')
   })
 
   it('a learner who becomes staff while the page is open goes to their own area, and sees none of it here', async () => {

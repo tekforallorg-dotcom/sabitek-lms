@@ -3,13 +3,15 @@ import type { NextStep } from './data.server'
 import LearnerLead from './learner'
 import type { View } from '@/adaptive/blocks/views'
 import { a, count, say, type Words } from '@/adaptive/packs/words'
-import { dayOf, mainButton, when } from '@/adaptive/ui/parts'
+import { dayOf, mainButton, Title, when } from '@/adaptive/ui/parts'
 
 interface Lead {
   title: string
   support: string
   button: string
   href: string
+  /** What they are to make, at the end of the title: in the brand's italic where the step has the page to itself. */
+  makes?: string
 }
 
 /** The sentence, in the organisation's own words. */
@@ -40,6 +42,7 @@ export function leadOf(step: NextStep, words: Words): Lead {
         support: say('It holds the {courses} your {learners} will take together.', words),
         button: say('Make {program}', { ...words, program: a(words.program) }),
         href: '/institution/programs/create',
+        makes: words.program,
       }
     case 'courses':
       return { title: `${step.name} has no ${words.courses} yet.`, support: say('Choose what your {learners} will learn.', words), button: say('Add {courses}', words), href: `/institution/programs/${step.program}` }
@@ -49,6 +52,7 @@ export function leadOf(step: NextStep, words: Words): Lead {
         support: say('It is the group of {learners} who learn together.', words),
         button: say('Make {cohort}', { ...words, cohort: a(words.cohort) }),
         href: '/institution/cohorts/create',
+        makes: words.cohort,
       }
     case 'learners':
       return { title: `${step.name} has no ${words.learners} yet.`, support: 'Send them a link, or add them yourself.', button: say('Add {learners}', words), href: to(step.cohort, 'invite') }
@@ -57,6 +61,23 @@ export function leadOf(step: NextStep, words: Words): Lead {
     case 'good':
       return { title: 'Nothing needs you right now.', support: step.learners > 0 ? lastDays(step.learned, step.learners) : 'We will tell you here when something does.', button: 'See your reports', href: '/institution/reports' }
   }
+}
+
+/** The step when there is nothing else on the page: no box, one sentence with the room to itself. */
+export function OnlyStep({ step, words }: { step: NextStep; words: Words }) {
+  const { title, support, button, href, makes } = leadOf(step, words)
+  const size = 'text-balance break-words text-5xl leading-[1.05] sm:text-7xl xl:text-8xl'
+  return (
+    <section aria-labelledby="block-next_step">
+      {makes ? (
+        <Title id="block-next_step" size={size} words={makes.split(' ').length}>{title}</Title>
+      ) : (
+        <h2 id="block-next_step" className={`font-medium tracking-tight text-gray-900 ${size}`}>{title}</h2>
+      )}
+      {support && <p className="mt-6 max-w-2xl text-pretty text-xl text-gray-600">{support}</p>}
+      <Link href={href} className={`${mainButton} mt-10`}>{button}</Link>
+    </section>
+  )
 }
 
 const NextStepView: View<'next_step'> = ({ figures, words, page }) => {

@@ -1,10 +1,8 @@
 'use client'
-import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
 import { isStill, placeOf, whatNow, type Heard, type OnScreen } from '@/adaptive/belongs'
 import { askHome } from '@/adaptive/head-start'
 import { chooseOldPage, useOldPage } from '@/adaptive/old-page'
-import { plainLink } from '@/adaptive/ui/parts'
 import { useWhichPage } from '@/adaptive/which-page'
 import GuardWait from '@/components/auth/GuardWait'
 import OldDashboard from '@/components/institution/OldDashboard'
@@ -43,16 +41,16 @@ export default function OrganisationHome() {
     return () => { gone = true }
   }, [userId, wentBack, which, home, stale, accept])
 
-  const choose = (old: boolean) => {
+  const backToNew = () => {
     setHome(null)
-    chooseOldPage(userId!, old)
+    chooseOldPage(userId!, false)
     window.scrollTo(0, 0)
   }
 
   if (wentBack) {
     return (
       <>
-        {menu && <OldPageNote onNew={() => choose(false)} />}
+        {menu && <OldPageNote onNew={backToNew} />}
         <OldDashboard />
       </>
     )
@@ -71,13 +69,6 @@ export default function OrganisationHome() {
       at="/institution/dashboard"
       first={home}
       name={given && !given.includes('@') ? given : null}
-      links={
-        <>
-          <Link href="/institution/courses" className={plainLink}>Course library</Link>
-          {home.role === 'institution_admin' && <Link href="/institution/settings" className={plainLink}>Settings</Link>}
-        </>
-      }
-      onOld={() => choose(true)}
       onOther={accept}
     />
   )
