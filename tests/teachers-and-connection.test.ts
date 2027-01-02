@@ -793,6 +793,76 @@ describe('the course builder', () => {
     expect(own()).toHaveLength(1)
   })
 
+  it('the quiz that closes a module has no choice of module; a lesson with a quiz keeps it', async () => {
+    const [first, second] = modulesOf()
+    db.lessons.push({ id: first.id, course_id: course().id, title: 'Its quiz', slug: 'its-quiz', content_type: 'quiz', lesson_order: 98, module_id: first.id })
+    const choices = () => page!.all().filter((n) => n.type === 'option').map((n) => n.props.value)
+    await edit()
+    row('Its quiz')
+    await see('You’re editing “Its quiz”.')
+    expect(choices()).toEqual([])
+    expect(page!.text()).toContain('Add questions')
+    // This one has questions of its own, and is a lesson all the same.
+    const lesson = lessonsOf(course())[0]
+    expect(db.quizzes.some((quiz) => quiz.lesson_id === lesson.id)).toBe(true)
+    row(lesson.title)
+    await see(`You’re editing “${lesson.title}”.`)
+    expect(choices()).toEqual(expect.arrayContaining([first.id, second.id]))
+  })
+
+  it('moves a lesson in front of the quiz of its new module, and refuses to move the quiz', async () => {
+    const [first, second] = modulesOf()
+    const quizOf = (module_id: string, id: string) => db.lessons.push({ id, course_id: course().id, title: `Quiz ${id}`, slug: `quiz-${id}`, content_type: 'quiz', lesson_order: 90, module_id, updated_at: LOADED })
+    quizOf(first.id, 'qa')
+    quizOf(second.id, 'qb')
+    const { lessonPlace } = await import('@/components/course-builder/places')
+    as('writer')
+    const place = lessonPlace(course() as never, () => [], () => {})
+    const quiz = db.lessons.find((one) => one.id === 'qa')!
+    await expect(place.replace({ ...quiz } as never, { ...place.formOf(quiz as never), module_id: second.id })).rejects.toThrow('A quiz stays in its own module.')
+    expect(quiz).toMatchObject({ module_id: first.id, updated_at: LOADED })
+    // Its title can be changed.
+    expect(await place.replace({ ...quiz } as never, { ...place.formOf(quiz as never), title: 'A better name' })).toMatchObject({ title: 'A better name', module_id: first.id })
+
+    const lesson = lessonsOf(course())[0]
+    Object.assign(lesson, { content_type: 'text', lesson_order: 200, updated_at: LOADED })
+    expect(await place.replace({ ...lesson } as never, { ...place.formOf(lesson as never), module_id: second.id })).toMatchObject({ module_id: second.id })
+    expect(db.lessons.find((one) => one.id === 'qb')!.lesson_order).toBeGreaterThan(200)
+  })
+
+  it('a deleted quiz is not brought back beside the one its module has now', async () => {
+    const [first] = modulesOf()
+    db.lessons.push({ id: 'qa', course_id: course().id, title: 'Quiz', slug: 'quiz', content_type: 'quiz', lesson_order: 90, module_id: first.id })
+    const { lessonPlace } = await import('@/components/course-builder/places')
+    as('writer')
+    const place = lessonPlace(course() as never, () => [], () => {})
+    await expect(place.insert('old', { ...place.formOf(db.lessons.at(-1) as never), title: 'Old quiz' })).rejects.toThrow('This module has a quiz already.')
+    expect(lessonsOf(course()).filter((one) => one.content_type === 'quiz')).toHaveLength(1)
+  })
+
+  it('a course where a quiz was moved before still opens, saves and is published', async () => {
+    const [first, second] = modulesOf()
+    for (const [id, lesson_order] of [['qa', 90], [second.id, 91]] as const) {
+      db.lessons.push({ id, course_id: course().id, title: `Quiz ${id === 'qa' ? 'moved' : 'own'}`, slug: `quiz-${id}`, content_type: 'quiz', lesson_order, module_id: second.id, updated_at: LOADED })
+      db.quizzes.push({ id: `of-${id}`, lesson_id: id, title: 'Check', questions: [{ id: 'q', question: 'Why?' }], created_at: LOADED })
+    }
+    expect(first.id).not.toBe(second.id)
+    await edit()
+    row('Quiz moved')
+    await see('You’re editing “Quiz moved”.')
+    page!.type('Quiz title', 'Quiz that was moved')
+    await see('not in the course yet')
+    page!.press('Save lesson')
+    await see('Saved.')
+    expect(db.lessons.find((one) => one.id === 'qa')).toMatchObject({ title: 'Quiz that was moved', module_id: second.id })
+    page!.press('Overview')
+    await see('Your course is ready for learners.')
+    page!.press('Publish course')
+    await see('goes to your organisation')
+    confirm('Publish')
+    await see('It is in the Course Library')
+  })
+
   it('a module saved by another tab at the same moment is not overwritten, and both texts are kept', async () => {
     const theModule = modulesOf()[0]
     Object.assign(theModule, { updated_at: LOADED, description: null })
@@ -971,6 +1041,32 @@ describe('the quiz editor', () => {
     instead = () => undefined
     page!.press('Try again')
     await see('Question 5')
+  })
+
+  it('a slow first answer does not take the place of what is being written', async () => {
+    instead = down('quizzes')
+    as('writer')
+    await open(import('@/app/instructor/lessons/[lessonId]/quiz/page'), { params: known({ lessonId: lesson().id }) })
+    await see('We could not open this quiz.')
+    instead = () => undefined
+    let answer = () => {}
+    const wait = new Promise<void>((go) => { answer = go })
+    const real = globalThis.fetch
+    let reads = 0
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+      if (String(input).includes('/rest/v1/quizzes?') && ++reads === 1) await wait
+      return real(input, init)
+    })
+    const again = page!.button('Try again').props.onClick!
+    again()
+    await vi.waitFor(() => expect(reads).toBe(1))
+    again()
+    await see('Question 1')
+    write('Mine')
+    await vi.waitFor(() => expect(question().props.value).toBe('Mine'))
+    answer()
+    await new Promise((done) => setTimeout(done, 100))
+    expect(question().props.value).toBe('Mine')
   })
 
   it('of two quizzes it opens the one learners get', async () => {

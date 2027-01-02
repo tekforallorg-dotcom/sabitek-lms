@@ -260,6 +260,12 @@ try {
   await a.says('Saved.')
   await a.press('Overview')
 
+  // ── The quiz at the end of a module stays there ────────────────────
+  await a.run(`[...document.querySelectorAll('nav[aria-label="Course outline"] li button')].find((one) => one.textContent.includes('Looking at what you have: quiz')).click()`)
+  await a.says('You’re editing “Looking at what you have: quiz”.')
+  check(!(await a.run(`!!document.querySelector('main select')`)), 'a quiz at the end of a module has no choice of module')
+  await a.press('Overview')
+
   // ── From what is missing to published ──────────────────────────────
   await a.press('Add questions')
   check(await a.until(`location.pathname.endsWith('/quiz')`), 'what is missing is one press away')
@@ -281,7 +287,7 @@ try {
   check(await a.says('Saved.'), 'the quiz is saved')
   await c.front()
   await c.press('Save quiz')
-  check(await c.says('This quiz was changed somewhere else'), 'a first quiz from another tab does not make a second one')
+  check(await c.says('This quiz was changed somewhere else'), 'a first quiz from another tab does not make a second one', (await c.run('document.body.innerText')).slice(0, 1500))
   await c.press('Use the other version')
   check(await c.says('A draft from today'), 'and both are there')
   check((await read(`quizzes?lesson_id=eq.${(await c.run('location.pathname')).split('/')[3]}`)).length === 1, 'one quiz in the course')

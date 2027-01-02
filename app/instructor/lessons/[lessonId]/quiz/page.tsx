@@ -39,13 +39,18 @@ export default function QuizPage({ params }: PageProps) {
 
   const live = course?.status === 'published'
 
+  /** Opened twice, only the last one asked for is shown: an answer that comes late must not take the place of a form somebody is writing in. */
+  const opens = useRef(0)
   const open = async () => {
+    const turn = ++opens.current
+    const late = () => turn !== opens.current
     setOpened('opening')
     try {
       const { data: lessonData, error: lessonError } = await inTime(
         supabase.from('lessons').select('title, course_id, content_type').eq('id', lessonId).maybeSingle()
       )
       if (lessonError) throw lessonError
+      if (late()) return
       if (!lessonData) return setOpened('missing')
 
       const { data: { session }, error: sessionError } = await inTime(supabase.auth.getSession())
@@ -54,11 +59,13 @@ export default function QuizPage({ params }: PageProps) {
         supabase.from('courses').select('instructor_id, slug, title, status').eq('id', lessonData.course_id).maybeSingle()
       )
       if (courseError) throw courseError
+      if (late()) return
       if (courseData?.instructor_id !== session.user.id) return setOpened('not-theirs')
 
       // A quiz that could not be read is not "no quiz": saving would then make a second one.
       const place = quizPlace(lessonId)
       const quiz = await place.read(lessonId)
+      if (late()) return
       const title = isModuleQuiz(lessonData) ? lessonData.title : `${lessonData.title}: quiz`
       // Nothing written yet: the first question is there to write in.
       const start: QuizForm = { title, pass_percentage: USUAL_PASS_MARK, time_limit_minutes: null, questions: [blankQuestion()] }
@@ -81,6 +88,7 @@ export default function QuizPage({ params }: PageProps) {
       setWork(made)
       setOpened('open')
     } catch (error) {
+      if (late()) return
       console.error('Error opening the quiz:', error)
       setOpened('failed')
     }
